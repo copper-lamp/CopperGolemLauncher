@@ -580,9 +580,14 @@ mod tests {
             #[cfg(unix)]
             std::os::unix::fs::symlink(source, alias).unwrap();
             #[cfg(windows)]
-            assert!(std::process::Command::new("cmd.exe")
-                .args(["/D", "/C", "mklink", "/J"]).arg(alias).arg(source)
-                .output().unwrap().status.success());
+            {
+                use std::os::windows::process::CommandExt;
+                // 路径可能含空格，且 cmd 会把未加引号路径里的 "/" 当作开关，故整条命令加引号后原样传入。
+                let command = format!("mklink /J \"{}\" \"{}\"", alias.display(), source.display());
+                assert!(std::process::Command::new("cmd.exe")
+                    .args(["/D", "/C"]).raw_arg(command)
+                    .output().unwrap().status.success());
+            }
         }
         let temp = tempfile::tempdir().unwrap();
         let outside = temp.path().join("outside");
@@ -595,12 +600,13 @@ mod tests {
         assert!(clear_allowlisted(&redirected, Some(temp.path()), false).is_err());
         let tree = temp.path().join("tree");
         write_bytes(&tree.join("sub/removable"), 20);
-        link(&outside, &tree.join("sub/link"));
+        let child_link = tree.join("sub").join("link");
+        link(&outside, &child_link);
         assert_eq!(walk(&tree, None, false, &Walk::default()).bytes, 20);
         assert_eq!(clear_allowlisted(&tree, None, false).unwrap(), 20);
         assert!(sentinel.exists());
         #[cfg(windows)]
-        for path in [link_root, tree.join("sub/link")] {
+        for path in [link_root, child_link] {
             std::fs::remove_dir(path).unwrap();
         }
     }
