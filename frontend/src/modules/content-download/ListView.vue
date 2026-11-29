@@ -477,8 +477,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
     </Teleport>
 
     <div class="list-page" :class="{ 'list-page--drawer': drawerMode }">
-      <div v-if="drawerMode" class="list-page__toolbar">
+      <div class="list-page__grid" :class="{ 'list-page__grid--drawer': drawerMode }">
         <button
+          v-if="drawerMode"
           class="list-page__filters-toggle"
           type="button"
           :aria-label="t(MB_KEY + '.filterTitle')"
@@ -488,8 +489,6 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
           aria-controls="content-filter-rail"
           @click="filtersOpen = true"
         ><SlidersHorizontal :size="22" /></button>
-      </div>
-      <div class="list-page__grid" :class="{ 'list-page__grid--drawer': drawerMode }">
       <!-- 左：结果列表 -->
       <section ref="resultsRef" class="list-page__results" @scroll="onResultsScroll">
         <div v-if="loading && items.length === 0" class="list-page__state">
@@ -728,10 +727,20 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         </div>
       </aside>
       </MarketplaceDrawer>
+        <button v-if="showBackToTop" class="list-page__back-to-top" type="button" :aria-label="t(MB_KEY + '.backToTop')" :title="t(MB_KEY + '.backToTop')" @click="backToTop">
+          <ArrowUp :size="22" />
+        </button>
       </div>
-    <button v-if="showBackToTop" class="list-page__back-to-top" type="button" :aria-label="t(MB_KEY + '.backToTop')" :title="t(MB_KEY + '.backToTop')" @click="backToTop">
-      <ArrowUp :size="22" />
-    </button>
+      <footer v-if="drawerMode && totalPages > 1" class="list-page__footer">
+        <CoPagination
+          shape="circle"
+          :page="page"
+          :total-pages="totalPages"
+          :loading="loading"
+          :labels="pagerLabels"
+          @change="jumpPage"
+        />
+      </footer>
     </div>
   </CoPage>
 </template>
@@ -1277,16 +1286,17 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 .list-page__grid--drawer {
+  position: relative;
+  --market-action-inset: var(--copper-space-3);
   grid-template-columns: minmax(0, 1fr);
 }
 
-.list-page__toolbar {
-  display: flex;
-  justify-content: flex-end;
-  padding-bottom: var(--copper-space-2);
-}
-
+/* 两颗浮动按钮不占列表行高，且共享右侧对齐线。 */
 .list-page__filters-toggle {
+  position: absolute;
+  z-index: 20;
+  top: var(--copper-space-2);
+  right: var(--market-action-inset);
   display: grid;
   place-items: center;
   width: 44px;
@@ -1299,10 +1309,27 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   cursor: pointer;
 }
 
-.list-page--drawer .list-page__back-to-top {
+.list-page__grid--drawer .list-page__back-to-top {
   position: absolute;
-  left: var(--copper-space-2);
+  left: auto;
+  right: var(--market-action-inset);
   bottom: var(--copper-space-2);
+  width: 44px;
+  height: 44px;
+}
+
+.list-page__footer {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  padding-top: var(--copper-space-2);
+}
+
+.list-page__footer > :deep(.co-pager) {
+  width: min(100%, 420px);
+  min-width: 0;
+  padding-top: 0;
 }
 
 .rail--drawer {

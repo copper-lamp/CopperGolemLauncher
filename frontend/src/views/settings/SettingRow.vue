@@ -58,18 +58,18 @@ withDefaults(
   max-width: 100%;
 }
 
-@container settings-body (max-width: 720px) {
-  .setting-row--wide {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--copper-space-2);
-  }
+.setting-row__control :deep(.co-select) {
+  max-width: 100%;
 }
 
-@container settings-body (max-width: 360px) {
-  .setting-row:not(.setting-row--wide) {
-    flex-wrap: wrap;
-    gap: var(--copper-space-2);
-  }
+.settings-body--stack-controls .setting-row--wide {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--copper-space-2);
+}
+
+.settings-body--narrow .setting-row:not(.setting-row--wide) {
+  flex-wrap: wrap;
+  gap: var(--copper-space-2);
 }
 </style>

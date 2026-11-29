@@ -43,6 +43,8 @@ export default defineConfig(() => ({
   // Release host and addon ESM must resolve these exact bare specifiers through
   // the same index.html import map; bundling either creates a second runtime.
   build: {
+    // The test phone ships Chromium 95; keep classic min/max-width in emitted CSS.
+    cssTarget: "chrome95",
     rolldownOptions: {
       external: ["vue", "vue-router"],
     },

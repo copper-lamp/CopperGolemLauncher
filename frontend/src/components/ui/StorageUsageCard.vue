@@ -301,14 +301,13 @@ h2{margin:0;font-size:var(--copper-font-size-md);font-weight:600}
 .usage-value-enter-active,.usage-value-leave-active{transition:opacity 160ms ease,transform 160ms ease}
 .usage-value-enter-from{opacity:0;transform:translateY(3px)}
 .usage-value-leave-to{opacity:0;transform:translateY(-3px)}
-@container settings-body (max-width: 640px){
-  .usage-card{padding:var(--copper-space-4)}
-  .usage-card__body{grid-template-columns:minmax(0,1fr);gap:var(--copper-space-4)}
-  .usage-card__chart{width:min(100%,168px)}
-  .usage-card__group li{grid-template-columns:10px minmax(0,1fr) auto}
-  .usage-card__name>span,.usage-card__name small{white-space:normal;overflow-wrap:anywhere}
-  .usage-card__percent{display:none}
-}
+.settings-body--compact .usage-card{padding:var(--copper-space-4)}
+.settings-body--compact .usage-card__body{grid-template-columns:minmax(0,1fr);gap:var(--copper-space-4)}
+.settings-body--compact .usage-card__chart{width:min(100%,168px)}
+.settings-body--compact .usage-card__group li{grid-template-columns:10px minmax(0,1fr) auto}
+.settings-body--compact .usage-card__name>span,
+.settings-body--compact .usage-card__name small{white-space:normal;overflow-wrap:anywhere}
+.settings-body--compact .usage-card__percent{display:none}
 @media(prefers-reduced-motion:reduce){
   .usage-card__arc,.usage-value-enter-active,.usage-value-leave-active{transition:none}
 }

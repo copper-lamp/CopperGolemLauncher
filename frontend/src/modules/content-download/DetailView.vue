@@ -696,10 +696,21 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <CoPage ref="pageRef">
+  <CoPage ref="pageRef" class="cd-detail-page">
     <Teleport defer to="#copper-titlebar-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !detail" @toggle="toggleTranslation" />
     </Teleport>
+    <button
+      v-if="drawerMode && !loading && detail"
+      class="cd-detail__toc-toggle"
+      type="button"
+      :aria-label="t(KB + '.onThisPage')"
+      :title="t(KB + '.onThisPage')"
+      aria-haspopup="dialog"
+      :aria-expanded="tocOpen"
+      aria-controls="content-detail-toc"
+      @click="tocOpen = true"
+    ><ListTree :size="22" /></button>
     <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail }">
       <CoSplitLayout aside-position="end">
       <template v-if="loading">
@@ -777,17 +788,6 @@ onUnmounted(() => {
           <!-- 标签条常驻：详情到手即可切换，文档加载状态只影响文档面板 -->
           <div class="cd-doc-tabs">
             <CoTabStrip v-model="activeDetailTab" :items="documentTabItems" scrollable />
-            <button
-              v-if="drawerMode"
-              class="cd-doc-tabs__toc"
-              type="button"
-              :aria-label="t(KB + '.onThisPage')"
-              :title="t(KB + '.onThisPage')"
-              aria-haspopup="dialog"
-              :aria-expanded="tocOpen"
-              aria-controls="content-detail-toc"
-              @click="tocOpen = true"
-            ><ListTree :size="22" /></button>
           </div>
           <section
             v-if="activeDetailTab === 'versions'"
@@ -1953,10 +1953,16 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.cd-doc-tabs__toc {
+.cd-detail-page { position: relative; }
+
+.cd-detail__toc-toggle {
+  position: absolute;
+  z-index: 20;
+  top: calc(var(--copper-space-5) + var(--copper-space-2));
+  right: calc(var(--copper-space-5) + var(--copper-space-3));
   display: grid;
   place-items: center;
-  flex: 0 0 44px;
+  width: 44px;
   height: 44px;
   border: 0;
   border-radius: var(--copper-radius-full);
@@ -1965,7 +1971,7 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.cd-doc-tabs__toc:hover {
+.cd-detail__toc-toggle:hover {
   background: var(--copper-surface-3);
 }
 

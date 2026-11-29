@@ -5,6 +5,8 @@ import { X } from "@lucide/vue";
 const props = defineProps<{ id: string; title: string; closeLabel: string; modal: boolean }>();
 const open = defineModel<boolean>({ required: true });
 const dialog = ref<HTMLElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+const scrim = ref<HTMLElement | null>(null);
 const closeButton = ref<HTMLButtonElement | null>(null);
 const bodyEl = ref<HTMLElement | null>(null);
 
@@ -20,22 +22,7 @@ function onBackdropClick() {
   if (backdropPressed) dismiss();
 }
 
-watchPostEffect((onCleanup) => {
-  const el = dialog.value;
-  if (!(el instanceof HTMLDialogElement)) return;
-  if (!open.value) {
-    if (el.open) el.close();
-    return;
-  }
-
-  // A body-level modal avoids the route transition's clipping and blocks background focus.
-  if (!el.open) {
-    backdropPressed = false;
-    el.showModal();
-  }
-  closeButton.value?.focus({ preventScroll: true });
-  if (bodyEl.value) bodyEl.value.scrollTop = 0;
-
+function trackViewport(el: HTMLDialogElement) {
   // Mobile WebViews can shrink only the visual viewport when the IME opens.
   const viewport = window.visualViewport;
   if (!viewport) return;
@@ -46,18 +33,65 @@ watchPostEffect((onCleanup) => {
   resize();
   viewport.addEventListener("resize", resize);
   viewport.addEventListener("scroll", resize);
-  onCleanup(() => {
+  return () => {
     viewport.removeEventListener("resize", resize);
     viewport.removeEventListener("scroll", resize);
     el.style.removeProperty("--market-drawer-height");
     el.style.removeProperty("--market-drawer-top");
+  };
+}
+
+let activeDialog: HTMLDialogElement | null = null;
+let stopTrackingViewport: (() => void) | undefined;
+
+function closeDialog() {
+  const el = activeDialog;
+  activeDialog = null;
+  stopTrackingViewport?.();
+  stopTrackingViewport = undefined;
+  el?.classList.remove("market-drawer--visible");
+  if (el?.open) el.close();
+}
+
+watchPostEffect((onCleanup) => {
+  const el = dialog.value;
+  const panelEl = panel.value;
+  const scrimEl = scrim.value;
+  if (activeDialog && activeDialog !== el) closeDialog();
+  if (!(el instanceof HTMLDialogElement) || !panelEl || !scrimEl) return;
+
+  if (open.value) {
+    backdropPressed = false;
+    if (!el.open) {
+      // Commit the offscreen styles in the top layer before transitioning in (Chrome 95).
+      el.showModal();
+      activeDialog = el;
+      stopTrackingViewport = trackViewport(el);
+      panelEl.getBoundingClientRect();
+    }
+    el.classList.add("market-drawer--visible");
+    closeButton.value?.focus({ preventScroll: true });
+    if (bodyEl.value) bodyEl.value.scrollTop = 0;
+    return;
+  }
+
+  if (!el.open) return;
+  el.classList.remove("market-drawer--visible");
+  const transitions = [...panelEl.getAnimations(), ...scrimEl.getAnimations()];
+  if (!transitions.length) {
+    closeDialog();
+    return;
+  }
+
+  // A reopen reverses the CSS transitions; an earlier leave must not close it.
+  let current = true;
+  onCleanup(() => { current = false; });
+  void Promise.allSettled(transitions.map((transition) => transition.finished)).then(() => {
+    if (current && !open.value && activeDialog === el) closeDialog();
   });
 });
 
-onBeforeUnmount(() => {
-  const el = dialog.value;
-  if (el instanceof HTMLDialogElement && el.open) el.close();
-});
+onBeforeUnmount(closeDialog);
 </script>
 
 <template>
@@ -72,7 +106,8 @@ onBeforeUnmount(() => {
       @click.self="onBackdropClick"
       @cancel.prevent="dismiss"
     >
-      <div class="market-drawer__panel">
+      <div v-if="props.modal" ref="scrim" class="market-drawer__scrim" aria-hidden="true" />
+      <div ref="panel" class="market-drawer__panel">
         <header v-if="props.modal" class="market-drawer__header">
           <h2 :id="props.id + '-heading'">{{ props.title }}</h2>
           <button ref="closeButton" type="button" :aria-label="props.closeLabel" :title="props.closeLabel" autofocus @click="dismiss">
@@ -95,19 +130,27 @@ onBeforeUnmount(() => {
 }
 
 .market-drawer {
+  --market-drawer-motion: var(--copper-motion-component-exit);
   position: fixed;
   inset: var(--market-drawer-top, 0px) 0 auto;
   width: 100%;
-  height: var(--market-drawer-height, 100dvh);
+  height: var(--market-drawer-height, 100vh);
   max-width: none;
   max-height: none;
   margin: 0;
   padding: 0;
   border: 0;
   overflow: hidden;
+  overflow: clip;
   overscroll-behavior: contain;
   background: transparent;
   color: var(--copper-text);
+}
+
+@supports (height: 100dvh) {
+  .market-drawer {
+    height: var(--market-drawer-height, 100dvh);
+  }
 }
 
 .market-drawer[open] {
@@ -116,7 +159,17 @@ onBeforeUnmount(() => {
 }
 
 .market-drawer::backdrop {
+  background: transparent;
+}
+
+/* An element uses the kernel's reduced-motion rules on Chrome 95, unlike ::backdrop. */
+.market-drawer > .market-drawer__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: var(--copper-overlay);
+  opacity: 0;
+  transition: opacity var(--market-drawer-motion) var(--copper-easing);
 }
 
 .market-drawer > .market-drawer__panel {
@@ -131,10 +184,20 @@ onBeforeUnmount(() => {
     max(var(--copper-space-3), env(safe-area-inset-left, 0px));
   background: var(--copper-bg);
   box-shadow: var(--copper-shadow-raised);
+  transform: translateX(100%);
+  transition: transform var(--market-drawer-motion) var(--copper-easing);
 }
 
-.market-drawer[open] .market-drawer__panel {
-  animation: market-drawer-enter var(--copper-motion-component-enter) var(--copper-easing) both;
+.market-drawer--visible {
+  --market-drawer-motion: var(--copper-motion-component-enter);
+}
+
+.market-drawer--visible > .market-drawer__scrim {
+  opacity: 1;
+}
+
+.market-drawer--visible > .market-drawer__panel {
+  transform: translateX(0);
 }
 
 .market-drawer__header {
@@ -175,9 +238,5 @@ onBeforeUnmount(() => {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 2px;
-}
-
-@keyframes market-drawer-enter {
-  from { transform: translateX(100%); }
 }
 </style>

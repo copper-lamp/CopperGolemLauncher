@@ -10,7 +10,7 @@
 // 为什么先改设置页：它是「左导航 + 右内容」最纯粹的一屏，不依赖模块数据，
 // 用它验证分栏原语的吸顶、折叠与滚动归属，风险最低。
 
-import { computed, ref, watchPostEffect } from "vue";
+import { computed, ref, watchEffect, watchPostEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { SlidersHorizontal, FolderOpen, Rocket, Palette, Blocks, Info, Download, Languages, Puzzle, ShieldCheck, RefreshCw } from "@lucide/vue";
 
@@ -72,6 +72,21 @@ const active = computed<TabId>(() => {
   return resolveSettingsCategory(route.query.tab);
 });
 
+const body = ref<HTMLElement | null>(null);
+const bodyWidth = ref(Infinity);
+// Android WebView 95 cannot evaluate CSS container queries. Measure the actual
+// space for controls instead of assuming it follows the phone's viewport width.
+watchEffect((onCleanup) => {
+  const element = body.value;
+  if (!element) return;
+  bodyWidth.value = element.clientWidth;
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry) bodyWidth.value = entry.contentRect.width;
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+});
+
 const nav = ref<HTMLElement | null>(null);
 watchPostEffect(() => {
   if (!isAndroid.value) return;
@@ -82,8 +97,6 @@ watchPostEffect(() => {
   const item = button.getBoundingClientRect();
   if (item.bottom > rail.bottom) scroller.scrollTop += item.bottom - rail.bottom;
   if (item.top < rail.top) scroller.scrollTop -= rail.top - item.top;
-  if (item.right > rail.right) scroller.scrollLeft += item.right - rail.right;
-  if (item.left < rail.left) scroller.scrollLeft -= rail.left - item.left;
 });
 
 /**
@@ -106,7 +119,15 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
       aside-width="var(--copper-subnav-w)"
       aside-scroll
     >
-      <div class="settings__body">
+      <div
+        ref="body"
+        class="settings__body"
+        :class="{
+          'settings-body--stack-controls': bodyWidth <= 720,
+          'settings-body--compact': bodyWidth <= 640,
+          'settings-body--narrow': bodyWidth <= 360,
+        }"
+      >
         <!--
           分类切换做一次短过渡：out-in 让旧分类先退场，避免两屏内容在切换瞬间叠加
           出跳动的高度；时长复用视觉偏好令牌（用户关掉动画或系统要求减少动态效果时
@@ -133,7 +154,7 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
       </div>
 
       <template #aside>
-        <nav ref="nav" class="settings__nav" role="tablist" :aria-label="t('settings.title')">
+        <nav ref="nav" class="settings__nav" role="tablist" aria-orientation="vertical" :aria-label="t('settings.title')">
           <button
             v-for="tab in tabs"
             :key="tab.id"
@@ -156,56 +177,38 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
 </template>
 
 <style scoped>
-/* 横屏手机短而宽：分类独立滚动，不再按正文宽度占三成。 */
-.settings-layout--android :deep(.co-split__aside) {
+/* 手机保留原有纵向分类和 3:7 比例，只修正短视口内的滚动。 */
+.settings-layout--android :deep(.co-split__inner--start) {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+}
+
+.settings-layout--android :deep(.co-split__inner--start .co-split__main) {
+  grid-area: 1 / 2;
+}
+
+.settings-layout--android :deep(.co-split__inner--start .co-split__aside) {
+  grid-area: 1 / 1;
   position: sticky;
   top: 0;
   max-height: none;
   overflow: visible;
-  z-index: 2;
-  background: var(--copper-bg);
 }
 
 .settings-layout--android .settings__nav {
-  flex-flow: row nowrap;
-  overflow-x: auto;
+  flex-flow: column nowrap;
+  max-height: calc(100vh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
+  max-height: calc(100dvh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
+  overflow: auto;
   overscroll-behavior: contain;
 }
 
 .settings-layout--android .settings__nav-item {
-  width: auto;
-  flex: none;
-  min-height: 44px;
-}
-
-@media (min-width: 621px) {
-  .settings-layout--android :deep(.co-split__inner--start) {
-    grid-template-columns: clamp(132px, 19vw, 174px) minmax(0, 1fr);
-    gap: var(--copper-space-4);
-  }
-
-  .settings-layout--android :deep(.co-split__inner--start .co-split__main) {
-    grid-area: 1 / 2;
-  }
-
-  .settings-layout--android :deep(.co-split__inner--start .co-split__aside) {
-    grid-area: 1 / 1;
-  }
-
-  .settings-layout--android .settings__nav {
-    flex-direction: column;
-    max-height: calc(100dvh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
-    overflow: auto;
-  }
-
-  .settings-layout--android .settings__nav-item {
-    width: 100%;
-  }
+  flex-shrink: 0;
+  width: 100%;
 }
 
 .settings__body {
   min-width: 0;
-  container: settings-body / inline-size;
 }
 
 .settings__panel {

@@ -200,10 +200,12 @@ function goBack() {
 .cleanup__dialog h3{margin:0;font-size:var(--copper-font-size-md)}
 .cleanup__dialog p{margin:0;color:var(--copper-text-secondary);font-size:var(--copper-font-size-sm);line-height:1.6}
 .cleanup__dialog-actions{display:flex;justify-content:flex-end;gap:var(--copper-space-2)}
-@container settings-body (max-width: 640px){
-  .cleanup__header,.cleanup__list footer,.cleanup__toolbar{flex-wrap:wrap}
-  .cleanup__name>span,.cleanup__name small{white-space:normal;overflow-wrap:anywhere}
-  .cleanup__item{gap:var(--copper-space-2)}
-  .cleanup__item strong,.cleanup__unknown{white-space:nowrap}
-}
+.settings-body--compact .cleanup__header,
+.settings-body--compact .cleanup__list footer,
+.settings-body--compact .cleanup__toolbar{flex-wrap:wrap}
+.settings-body--compact .cleanup__name>span,
+.settings-body--compact .cleanup__name small{white-space:normal;overflow-wrap:anywhere}
+.settings-body--compact .cleanup__item{gap:var(--copper-space-2)}
+.settings-body--compact .cleanup__item strong,
+.settings-body--compact .cleanup__unknown{white-space:nowrap}
 </style>
