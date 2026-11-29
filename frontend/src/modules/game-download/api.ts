@@ -258,3 +258,47 @@ export function formatBytes(bytes: number): string {
   }
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
+
+/**
+ * SAF 复制进度（与后端 `platform::android::ApkPickProgress` 同构）。
+ *
+ * 安卓宿主每 250ms 覆盖写一次进度文件；`bytesTotal` 取系统给出的文件大小，
+ * 拿不到时为 0 —— 此时前端只显示不确定进度，不编造百分比。
+ */
+export interface AndroidApkPickProgress {
+  requestId: string;
+  phase: string;
+  bytesDone: number;
+  bytesTotal: number;
+}
+
+/** 读取一次 SAF 复制进度；未开始复制或已结束时为 `null`。 */
+export function androidApkPickProgress(requestId: string): Promise<AndroidApkPickProgress | null> {
+  return call<AndroidApkPickProgress | null>("android_apk_pick_progress", { requestId });
+}
+
+/** 请求安卓宿主中止正在进行的复制（宿主在下一块写入前抛取消）。 */
+export function androidApkCancelPick(requestId: string): Promise<void> {
+  return call<void>("android_apk_cancel_pick", { requestId });
+}
+
+/** 导入进度快照（与后端 `ApkImportProgressView` 同构）。 */
+export interface ApkImportProgress {
+  /** 是否有一次导入正在进行（内核单飞守卫的镜像）。 */
+  active: boolean;
+  /** 用户已请求取消；取消在下一个分块检查点生效。 */
+  cancelling: boolean;
+  stage: "idle" | "extracting" | "hashing" | "installing";
+  done: number;
+  total: number;
+}
+
+/** 读取当前导入进度；没有导入进行时为 `active: false`。 */
+export function gameImportProgress(): Promise<ApkImportProgress> {
+  return call<ApkImportProgress>("game_download_import_progress");
+}
+
+/** 请求取消正在进行的 APK 导入（下一个分块检查点生效，不中断进程）。 */
+export function gameCancelApkImport(): Promise<void> {
+  return call<void>("game_download_cancel_apk_import");
+}

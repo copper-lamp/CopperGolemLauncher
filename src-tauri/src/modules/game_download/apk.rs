@@ -14,7 +14,7 @@
 //! intended for Android installation while preserving their ZIP contents.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -62,16 +62,79 @@ pub struct ApkImportResult {
     pub package_info: ApkPackageInfo,
 }
 
-fn sha256_file(path: &Path) -> Result<String, KernelError> {
+/// 导入阶段。前端按阶段把字节进度映射到整卡百分比区间。
+///
+/// 阶段分开而不是并成一条总量：`.apks` 解包时总体积要等 `base.apk` 落地才知道，
+/// 提前折算会让进度条先冲到 100% 再退回 30%，不如两段各自单调。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportStage {
+    /// 把 `.apks` 条目解到 `splits/`。
+    Extracting,
+    /// 对 base APK 计算摘要（同时读清单与 ABI）。
+    Hashing,
+}
+
+impl ImportStage {
+    /// 阶段名：与前端进度视图里的 `stage` 字段一致。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracting => "extracting",
+            Self::Hashing => "hashing",
+        }
+    }
+}
+
+/// 分块大小：与安卓宿主复制粒度一致；1MB 一次回调既不淹没前端，也能及时响应取消。
+const IO_CHUNK: usize = 1024 * 1024;
+
+/// 流式计算摘要，每 1MB 回调一次 `progress(Hashing, 已读, 总长)`，并检查取消。
+fn sha256_file_observed(
+    path: &Path,
+    progress: &dyn Fn(ImportStage, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, KernelError> {
     let mut f = File::open(path)?;
+    let total = f.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
+    let mut buf = vec![0u8; IO_CHUNK];
+    let mut done = 0u64;
     loop {
+        if cancelled() {
+            return Err(KernelError::Cancelled("APK 导入已取消".into()));
+        }
         let n = f.read(&mut buf)?;
         if n == 0 { break; }
         h.update(&buf[..n]);
+        done += n as u64;
+        progress(ImportStage::Hashing, done, total.max(done));
     }
     Ok(format!("{:x}", h.finalize()))
+}
+
+/// 分块搬运并上报进度；命中取消时立即返回 [`KernelError::Cancelled`]。
+///
+/// 调用方负责清理事务目录——取消与失败走同一条清理路径，不留下半个 APK。
+fn copy_chunked(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    stage: ImportStage,
+    done: &mut u64,
+    total: u64,
+    progress: &dyn Fn(ImportStage, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), KernelError> {
+    let mut buf = vec![0u8; IO_CHUNK];
+    loop {
+        if cancelled() {
+            return Err(KernelError::Cancelled("APK 导入已取消".into()));
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 { break; }
+        writer.write_all(&buf[..n])?;
+        *done += n as u64;
+        progress(stage, *done, total.max(*done));
+    }
+    Ok(())
 }
 
 /// Read `AndroidManifest.xml` out of an APK and decode it.
@@ -137,6 +200,15 @@ fn discover_abi(zip: &mut ZipArchive<File>) -> String {
 ///
 /// Package and version fields come from the binary manifest, not from the caller.
 pub fn inspect_base(path: &Path) -> Result<ApkPackageInfo, KernelError> {
+    inspect_base_observed(path, &|_, _, _| {}, &|| false)
+}
+
+/// 读取 base APK 的清单与 ABI，并在同一遍流式读取里算出摘要并上报进度。
+fn inspect_base_observed(
+    path: &Path,
+    progress: &dyn Fn(ImportStage, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ApkPackageInfo, KernelError> {
     if !path.is_file() {
         return Err(KernelError::InvalidArgument("APK 文件不存在".into()));
     }
@@ -150,7 +222,7 @@ pub fn inspect_base(path: &Path) -> Result<ApkPackageInfo, KernelError> {
         version_code: identity.version_code,
         version_name: identity.version_name,
         abi,
-        sha256: sha256_file(path)?,
+        sha256: sha256_file_observed(path, progress, cancelled)?,
         has_splits: false,
         icon_png: None,
     })
@@ -163,6 +235,20 @@ pub fn inspect_base(path: &Path) -> Result<ApkPackageInfo, KernelError> {
 /// The caller atomically renames `staging` into the instance directory and
 /// discards it on any error.
 pub fn import_file(source: &Path, staging: &Path) -> Result<ApkPackageInfo, KernelError> {
+    import_file_with_progress(source, staging, &|_, _, _| {}, &|| false)
+}
+
+/// 带进度与取消的导入。
+///
+/// 进度按阶段分别上报（见 [`ImportStage`]）：解包阶段的分母是 `.apks` 体积，
+/// 哈希阶段的分母是 base APK 体积，两段由前端各自映射到卡片上的百分比区间，
+/// 这样即使中途才知道 base 大小，进度也不会倒退。
+pub fn import_file_with_progress(
+    source: &Path,
+    staging: &Path,
+    progress: &dyn Fn(ImportStage, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ApkPackageInfo, KernelError> {
     if !source.is_file() {
         return Err(KernelError::InvalidArgument("APK 文件不存在".into()));
     }
@@ -183,6 +269,8 @@ pub fn import_file(source: &Path, staging: &Path) -> Result<ApkPackageInfo, Kern
     }
     let base = staging.join(BASE_APK);
     let mut split_count = 0usize;
+    let source_size = source.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let mut extracted = 0u64;
 
     if is_apks {
         let f = File::open(source)?;
@@ -214,7 +302,15 @@ pub fn import_file(source: &Path, staging: &Path) -> Result<ApkPackageInfo, Kern
                 fs::create_dir_all(parent)?;
             }
             let mut out = File::create(&dst)?;
-            io::copy(&mut entry, &mut out)?;
+            copy_chunked(
+                &mut entry,
+                &mut out,
+                ImportStage::Extracting,
+                &mut extracted,
+                source_size,
+                progress,
+                cancelled,
+            )?;
             out.flush()?;
         }
         if !base.is_file() {
@@ -225,7 +321,7 @@ pub fn import_file(source: &Path, staging: &Path) -> Result<ApkPackageInfo, Kern
         fs::rename(source, &base)?;
     }
 
-    let mut info = inspect_base(&base)?;
+    let mut info = inspect_base_observed(&base, progress, cancelled)?;
     info.has_splits = split_count > 0;
     let record = serde_json::to_vec_pretty(&info)?;
     fs::write(staging.join(PACKAGE_JSON), record)?;

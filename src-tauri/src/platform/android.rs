@@ -208,6 +208,16 @@ pub const EXIT_RECORD_FILE: &str = "game_exit.json";
 /// SAF pick result written by the Java host, relative to the data root.
 pub const APK_PICK_RESULT_FILE: &str = "apk_pick_result.json";
 
+/// SAF copy progress written by the Java host, relative to the data root.
+///
+/// Unlike the result mailbox this file is a **snapshot**, not a message: the
+/// host overwrites it every chunk and the UI polls it, so reading must not
+/// remove it (see [`read_apk_pick_progress`]).
+pub const APK_PICK_PROGRESS_FILE: &str = "apk_pick_progress.json";
+
+/// Cancellation mailbox: Rust writes it, the Java copy loop polls it.
+pub const APK_PICK_CANCEL_FILE: &str = "apk_pick_cancel.json";
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExitRecord {
@@ -258,21 +268,95 @@ pub fn take_exit_record(data_root: &std::path::Path) -> Result<Option<ExitRecord
     }
 }
 
+/// Copy progress of the SAF -> app-private transfer, as last written by the host.
+///
+/// Fields mirror the Kotlin `ApkPickProgress` record. `bytes_total` is `0`
+/// when the provider does not report a size (some cloud providers do not), in
+/// which case the UI shows an indeterminate bar instead of a fake percentage.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkPickProgress {
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(default)]
+    pub bytes_total: u64,
+}
+
+/// A request id is a UUID with dashes; anything else is rejected before it can
+/// be used as a path segment.
+pub fn valid_apk_request_id(request_id: &str) -> bool {
+    request_id.len() == 36
+        && request_id.as_bytes().iter().enumerate().all(|(index, byte)| {
+            if [8, 13, 18, 23].contains(&index) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
+        })
+}
+
 /// Drain the APK pick mailbox, discarding results that belong to an earlier
 /// request so a stale file cannot be attributed to the current pick.
 pub fn take_apk_pick_result(
     data_root: &std::path::Path,
     request_id: &str,
 ) -> Result<Option<ApkPickResult>, KernelError> {
-    if request_id.len() != 36
-        || !request_id.as_bytes().iter().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
-        })
-    {
+    if !valid_apk_request_id(request_id) {
         return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
     }
     Ok(take_json::<ApkPickResult>(data_root, APK_PICK_RESULT_FILE)?
         .filter(|result| result.request_id == request_id))
+}
+
+/// Read (never take) the copy progress snapshot for one request.
+///
+/// A missing / half-written / unparsable file is reported as `None` rather
+/// than an error: the host rewrites it continuously, so a torn read is a
+/// normal race that must not surface as a failed import. Records belonging to
+/// an earlier request are ignored for the same reason as the pick result.
+pub fn read_apk_pick_progress(
+    data_root: &std::path::Path,
+    request_id: &str,
+) -> Result<Option<ApkPickProgress>, KernelError> {
+    if !valid_apk_request_id(request_id) {
+        return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
+    }
+    let path = data_root.join(APK_PICK_PROGRESS_FILE);
+    let Ok(raw) = std::fs::read(&path) else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_slice::<ApkPickProgress>(&raw)
+        .ok()
+        .filter(|progress| progress.request_id == request_id))
+}
+
+/// Ask the Java host to abort the in-flight copy of `request_id`.
+///
+/// Written atomically (temp file + rename) because the host reads this file
+/// from its copy loop and must never observe a truncated record.
+pub fn request_apk_pick_cancel(
+    data_root: &std::path::Path,
+    request_id: &str,
+) -> Result<(), KernelError> {
+    if !valid_apk_request_id(request_id) {
+        return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
+    }
+    let path = data_root.join(APK_PICK_CANCEL_FILE);
+    let body = serde_json::to_vec(&json!({ "requestId": request_id }))?;
+    let temp = data_root.join(format!("{APK_PICK_CANCEL_FILE}.tmp"));
+    std::fs::write(&temp, body)?;
+    std::fs::rename(&temp, &path)?;
+    Ok(())
+}
+
+/// Remove leftover progress / cancel markers before a new pick starts.
+///
+/// Without this a stale `requestId` in the cancel mailbox would abort the very
+/// first chunk of the next import.
+pub fn clear_apk_pick_markers(data_root: &std::path::Path) {
+    for file in [APK_PICK_PROGRESS_FILE, APK_PICK_CANCEL_FILE] {
+        let _ = std::fs::remove_file(data_root.join(file));
+    }
 }
 
 fn take_json<T: serde::de::DeserializeOwned>(

@@ -99,13 +99,28 @@ class CopperApkPickerActivity : Activity() {
         if (!writing.compareAndSet(false, true)) return
         val displayName = queryDisplayName(uri)
         executor.execute {
-            val outcome = runCatching { writeToTransaction(uri, displayName) }
+            val outcome = runCatching {
+                val target = writeToTransaction(uri, displayName)
+                // 解包与读图标是纯计算（.apks 还要先解出 base.apk），必须留在后台线程：
+                // 放到 UI 线程会让大包在「复制完成」之后再卡住界面好几秒。
+                val base = baseApkFor(target.absolutePath, displayName)
+                importSummary(target.absolutePath, displayName, base)
+            }
             runOnUiThread {
                 outcome
-                    .onSuccess { target -> publishResult(target.absolutePath, displayName) }
+                    .onSuccess { summary ->
+                        deleteProgress()
+                        publishResult(summary)
+                    }
                     .onFailure { error ->
-                        Log.e(TAG, "写入所选文件失败: ${error.message}", error)
-                        publishError("写入所选文件失败: ${error.message ?: error.javaClass.simpleName}")
+                        deleteProgress()
+                        if (error is CancelledException) {
+                            Log.i(TAG, "用户取消了导入: ${error.message}")
+                            publishError(CANCELLED)
+                        } else {
+                            Log.e(TAG, "写入所选文件失败: ${error.message}", error)
+                            publishError("写入所选文件失败: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     }
             }
         }
@@ -163,6 +178,9 @@ class CopperApkPickerActivity : Activity() {
 
     /**
      * 流式写入本次唯一事务目录，只允许从后台线程调用。
+     *
+     * 每块（1MB）检查一次取消标记，并按固定间隔把进度写进快照文件：
+     * 前端轮询 `android_apk_pick_progress` 就能在不改动 SAF 流程的前提下看到复制进度。
      */
     private fun writeToTransaction(uri: Uri, displayName: String): File {
         val transaction = transactionRoot() ?: throw IOException("导入事务目标无效")
@@ -172,6 +190,8 @@ class CopperApkPickerActivity : Activity() {
             .takeIf { it.length in 2..8 && it.all(Char::isLetterOrDigit) }
             ?: "apk"
         val target = File(transaction, "source.$extension")
+        val total = queryDisplaySize(uri)
+        val progress = progressFile()
 
         val input = contentResolver.openInputStream(uri)
             ?: throw IOException("无法读取所选文件（可能缺少授权）")
@@ -179,15 +199,25 @@ class CopperApkPickerActivity : Activity() {
             input.use { source ->
                 FileOutputStream(target).use { output ->
                     val buffer = ByteArray(1024 * 1024)
-                    var total = 0L
+                    var written = 0L
+                    var lastReport = 0L
+                    writeProgress(progress, written, total)
                     while (true) {
+                        // 每块都检查：1MB 一块，取消最迟在「读完这一块」后生效。
+                        if (isCancelled()) throw CancelledException(CANCELLED)
                         val read = source.read(buffer)
                         if (read <= 0) break
                         output.write(buffer, 0, read)
-                        total += read
+                        written += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= PROGRESS_INTERVAL_MS) {
+                            writeProgress(progress, written, total)
+                            lastReport = now
+                        }
                     }
                     output.fd.sync()
-                    if (total <= 0L) throw IOException("所选文件为空")
+                    if (written <= 0L) throw IOException("所选文件为空")
+                    writeProgress(progress, written, if (total > 0L) total else written)
                 }
             }
         } catch (error: Throwable) {
@@ -197,70 +227,130 @@ class CopperApkPickerActivity : Activity() {
         return target
     }
 
-    private fun publishResult(path: String, displayName: String) {
-        val icon = runCatching { extractPackageIcon(path, displayName) }
+    /** 后台线程算好的导入摘要；主线程拿到后只负责投递结果文件。 */
+    private data class ImportSummary(
+        val path: String,
+        val displayName: String,
+        val versionName: String?,
+        val iconPng: String?,
+    )
+
+    /**
+     * 取出用于读取包信息的真实 APK：`.apks` 需要先把 `base.apk` 解到缓存。
+     *
+     * 每次导入只解一次，图标与版本号共用同一份，避免重复解大包。
+     */
+    private fun baseApkFor(path: String, displayName: String): File? {
+        if (!displayName.endsWith(".apks", ignoreCase = true)) return File(path)
+        val temp = File(cacheDir, "apk-base-$requestId.apk")
+        if (temp.isFile && temp.length() > 0L) return temp
+        val zip = java.util.zip.ZipFile(path)
+        try {
+            val entry = zip.getEntry("base.apk") ?: return null
+            zip.getInputStream(entry).use { input -> temp.outputStream().use(input::copyTo) }
+        } finally {
+            zip.close()
+        }
+        return temp
+    }
+
+    private fun importSummary(path: String, displayName: String, base: File?): ImportSummary {
+        if (base == null) return ImportSummary(path, displayName, null, null)
+        val versionName = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageArchiveInfo(base.absolutePath, 0)?.versionName
+        }.onFailure { Log.w(TAG, "读取 APK 版本失败: ${it.message}") }.getOrNull()
+        val icon = runCatching { extractIcon(base) }
             .onFailure { Log.w(TAG, "读取 APK 图标失败: ${it.message}") }
             .getOrNull()
+        return ImportSummary(path, displayName, versionName, icon)
+    }
+
+    private fun extractIcon(archive: File): String? {
+        @Suppress("DEPRECATION")
+        val packageInfo = packageManager.getPackageArchiveInfo(archive.absolutePath, PackageManager.GET_ACTIVITIES)
+            ?: return null
+        val appInfo = packageInfo.applicationInfo ?: return null
+        appInfo.sourceDir = archive.absolutePath
+        appInfo.publicSourceDir = archive.absolutePath
+        val drawable = appInfo.loadIcon(packageManager)
+        val size = 256
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val output = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        bitmap.recycle()
+        return "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun publishResult(summary: ImportSummary) {
         publish(
             JSONObject()
                 .put("requestId", requestId)
-                .put("path", path)
-                .put("displayName", displayName)
-                .put("versionName", extractPackageVersion(path, displayName) ?: JSONObject.NULL)
-                .put("iconPng", icon ?: JSONObject.NULL)
+                .put("path", summary.path)
+                .put("displayName", summary.displayName)
+                .put("versionName", summary.versionName ?: JSONObject.NULL)
+                .put("iconPng", summary.iconPng ?: JSONObject.NULL)
                 .put("error", "")
         )
     }
 
-    private fun extractPackageIcon(path: String, displayName: String): String? {
-        val archive = if (displayName.endsWith(".apks", ignoreCase = true)) {
-            val temp = File(cacheDir, "apk-icon-$requestId.apk")
-            val zip = java.util.zip.ZipFile(path)
-            try {
-                val entry = zip.getEntry("base.apk") ?: return null
-                zip.getInputStream(entry).use { input -> temp.outputStream().use(input::copyTo) }
-            } finally { zip.close() }
-            temp
-        } else File(path)
-        return try {
-            @Suppress("DEPRECATION")
-            val packageInfo = packageManager.getPackageArchiveInfo(archive.absolutePath, PackageManager.GET_ACTIVITIES)
-                ?: return null
-            val appInfo = packageInfo.applicationInfo ?: return null
-            appInfo.sourceDir = archive.absolutePath
-            appInfo.publicSourceDir = archive.absolutePath
-            val drawable = appInfo.loadIcon(packageManager)
-            val size = 256
-            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, size, size)
-            drawable.draw(canvas)
-            val output = java.io.ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            bitmap.recycle()
-            "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
-        } finally {
-            if (archive.parentFile == cacheDir) archive.delete()
-        }
+    /** 所选文件的总字节数；提供方不报大小（部分云盘）时返回 0，前端据此画不确定进度。 */
+    private fun queryDisplaySize(uri: Uri): Long = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else 0L
+            } else {
+                0L
+            }
+        } ?: 0L
+    } catch (_: Throwable) {
+        0L
     }
 
-    private fun extractPackageVersion(path: String, displayName: String): String? {
-        val archive = if (displayName.endsWith(".apks", ignoreCase = true)) {
-            val temp = File(cacheDir, "apk-version-$requestId.apk")
-            val zip = java.util.zip.ZipFile(path)
-            try {
-                val entry = zip.getEntry("base.apk") ?: return null
-                zip.getInputStream(entry).use { input -> temp.outputStream().use(input::copyTo) }
-            } finally { zip.close() }
-            temp
-        } else File(path)
-        return try {
-            @Suppress("DEPRECATION")
-            packageManager.getPackageArchiveInfo(archive.absolutePath, 0)?.versionName
-        } finally {
-            if (archive.parentFile == cacheDir) archive.delete()
-        }
+    private fun progressFile(): File = CopperGameLayout.dataResultFile(this, PROGRESS_FILE)
+
+    /**
+     * 写进度快照。临时文件 + rename：内核可能正好在读，不能让它看到半截 JSON。
+     */
+    private fun writeProgress(target: File, done: Long, total: Long) {
+        runCatching {
+            val payload = JSONObject()
+                .put("requestId", requestId)
+                .put("phase", "copying")
+                .put("bytesDone", done)
+                .put("bytesTotal", total)
+            val temp = File(target.absolutePath + ".tmp")
+            temp.writeText(payload.toString())
+            if (!temp.renameTo(target)) {
+                target.writeText(temp.readText())
+                temp.delete()
+            }
+        }.onFailure { Log.w(TAG, "写导入进度失败: ${it.message}") }
     }
+
+    private fun deleteProgress() {
+        progressFile().delete()
+        File(progressFile().absolutePath + ".tmp").delete()
+    }
+
+    private fun deleteBaseCache() {
+        File(cacheDir, "apk-base-$requestId.apk").delete()
+    }
+
+    /** 内核写的取消标记是否指向本次请求。 */
+    private fun isCancelled(): Boolean {
+        val file = CopperGameLayout.dataResultFile(this, CANCEL_FILE)
+        if (!file.isFile) return false
+        val record = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return false
+        return record.optString("requestId") == requestId
+    }
+
+    /** 用户取消：与真失败分开，前端据此只淡出卡片、不弹错误。 */
+    private class CancelledException(message: String) : IOException(message)
 
     private fun publishError(message: String) {
         publish(
@@ -285,6 +375,8 @@ class CopperApkPickerActivity : Activity() {
                 temp.delete()
             }
         }.onFailure { Log.e(TAG, "写回选择结果失败: ${it.message}") }
+        deleteProgress()
+        deleteBaseCache()
         finish()
         overridePendingTransition(0, 0)
     }
@@ -295,9 +387,18 @@ class CopperApkPickerActivity : Activity() {
 
         /** 未完成事务的最长保留时长（6 小时）。 */
         private const val TRANSACTION_RETENTION_MS = 6L * 60 * 60 * 1000
+
+        /** 进度快照的最小写盘间隔：4 次/秒足够看出「在动」，又不会拖慢复制。 */
+        private const val PROGRESS_INTERVAL_MS = 250L
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         const val EXTRA_REQUEST_ID = "com.copperlamp.coppergolem.extra.PICK_REQUEST_ID"
         const val RESULT_FILE = "apk_pick_result.json"
+
+        /** 与 Rust `platform::android::APK_PICK_PROGRESS_FILE` 对应。 */
+        const val PROGRESS_FILE = "apk_pick_progress.json"
+
+        /** 与 Rust `platform::android::APK_PICK_CANCEL_FILE` 对应。 */
+        const val CANCEL_FILE = "apk_pick_cancel.json"
         const val CANCELLED = "用户取消了选择"
         const val MIME_APK = "application/vnd.android.package-archive"
         const val MIME_APKS = "application/vnd.android.package-archive-multiple"

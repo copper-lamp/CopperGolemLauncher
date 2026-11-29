@@ -1,5 +1,6 @@
 //! 游戏下载模块命令：清单 / 加载器 / 实例安装 / APK 导入。
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use tauri::State;
 use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
@@ -152,6 +153,91 @@ pub fn game_download_task_bindings(
     installer::task_bindings(&Ctx::from_kernel(&kernel)).map_err(into_command_error)
 }
 
+/// 单飞守卫与进度：APK 导入是分钟级长任务，同时只允许一个。
+///
+/// 状态用原子量而不是 `Mutex`：进度回调跑在导入线程上、进度查询跑在命令
+/// 线程上，`Mutex` 会让 UI 在回调密集时排队等锁；这里每个字段都能容忍
+/// 读到上一拍的旧值，宽松一致就够。
+static APK_IMPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static APK_IMPORT_CANCELLING: AtomicBool = AtomicBool::new(false);
+static APK_IMPORT_STAGE: AtomicU8 = AtomicU8::new(STAGE_IDLE);
+static APK_IMPORT_DONE: AtomicU64 = AtomicU64::new(0);
+static APK_IMPORT_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+const STAGE_IDLE: u8 = 0;
+const STAGE_EXTRACTING: u8 = 1;
+const STAGE_HASHING: u8 = 2;
+const STAGE_INSTALLING: u8 = 3;
+
+fn stage_label(stage: u8) -> &'static str {
+    match stage {
+        STAGE_EXTRACTING => "extracting",
+        STAGE_HASHING => "hashing",
+        STAGE_INSTALLING => "installing",
+        _ => "idle",
+    }
+}
+
+/// 导入进度视图（`game_download_import_progress` 的返回值）。
+///
+/// `total == 0` 表示当前阶段没有可用的总量（收尾阶段），前端画不确定进度。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkImportProgressView {
+    pub active: bool,
+    pub cancelling: bool,
+    pub stage: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// 单飞闩：`acquire` 成功才允许开始一次导入，`Drop` 必然释放。
+///
+/// 用 `Drop` 而不是在每个返回点手写复位：导入有六七条提前返回的错误路径，
+/// 漏一条就会永久卡在「已有导入进行中」。
+struct ApkImportGuard;
+
+impl ApkImportGuard {
+    fn acquire() -> Result<Self, KernelError> {
+        if APK_IMPORT_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(KernelError::Conflict("已有一次 APK 导入正在进行".into()));
+        }
+        APK_IMPORT_CANCELLING.store(false, Ordering::Release);
+        APK_IMPORT_STAGE.store(STAGE_IDLE, Ordering::Release);
+        APK_IMPORT_DONE.store(0, Ordering::Release);
+        APK_IMPORT_TOTAL.store(0, Ordering::Release);
+        Ok(Self)
+    }
+}
+
+impl Drop for ApkImportGuard {
+    fn drop(&mut self) {
+        APK_IMPORT_STAGE.store(STAGE_IDLE, Ordering::Release);
+        APK_IMPORT_DONE.store(0, Ordering::Release);
+        APK_IMPORT_TOTAL.store(0, Ordering::Release);
+        APK_IMPORT_CANCELLING.store(false, Ordering::Release);
+        // 最后释放单飞闩：先复位进度再置 ACTIVE=false，下一次导入不会读到上一拍的 stage。
+        APK_IMPORT_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+fn report_import_progress(stage: apk::ImportStage, done: u64, total: u64) {
+    let code = match stage {
+        apk::ImportStage::Extracting => STAGE_EXTRACTING,
+        apk::ImportStage::Hashing => STAGE_HASHING,
+    };
+    APK_IMPORT_STAGE.store(code, Ordering::Relaxed);
+    APK_IMPORT_DONE.store(done, Ordering::Relaxed);
+    APK_IMPORT_TOTAL.store(total, Ordering::Relaxed);
+}
+
+fn import_cancelled() -> bool {
+    APK_IMPORT_CANCELLING.load(Ordering::Acquire)
+}
+
 /// 导入一个 APK / APKS。
 ///
 /// `source_path` 必须是当前导入事务目录内的文件。命令会将所选文件接管到
@@ -172,6 +258,8 @@ pub async fn game_download_import_apk(
     source_path: String,
     name: String,
 ) -> CommandResult<apk::ApkImportResult> {
+    // 单飞：导入会写 `.import/<uuid>` 与最终实例目录，两个并发导入会互相踩目录。
+    let _guard = ApkImportGuard::acquire().map_err(into_command_error)?;
     let ctx = Ctx::from_kernel(&kernel);
     let root = ctx.versions_root();
     // 先规整再校验：调用方给的名字带空格 / 中文时在这里统一收敛，而不是
@@ -226,7 +314,12 @@ pub async fn game_download_import_apk(
         return Err(into_command_error(error));
     }
 
-    let imported = match apk::import_file(&source, &staging) {
+    let imported = match apk::import_file_with_progress(
+        &source,
+        &staging,
+        &|stage, done, total| report_import_progress(stage, done, total),
+        &|| import_cancelled(),
+    ) {
         Ok(info) => info,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -241,6 +334,10 @@ pub async fn game_download_import_apk(
             "实例 `{name}` 已存在，请先删除或重命名"
         ))));
     }
+    // 落位前切到收尾阶段：此后没有字节进度，前端画不确定进度条。
+    APK_IMPORT_STAGE.store(STAGE_INSTALLING, Ordering::Release);
+    APK_IMPORT_DONE.store(0, Ordering::Release);
+    APK_IMPORT_TOTAL.store(0, Ordering::Release);
     // 原子落位：先 rename 再写元数据，中断时不会留下「有目录无元数据」的
     // 半成品实例（`scan_versions` 只认带 version.json 的目录）。
     std::fs::rename(&staging, &instance_dir).map_err(|error| {
@@ -337,6 +434,53 @@ fn verify_imported_instance(instance_dir: &std::path::Path, name: &str) -> Resul
 /// 取走安卓游戏退出记录（文件信箱，take 语义）。
 ///
 /// 桌面端没有游戏宿主，恒返回 `None`；命令在所有平台都注册，
+/// 查询当前 APK 导入进度（前端按固定间隔轮询）。
+///
+/// 走轮询而不是事件总线：导入进度 4 次/秒，事件总线会把每秒几次的噪声
+/// 广播给所有订阅者；轮询只有当前打开的下载页在问，天然按需。
+#[tauri::command]
+pub async fn game_download_import_progress() -> CommandResult<ApkImportProgressView> {
+    Ok(ApkImportProgressView {
+        active: APK_IMPORT_ACTIVE.load(Ordering::Acquire),
+        cancelling: APK_IMPORT_CANCELLING.load(Ordering::Acquire),
+        stage: stage_label(APK_IMPORT_STAGE.load(Ordering::Acquire)).to_string(),
+        done: APK_IMPORT_DONE.load(Ordering::Acquire),
+        total: APK_IMPORT_TOTAL.load(Ordering::Acquire),
+    })
+}
+
+/// 请求取消当前 APK 导入；没有导入在跑时是空操作。
+///
+/// 只是置旗标：真正的中止发生在导入线程下一个分块边界，命令本身立即返回，
+/// 前端据 `cancelling` 把按钮切成「正在取消」。
+#[tauri::command]
+pub async fn game_download_cancel_apk_import() -> CommandResult<()> {
+    if APK_IMPORT_ACTIVE.load(Ordering::Acquire) {
+        APK_IMPORT_CANCELLING.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
+/// 读取一次 SAF 文件选择的复制进度（非 take，可反复读）。
+#[tauri::command]
+pub async fn android_apk_pick_progress(
+    kernel: State<'_, KernelContext>,
+    request_id: String,
+) -> CommandResult<Option<crate::platform::android::ApkPickProgress>> {
+    crate::platform::android::read_apk_pick_progress(&data_root(&kernel), &request_id)
+        .map_err(into_command_error)
+}
+
+/// 请求 Java 宿主中止 SAF 复制（用户在系统选择器之后的复制阶段点了取消）。
+#[tauri::command]
+pub async fn android_apk_cancel_pick(
+    kernel: State<'_, KernelContext>,
+    request_id: String,
+) -> CommandResult<()> {
+    crate::platform::android::request_apk_pick_cancel(&data_root(&kernel), &request_id)
+        .map_err(into_command_error)
+}
+
 /// 前端因此无需按平台分支判断命令是否存在。
 #[tauri::command]
 pub async fn android_game_take_exit(
@@ -369,6 +513,8 @@ pub async fn game_download_prepare_apk_import(
             "APK 导入请求 ID 无效".into(),
         )));
     }
+    // 上一次导入可能留下进度 / 取消标记；取消标记若残留会让本次复制首块即中止。
+    crate::platform::android::clear_apk_pick_markers(&data_root(&kernel));
     let transaction = kernel.versions_root().join(".import").join(&request_id);
     if transaction.exists() {
         return Err(into_command_error(KernelError::Conflict(

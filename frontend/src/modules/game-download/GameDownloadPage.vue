@@ -8,7 +8,7 @@
 //   卡片**，直接把该类型的全部版本从新到旧平铺；
 // - 点任意版本卡片进入二级页面（安装在那里发起）。
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   ChevronDown,
   CircleCheck,
@@ -21,23 +21,21 @@ import {
   X,
   ArrowUp,
 } from "@lucide/vue";
-import { homeLaunch, homeLogoSet } from "../../api/home";
 import { kernelInfo } from "../../api/theme";
 import { useAccount } from "../../composables/useAccount";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import { useI18n } from "../../i18n";
+import { useRouter } from "vue-router";
 import { usePlatform } from "../../composables/usePlatform";
 import TipsRotator from "../../components/TipsRotator.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { gameImportApk, gameInstanceCheck } from "./api";
-import { pickApkViaHost, reportAndroidImportFailure } from "./apkImport";
+import { apkImportBusy, registerApkImportRefresher, startApkImport } from "./apkImportStore";
 import { initGameDownload, useGameDownload } from "./useGameDownload";
 import type { GameVersionView } from "./api";
 import VersionCard from "./VersionCard.vue";
-import CoButton from "../../components/ui/CoButton.vue";
-import CoTextField from "../../components/ui/CoTextField.vue";
 
 const { t } = useI18n();
+const router = useRouter();
 const gd = useGameDownload();
 const { account } = useAccount();
 const { platform } = usePlatform();
@@ -79,9 +77,9 @@ async function copyStoreDiagnostic() {
 const MB_KEY = "module.game-download";
 
 const localLoading = ref(false);
-/** 导入流程自身的错误；manifest 错误由 useGameDownload 持有（只读），两者合并展示。 */
-const importError = ref<string | null>(null);
-const loadError = computed(() => importError.value ?? gd.manifestError.value);
+/** 清单错误由 useGameDownload 持有（只读）。 */
+
+const loadError = computed(() => gd.manifestError.value);
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 /** 搜索关键字：只过滤两个「全部版本」列表，不改动顶部最新区块。 */
 const keyword = ref("");
@@ -89,13 +87,7 @@ const keyword = ref("");
 const releaseOpen = ref(true);
 /** 测试版大卡片是否展开（默认折叠；搜索命中时自动展开，否则结果会被藏起来）。 */
 const previewOpen = ref(false);
-/** 导入进度提示；为空表示当前无导入流程。 */
-const importStatus = ref<string | null>(null);
-/** 导入是否在正在进行中（按钮禁用 + 防重入）。 */
-const importing = ref(false);
-const nameDialogOpen = ref(false);
-const pickedApk = ref<Awaited<ReturnType<typeof pickApkViaHost>> | null>(null);
-const importName = ref("");
+/** 导入任务在跑时两个入口按钮换成「正在导入」，进度卡片只在下载页展示。 */
 /**
  * 是否提供「导入 APK」入口：仅安卓。
  *
@@ -150,6 +142,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (refreshTimer) clearInterval(refreshTimer);
+  registerApkImportRefresher(null);
   document.removeEventListener("mousedown", onDocumentPointerDown);
   document.removeEventListener("keydown", onDocumentKeydown);
 });
@@ -211,42 +204,13 @@ onMounted(() => {
   refreshTimer = setInterval(() => {
     if (!gd.loading.value && gd.manifestNeedsValidation()) void refresh();
   }, 60 * 1000);
+  // 导入完成后刷新清单：卡片在下载页收尾时回调，切走过页面也仍然生效。
+  registerApkImportRefresher(async () => { await gd.loadManifest(false); });
   void initGameDownload();
   if (!gd.manifest.value || gd.manifestNeedsValidation()) void refresh();
 });
 
-watch(gd.manifest, () => (importError.value = null));
-
-/**
- * 由文件名推导实例名。
- *
- * 规则与后端 `meta::sanitize_instance_name`、安卓宿主
- * `CopperGameLayout.sanitizeInstance` 保持一致（见
- * `docs/安卓端能力差距与优先级.md` P0-2）：只保留 `A-Za-z0-9._-`，其余
- * 收敛为一个 `_`，首尾不留下划线 / 点 / 横线。
- *
- * 这里只是**给后端一个初始值**，最终实例名以 `gameImportApk` 返回的
- * `instanceName` 为准——前端不许自己算完就当结论用（两侧算法一旦漂移，
- * 就会出现「列表里看得到、点启动却说实例不存在」）。
- */
-function instanceNameFrom(fileName: string): string {
-  const stem = fileName.replace(/\.(apks|apk)$/i, "");
-  const cleaned = stem
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/_+/g, "_")
-    .replace(/^[._-]+|[._-]+$/g, "");
-  if (cleaned.length === 0) return `minecraft-${Date.now()}`;
-  return cleaned.slice(0, 96);
-}
-
-/**
- * 导入一个 MCBE 包并立即启动，完成「导入 → 实例管理 → 游戏启动」闭环。
- *
- * **仅安卓端**：安卓包是用户从外部拿到的 `.apk` / `.apks`，必须走系统文件选择器
- * 拿 `content://` 流（见 `apkImport.ts`）。Windows 端目前不支持从外部导入安装包，
- * 因此入口按钮在桌面上根本不渲染（`canImport`），导入路径也不再有桌面分支——
- * 留着「点了才发现不支持」的按钮等于把未实现的能力摆在用户面前。
- */
+/** 打开 Play 商店详情页（应用内市场不可用时退回网页）。 */
 async function openPlayStore() {
   if (!canImport.value) return;
   try {
@@ -256,84 +220,16 @@ async function openPlayStore() {
   }
 }
 
-async function importApk() {
-  if (importing.value || !canImport.value) return;
-  importing.value = true;
-  importError.value = null;
-  try {
-    importStatus.value = t(MB_KEY + ".import.picking");
-    pickedApk.value = await pickApkViaHost(t(MB_KEY + ".import.cancelled"));
-    importName.value = instanceNameFrom(pickedApk.value.versionName || pickedApk.value.displayName);
-    nameDialogOpen.value = true;
-    importStatus.value = null;
-  } catch (e) {
-    importStatus.value = null;
-    reportAndroidImportFailure("pick", e);
-    importError.value = t(MB_KEY + ".import.failed") + ": " + String(e);
-  } finally { importing.value = false; }
+/**
+ * 打开下载页查看导入进度。
+ *
+ * 导入卡片只挂在下载页（需求：导入后到下载页看进度、可取消），
+ * 这里只留入口与一个可跳转的「正在导入」。
+ */
+function goDownloads() {
+  void router.push({ name: "downloads" });
 }
 
-async function confirmApkImport() {
-  if (!pickedApk.value || importing.value) return;
-  const picked = pickedApk.value;
-  importing.value = true;
-  importError.value = null;
-  let importStarted = false;
-  let imported = false;
-  let postImportIssue: string | null = null;
-  try {
-    const candidate = importName.value.trim();
-    if (!candidate) { importError.value = t(MB_KEY + ".dialog.reason.empty"); return; }
-    importStatus.value = t(MB_KEY + ".import.checking_name");
-    let check;
-    try { check = await gameInstanceCheck(candidate); } catch { importError.value = t(MB_KEY + ".dialog.reason.unknown"); return; }
-    if (!check.available) { importError.value = t(MB_KEY + ".dialog.reason." + (check.reason || "taken")); return; }
-    importName.value = check.name;
-    nameDialogOpen.value = false;
-    importStarted = true;
-    importStatus.value = t(MB_KEY + ".import.importing");
-    const info = await gameImportApk(picked.path, check.name);
-    imported = true;
-    const name = info.instanceName;
-    if (picked.iconPng) {
-      try { await homeLogoSet(name, picked.iconPng); }
-      catch (iconError) {
-        reportAndroidImportFailure("icon", iconError);
-        postImportIssue = "icon_failed";
-      }
-    }
-    try { await gd.loadManifest(false); }
-    catch (refreshError) {
-      reportAndroidImportFailure("manifest-refresh", refreshError);
-      postImportIssue = postImportIssue ? "icon_and_refresh_failed" : "refresh_failed";
-    }
-    importStatus.value = t(MB_KEY + ".import.picked", { name, version: info.packageInfo.versionName });
-    if (postImportIssue) importError.value = t(MB_KEY + ".import.postImportWarning." + postImportIssue);
-    try {
-      importStatus.value = t(MB_KEY + ".import.launching");
-      await homeLaunch(name);
-      importStatus.value = t(MB_KEY + ".import.picked", { name, version: info.packageInfo.versionName });
-    } catch (launchError) {
-      reportAndroidImportFailure("launch", launchError);
-      importError.value = t(MB_KEY + ".import.launchFailed") + ": " + String(launchError);
-      importStatus.value = t(MB_KEY + ".import.picked", { name, version: info.packageInfo.versionName });
-    }
-  } catch (e) {
-    if (imported) {
-      reportAndroidImportFailure("post-import", e);
-      importError.value = t(MB_KEY + ".import.postImportWarning.refresh_failed");
-      importStatus.value = t(MB_KEY + ".import.picked", { name: importName.value, version: picked.versionName || "" });
-    } else {
-      reportAndroidImportFailure("import", e);
-      importError.value = t(MB_KEY + ".import.failed") + ": " + String(e);
-      importStatus.value = null;
-      if (importStarted) nameDialogOpen.value = true;
-    }
-  } finally {
-    if (importStarted) pickedApk.value = null;
-    importing.value = false;
-  }
-}
 </script>
 
 <template>
@@ -356,22 +252,6 @@ async function confirmApkImport() {
           <button class="gd-page__retry" type="button" @click="copyStoreDiagnostic">{{ diagnosticCopied ? t(`${MB_KEY}.storeFull.copied`) : t(`${MB_KEY}.storeFull.copyDiagnostic`) }}</button>
         </div>
       </section>
-    </div>
-    <!-- 导入进度：常驻条，导入结束后保留结果直到下一次操作 -->
-    <p v-if="importStatus" class="gd-page__import-status" role="status">
-      <LoaderCircle v-if="importing" :size="13" class="spin" />
-      <CircleCheck v-else :size="13" />
-      {{ importStatus }}
-    </p>
-    <div v-if="nameDialogOpen && pickedApk" class="gd-page__name-dialog" role="dialog" aria-modal="true" aria-labelledby="apk-import-title">
-      <div class="gd-page__name-card">
-        <h2 id="apk-import-title">{{ t(`${MB_KEY}.dialog.title`) }}</h2>
-        <p>{{ pickedApk.displayName }}<span v-if="pickedApk.versionName"> · {{ pickedApk.versionName }}</span></p>
-        <CoTextField v-model="importName" :placeholder="t(`${MB_KEY}.dialog.name_placeholder`)" :disabled="importing" @enter="confirmApkImport" />
-        <p v-if="importError" class="gd-page__import-error" role="alert">{{ importError }}</p>
-        <p v-if="importStatus" class="gd-page__import-status" role="status">{{ importStatus }}</p>
-        <footer><CoButton variant="ghost" :disabled="importing" @click="nameDialogOpen = false; pickedApk = null">{{ t(`${MB_KEY}.actions.cancel`) }}</CoButton><CoButton variant="primary" :disabled="!importName.trim() || importing" @click="confirmApkImport">{{ t(`${MB_KEY}.dialog.confirm`) }}</CoButton></footer>
-      </div>
     </div>
     <p v-if="loadError" class="gd-page__import-error" role="alert">
       {{ loadError }}
@@ -402,7 +282,14 @@ async function confirmApkImport() {
       <p class="gd-page__state-text">{{ t(`${MB_KEY}.empty`) }}</p>
       <div v-if="canImport" class="gd-page__android-actions">
         <button class="gd-page__play" type="button" @click="openPlayStore"><Play :size="15" /><span>{{ t(`${MB_KEY}.actions.play_store`) }}</span></button>
-        <button class="gd-page__import" type="button" :disabled="importing" @click="importApk"><Upload :size="15" /><span>{{ t(`${MB_KEY}.actions.import`) }}</span></button>
+        <button v-if="apkImportBusy" class="gd-page__import" type="button" @click="goDownloads">
+          <LoaderCircle :size="15" class="spin" />
+          <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
+        </button>
+        <button v-else class="gd-page__import" type="button" @click="startApkImport()">
+          <Upload :size="15" />
+          <span>{{ t(`${MB_KEY}.actions.import`) }}</span>
+        </button>
       </div>
     </div>
 
@@ -478,9 +365,12 @@ async function confirmApkImport() {
               <Play :size="15" />
               <span>{{ t(`${MB_KEY}.actions.play_store`) }}</span>
             </button>
-            <button class="gd-page__import" type="button" :disabled="importing" @click="importApk">
-              <LoaderCircle v-if="importing" :size="15" class="spin" />
-              <Upload v-else :size="15" />
+            <button v-if="apkImportBusy" class="gd-page__import" type="button" @click="goDownloads">
+              <LoaderCircle :size="15" class="spin" />
+              <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
+            </button>
+            <button v-else class="gd-page__import" type="button" @click="startApkImport()">
+              <Upload :size="15" />
               <span>{{ t(`${MB_KEY}.actions.import`) }}</span>
             </button>
           </div>
@@ -609,15 +499,6 @@ async function confirmApkImport() {
 
 .gd-page__play:hover {
   background: color-mix(in srgb, var(--copper-accent) 88%, #000);
-}
-
-.gd-page__import-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 var(--copper-space-2);
-  font-size: var(--copper-font-size-sm);
-  color: var(--copper-text-secondary);
 }
 
 .gd-page__import-error {
@@ -1069,10 +950,4 @@ async function confirmApkImport() {
 .gd-page__store-actions { display: flex; flex-wrap: wrap; gap: var(--copper-space-2); }
 .gd-page__store-actions .gd-page__retry { min-height: var(--copper-control-h-sm); padding: 0 var(--copper-space-3); border: 0; border-radius: var(--copper-radius-sm); background: var(--copper-surface-2); color: var(--copper-text); cursor: pointer; }
 .gd-page__store-actions .gd-page__retry:hover { background: var(--copper-hover); }
-.gd-page__name-dialog { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: var(--copper-overlay); }
-.gd-page__name-card { width: min(420px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--copper-space-3); padding: 20px; background: var(--copper-surface); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
-.gd-page__name-card h2 { margin: 0; font-size: var(--copper-font-size-lg); }
-.gd-page__name-card p { margin: 0; color: var(--copper-text-secondary); font-size: var(--copper-font-size-sm); overflow-wrap: anywhere; }
-.gd-page__name-card p.gd-page__import-error { color: var(--copper-danger); }
-.gd-page__name-card footer { display: flex; justify-content: flex-end; gap: var(--copper-space-2); margin-top: var(--copper-space-2); }
 </style>

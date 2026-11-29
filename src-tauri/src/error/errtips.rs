@@ -67,6 +67,7 @@ impl ErrorContext {
             KernelError::Startup { source, .. } => self.inspect(source),
             KernelError::InvalidArgument(_) => self.code = "invalid_argument",
             KernelError::Conflict(_) => self.code = "conflict",
+            KernelError::Cancelled(_) => self.code = "cancelled",
             KernelError::Account(_) => self.code = "account_unclassified",
             KernelError::StoreEntitlement(e) => {
                 use crate::services::store_entitlement::StoreEntitlementError as E;

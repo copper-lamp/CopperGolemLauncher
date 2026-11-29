@@ -13,6 +13,14 @@ pub enum KernelError {
     #[error("冲突: {0}")]
     Conflict(String),
 
+    /// 用户主动取消的长任务（文件选取 / APK 导入）。
+    ///
+    /// 单独成一个变体而不是复用 `Conflict`：前端要按 `kind` 把「用户取消」
+    /// 与「失败」分成两种反馈——取消是预期结局，只淡出卡片、不弹错误；
+    /// 失败则保留卡片并给出原因。
+    #[error("已取消: {0}")]
+    Cancelled(String),
+
     #[error("IO 错误: {0}")]
     Io(#[from] std::io::Error),
 
@@ -87,6 +95,7 @@ impl KernelError {
         match self {
             Self::InvalidArgument(m)
             | Self::Conflict(m)
+            | Self::Cancelled(m)
             | Self::Secret(m)
             | Self::Module(m)
             | Self::Account(m)
@@ -121,6 +130,7 @@ impl CommandError {
             kind: match e {
                 KernelError::InvalidArgument(_) => "invalid_argument",
                 KernelError::Conflict(_) => "conflict",
+                KernelError::Cancelled(_) => "cancelled",
                 KernelError::Io(_) => "io",
                 KernelError::Database(_) => "database",
                 KernelError::Serde(_) => "serde",

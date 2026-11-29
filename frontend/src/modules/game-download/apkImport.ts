@@ -35,8 +35,13 @@ export interface PickedApk {
  *
  * @param cancelMessage 用户取消时抛出，便于调用方静默处理。
  */
-export async function pickApkViaHost(cancelMessage: string): Promise<PickedApk> {
+export async function pickApkViaHost(
+  cancelMessage: string,
+  options?: { onRequestId?: (requestId: string) => void },
+): Promise<PickedApk> {
   const requestId = newRequestId();
+  // 交给调用方保存：复制阶段要用它读进度、发取消。
+  options?.onRequestId?.(requestId);
   const url = `coppergolem://import-apk?request_id=${encodeURIComponent(requestId)}`;
   try {
     await invoke("game_download_prepare_apk_import", { requestId });
@@ -63,12 +68,17 @@ export async function pickApkViaHost(cancelMessage: string): Promise<PickedApk> 
     }
     throw new Error("文件选择超时");
   } catch (error) {
-    await removeImportTransaction(requestId).catch(() => {});
+    await discardApkImportTransaction(requestId).catch(() => {});
     throw error;
   }
 }
 
-async function removeImportTransaction(requestId: string): Promise<void> {
+/**
+ * 丢弃一次导入事务目录（用户在选择器阶段取消、或实例命名阶段放弃时调用）。
+ *
+ * 失败静默：目录不存在是正常情况（宿主自己删过），不值得再抛一次错误。
+ */
+export async function discardApkImportTransaction(requestId: string): Promise<void> {
   await invoke("game_download_discard_apk_import", { requestId }).catch(() => {});
 }
 
