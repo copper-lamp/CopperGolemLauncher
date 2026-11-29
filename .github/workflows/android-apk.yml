@@ -1,0 +1,142 @@
+name: android-apk
+
+# 安卓 arm64 APK 的唯一构建入口（build 与 release 共用）。
+#
+# 抽成可复用工作流的原因：release.yml 曾复制一份 Android job，漏掉
+# `RANLIB_aarch64_linux_android`（NDK 的 llvm-ranlib），vendored openssl 的
+# `make install_dev` 就因 `aarch64-linux-android-ranlib: not found` 以 127 失败；
+# 同一个提交在 build.yml 却能正常出包。v0.0.6 发版因此卡住。现在两处都
+# `uses: ./.github/workflows/android-apk.yml`，只有一份定义，不会再漂移。
+#
+# 产物：artifact `android-apk`，内含 `CopperGolem-android-arm64-debug.apk`
+# （debug 变体，由仓库内固定的 copper-debug.keystore 签名，可覆盖安装与自更新）。
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: 上传 APK 的 artifact 名称
+        type: string
+        default: android-apk
+
+jobs:
+  build:
+    name: 打包 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # 必须 >= 21：:app 与 :minecraft 都声明 sourceCompatibility/targetCompatibility
+          # = VERSION_21（jvmTarget 21），JDK 17 的 javac 会报 "invalid source release: 21"。
+          java-version: 21
+
+      - name: 准备 Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+
+      - name: 安装 Android SDK 组件与 NDK
+        run: |
+          # Tauri v2.11 的 Android 模板为 compileSdk/targetSdk = 36，需装对应 platform。
+          # NDK 取 r27 LTS（Tauri v2 的受支持版本线）。
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.3.13750724"
+          # Tauri 经 NDK_HOME 定位 NDK；RANLIB_<target> 让 openssl-src 的交叉编译
+          # 找到 NDK 里的 llvm-ranlib。缺这一条，`make install_dev` 会在
+          # `aarch64-linux-android-ranlib: not found` 处退出 127。
+          {
+            echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.3.13750724"
+            echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.3.13750724"
+            echo "RANLIB_aarch64_linux_android=$ANDROID_SDK_ROOT/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib"
+          } >> "$GITHUB_ENV"
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: 缓存 Rust 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+
+      - name: 安装依赖
+        run: |
+          npm ci
+          npm --prefix frontend ci
+
+      - name: 生成 Android 工程（仓库中尚无时）
+        id: android_init
+        run: |
+          if [ -d src-tauri/gen/android ]; then
+            echo "已存在 gen/android，跳过 init"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            npx tauri android init
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 打包 Android APK
+        # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
+        run: npx tauri android build --apk --debug --target aarch64 --features vendored-openssl
+
+      - name: 检查 Android 打包产物
+        if: always()
+        run: find src-tauri/gen/android/app/build/outputs -type f -name '*.apk' -print 2>/dev/null || true
+
+      - name: 收集 APK
+        id: apk
+        run: |
+          set -e
+          shopt -s nullglob
+          # Tauri 的产物目录随打包方式变化：单 ABI 出在 apk/arm64/debug，通用包
+          # 出在 apk/universal/debug。两处都找，arm64 优先。
+          files=(
+            src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/debug/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk
+          )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "未找到 APK，列出产物目录以便排查："
+            find src-tauri/gen/android/app/build/outputs -type f 2>/dev/null || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "${files[0]}" "dist/CopperGolem-android-arm64-debug.apk"
+          ls -l dist
+
+      - name: 校验 APK 签名
+        # 被中断的构建能留下半截 APK：体积正常、.so 一致，但 v2 完整性校验失败。
+        # 因此「出包成功」的判据是验签通过，而不是文件存在。build 与 release 共用此步。
+        run: |
+          set -e
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs dist/*.apk
+
+      - name: 上传 Android 安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: 上传 Android 工程（仓库中尚无时）
+        # init 出来的工程只作为本次产物留存，便于人工下载后提交进仓库。
+        if: steps.android_init.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-gen-project
+          path: src-tauri/gen/android

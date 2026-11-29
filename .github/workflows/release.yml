@@ -86,72 +86,41 @@ jobs:
 
   # Android arm64：debug APK，作为 **Release 资产** 直接给出。
   #
-  # 为什么不用 upload-artifact：GitHub 的 artifact 一律被打包成 zip（这是它的固定
-  # 行为），想要「下载下来就是一个 apk、不套一层 zip」只能挂成 Release 资产。
+  # 构建步骤与 build.yml 共用 `.github/workflows/android-apk.yml`——只有一份定义。
+  # v0.0.6 发版失败的原因正是这里复制了一份 job 却漏掉 NDK 的 RANLIB 环境变量，
+  # 同一个提交在 build.yml 能出包、在 release.yml 却以 127 失败。
+  android:
+    name: Android APK
+    uses: ./.github/workflows/android-apk.yml
+
+  # 只做「把 APK 挂成 Release 资产」：产物由上面的可复用工作流给出（artifact android-apk）。
+  # 为什么不用 upload-artifact 直接给用户：GitHub 的 artifact 一律被打包成 zip，
+  # 想要「下载下来就是一个 apk、不套一层 zip」只能挂成 Release 资产。
   #
   # 与桌面版共用同一个 Release：两个 job 用同一个 tagName，谁先到谁建，
   # 后到的把文件追加进去；`gh release upload --clobber` 保证重跑不冲突。
-  #
-  # 2026-11-29 恢复：本机 `build-apk.cmd` 已能稳定出包（universal/debug），安装包改用
-  # 仓库内固定的 `src-tauri/gen/android/app/copper-debug.keystore` 签名，CI 与本地同签名，
-  # 覆盖安装与客户端自更新才装得上；签名校验见下面的「校验 APK 签名」步骤。
-  android:
-    name: Android APK
+  android-release:
+    name: 挂载 Android APK
+    needs: android
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: 安装 JDK
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          # 必须 >= 21：:app 与 :minecraft 都声明 VERSION_21，JDK 17 会报
-          # "invalid source release: 21"。
-          java-version: 21
-
-      - name: 准备 Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: ''
-
-      - name: 安装 Android SDK 组件与 NDK
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.3.13750724"
-          {
-            echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.3.13750724"
-            echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.3.13750724"
-          } >> "$GITHUB_ENV"
 
       - name: 安装 Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
         with:
-          targets: aarch64-linux-android
+          name: android-apk
+          path: dist
 
-      - name: 缓存 Rust 构建产物
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: android-arm64
-
-      - name: 安装依赖
-        run: |
-          npm ci
-          npm --prefix frontend ci
-
-      # 与桌面 job 同一个事实源：Android 资产挂到同一个 Release，
-      # 若由本 job 先创建 Release，正文同样取 CHANGELOG.md。
+      # 与桌面 job 同一个事实源：Release 正文一律取 CHANGELOG.md 对应版本段。
       - name: 读取 CHANGELOG 发布说明
         id: changelog
         env:
@@ -162,44 +131,15 @@ jobs:
           node scripts/release-notes.mjs --version "$VERSION" --out release-notes.md
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: 打包 Android APK
-        # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
-        run: npx tauri android build --apk --debug --target aarch64 --features vendored-openssl
-
-      - name: 收集 APK
+      - name: 重命名为 Release 资产名
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -e
-          shopt -s nullglob
-          # Tauri 的产物目录随打包方式变化：单 ABI 目标出在 apk/arm64/debug，通用包
-          # 出在 apk/universal/debug。两处都找，arm64 优先，避免只认一种目录导致漏包。
-          files=(
-            src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
-          )
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "未找到 APK，列出产物目录以便排查："
-            find src-tauri/gen/android/app/build/outputs -type f || true
-            exit 1
-          fi
-          mkdir -p dist
-          # 可读文件名，下载后一眼能看出是什么；自更新按这个后缀识别 APK 资产。
-          cp "${files[0]}" "dist/CopperGolem-${TAG_NAME}-android-arm64-debug.apk"
+          mv dist/CopperGolem-android-arm64-debug.apk "dist/CopperGolem-${TAG_NAME}-android-arm64-debug.apk"
           ls -l dist
 
-      - name: 校验 APK 签名
-        id: verify_apk
-        env:
-          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        # 只拷出半截的 APK 也能通过体积/哈希相似度检查，必须以验签作为出包成功的判据：
-        # 本地曾出现被中断的构建留下 329MB 包、.so 一致但 v2 完整性校验失败的情况。
-        run: |
-          set -e
-          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs dist/*.apk
-          echo "apk_verified=true" >> "$GITHUB_OUTPUT"
-
-      - name: 创建 Release
+      - name: 创建 Release（桌面 job 尚未创建时）
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.changelog.outputs.tag }}
@@ -208,12 +148,6 @@ jobs:
           if ! gh release view "$TAG_NAME" > /dev/null 2>&1; then
             gh release create "$TAG_NAME" --prerelease --title "铜傀儡 $TAG_NAME" --notes-file release-notes.md
           fi
-          {
-            echo "## Android APK"
-            echo ""
-            echo "Release \`$TAG_NAME\` 的资产（发布后即为直链下载）："
-            echo "\`CopperGolem-$TAG_NAME-android-arm64-debug.apk\`"
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 把 APK 挂成 Release 资产
         env:
@@ -222,12 +156,10 @@ jobs:
         run: |
           set -e
           gh release upload "$TAG_NAME" dist/*.apk --clobber
+          {
+            echo "## Android APK"
+            echo ""
+            echo "Release \`$TAG_NAME\` 的资产（发布后即为直链下载）："
+            echo "\`CopperGolem-$TAG_NAME-android-arm64-debug.apk\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           gh release view "$TAG_NAME" --json assets --jq '.assets[].name'
-
-      - name: 兜底 artifact（Release 权限不可用时至少能拿到包）
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk-fallback
-          path: dist/*.apk
-          if-no-files-found: warn
