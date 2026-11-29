@@ -1,8 +1,8 @@
 //! 内容落点解析与解包安装。
 //!
-//! 落点判定**以文件后缀名为准**，CF 远端类别（`content_type`）仅在后缀名
-//! 无法区分行为包 / 材质包时兜底。理由：类别是远端元数据，会缺失、错分类、
-//! 滞后于文件实际形态；而用户下载到的那个文件的后缀是既成事实。MCBE 只识别
+//! 后缀名决定下载后是否进入解包流程；落点还要看实际内容。市场下载的 ZIP
+//! 容器即使使用通用或包后缀，也应先识别世界根，不能误装其中的内嵌包。
+//! CF 远端类别（`content_type`）用于缺少包模块类型时的兜底。MCBE 只识别
 //! **解包后的目录**，所以走 `Install` 的路径必须真正解包落位——把 `.mcpack`
 //! 原样丢进加载目录不会被加载，那是最容易让人以为「装好了」却毫无效果的假成功。
 //!
@@ -27,7 +27,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::modules::home::content;
+use crate::modules::home::{content, isolate::TEMPLATES_DIR};
 use crate::modules::home::meta;
 use crate::services::paths::ensure_writable_dir;
 use crate::state::KernelContext;
@@ -37,7 +37,6 @@ use super::model::{TYPE_BEHAVIOR_PACK, TYPE_SHADER, TYPE_TEXTURE_PACK};
 /// 加载目录名（与 `home/content.rs` 的枚举口径一致）。
 const BEHAVIOR_PACKS: &str = "behavior_packs";
 const RESOURCE_PACKS: &str = "resource_packs";
-const WORLD_TEMPLATES: &str = "world_templates";
 const WORLDS_DIR: &str = "minecraftWorlds";
 const SHARED_GAME_DIR: &str = "games/com.mojang";
 const MANIFEST_FILE: &str = "manifest.json";
@@ -456,8 +455,17 @@ pub fn install_staged(
     transaction::recover(&roots.com_mojang.join(".copper-transactions"))?;
     let extract_root = roots.com_mojang.join(format!("{EXTRACT_DIR}-{}", uuid::Uuid::new_v4()));
     ensure_writable_dir(&extract_root, "内容解包")?;
-    let outcome = extract_archive(archive, &extract_root)
-        .and_then(|extracted| dispatch(extracted, ext, content_type, roots, dir_name_hint, true));
+    let outcome = extract_archive(archive, &extract_root).and_then(|extracted| {
+        // A marketplace .zip/.mcpack/.mcaddon can contain a world, including its
+        // own resource and behavior packs. Classify the world before scanning manifests.
+        if matches!(ext, ExtKind::Zip | ExtKind::Pack | ExtKind::Addon) {
+            if let Some(root) = find_world_root(&extracted)? {
+                let template = read_manifest(&root).as_ref().is_some_and(has_template_module);
+                return place_world_content(&root, template, roots, dir_name_hint, true);
+            }
+        }
+        dispatch(extracted, ext, content_type, roots, dir_name_hint, true)
+    });
     // 解包中间态无价值，无论成败都清掉。
     let _ = std::fs::remove_dir_all(&extract_root);
     let placed = outcome?;
@@ -489,24 +497,12 @@ fn dispatch(
     replace: bool,
 ) -> Result<PathBuf, KernelError> {
     match ext {
-        ExtKind::World => {
-            let dir_name = read_pack_name(&extracted).unwrap_or_else(|| dir_name_hint.to_string());
-            let target = InstallTargetPath {
-                load_dir: worlds_dir_for(roots),
-                dir_name,
-            };
-            let mut target = target;
-            target.dir_name = format!("{}-{}", target.dir_name, uuid::Uuid::new_v4());
-            place_transaction(&extracted, &target, roots, false)
-        }
-        ExtKind::Template => {
-            let dir_name = read_pack_name(&extracted).unwrap_or_else(|| dir_name_hint.to_string());
-            let target = InstallTargetPath {
-                load_dir: roots.com_mojang.join(WORLD_TEMPLATES),
-                dir_name,
-            };
-            place_transaction(&extracted, &target, roots, replace)
-        }
+        ExtKind::World => place_world_content(
+            &resolve_world_root(&extracted)?, false, roots, dir_name_hint, replace,
+        ),
+        ExtKind::Template => place_world_content(
+            &resolve_template_root(&extracted)?, true, roots, dir_name_hint, replace,
+        ),
         ExtKind::Pack | ExtKind::Zip => {
             let root = resolve_pack_root(&extracted).ok_or_else(|| {
                 KernelError::InvalidArgument(
@@ -529,6 +525,26 @@ fn dispatch(
             "安卓模组归档不由本路径安装".into(),
         )),
     }
+}
+
+fn place_world_content(
+    root: &Path,
+    template: bool,
+    roots: &content::ContentRoots,
+    hint: &str,
+    replace: bool,
+) -> Result<PathBuf, KernelError> {
+    let dir_name = read_pack_name(root).unwrap_or_else(|| hint.to_string());
+    let target = if template {
+        InstallTargetPath { load_dir: roots.com_mojang.join(TEMPLATES_DIR), dir_name }
+    } else {
+        InstallTargetPath {
+            load_dir: worlds_dir_for(roots),
+            dir_name: format!("{dir_name}-{}", uuid::Uuid::new_v4()),
+        }
+    };
+    // A playable world is a fresh save and must never replace an existing one.
+    place_transaction(root, &target, roots, template && replace)
 }
 
 /// addon 落位：按 manifest 扫描归档内**所有**包，分别落到行为 / 材质目录。
@@ -642,12 +658,16 @@ fn push_addon_target(
 ///
 /// 命中后不再向下：一个包的资源目录里也可能出现同名的 `manifest.json` 副本，
 /// 继续扫描会把同一个包当成多个。目录顺序排序后返回，保证多包同名时的序号稳定。
-fn discover_addon_pack_roots(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+pub(crate) fn discover_addon_pack_roots(root: &Path) -> Vec<PathBuf> {
+    discover_content_roots(root, MANIFEST_FILE)
+}
+
+fn discover_content_roots(root: &Path, marker: &str) -> Vec<PathBuf> {
+    fn walk(dir: &Path, marker: &str, depth: usize, out: &mut Vec<PathBuf>) {
         if depth > ADDON_SCAN_DEPTH {
             return;
         }
-        if dir.join(MANIFEST_FILE).is_file() {
+        if dir.join(marker).is_file() {
             out.push(dir.to_path_buf());
             return;
         }
@@ -670,12 +690,12 @@ fn discover_addon_pack_roots(root: &Path) -> Vec<PathBuf> {
             .collect();
         dirs.sort();
         for child in dirs {
-            walk(&child, depth + 1, out);
+            walk(&child, marker, depth + 1, out);
         }
     }
 
     let mut roots = Vec::new();
-    walk(root, 0, &mut roots);
+    walk(root, marker, 0, &mut roots);
     roots
 }
 
@@ -740,6 +760,9 @@ fn place_one(src: &Path, target: &InstallTargetPath) -> Result<PathBuf, KernelEr
 /// `games/com.mojang` 会得到 `.../com.mojang/games/com.mojang/minecraftWorlds`
 /// 这种游戏永远不读的路径，与 `content::load_dir_for` 的世界兜底也会分叉。
 fn worlds_dir_for(roots: &content::ContentRoots) -> PathBuf {
+    if let Some(worlds) = &roots.worlds {
+        return worlds.clone();
+    }
     let shared = roots.com_mojang.join(WORLDS_DIR);
     let Ok(entries) = std::fs::read_dir(&roots.users_root) else {
         return shared;
@@ -860,19 +883,54 @@ fn sanitize_relative(rel: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// 定位包根：manifest 在解包根上，或在一层子目录里（打包时多套了一层）。
+/// 单包归档必须能唯一定位游戏实际扫描的目录。
 fn resolve_pack_root(extracted: &Path) -> Option<PathBuf> {
-    if extracted.join(MANIFEST_FILE).is_file() {
-        return Some(extracted.to_path_buf());
+    let mut roots = discover_addon_pack_roots(extracted);
+    (roots.len() == 1).then(|| roots.remove(0))
+}
+
+fn find_world_root(extracted: &Path) -> Result<Option<PathBuf>, KernelError> {
+    let mut roots = discover_content_roots(extracted, "level.dat").into_iter();
+    let root = roots.next();
+    if roots.next().is_some() {
+        return Err(KernelError::InvalidArgument(
+            "World archive must contain exactly one world root (level.dat)".into(),
+        ));
     }
-    let entries = std::fs::read_dir(extracted).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() && path.join(MANIFEST_FILE).is_file() {
-            return Some(path);
-        }
+    Ok(root)
+}
+
+pub(crate) fn resolve_world_root(extracted: &Path) -> Result<PathBuf, KernelError> {
+    find_world_root(extracted)?.ok_or_else(|| {
+        KernelError::InvalidArgument(
+            "World archive must contain exactly one world root (level.dat)".into(),
+        )
+    })
+}
+
+pub(crate) fn resolve_template_root(extracted: &Path) -> Result<PathBuf, KernelError> {
+    let root = resolve_world_root(extracted)?;
+    let manifest: Value = serde_json::from_reader(std::fs::File::open(root.join(MANIFEST_FILE))?)
+        .map_err(|err| KernelError::InvalidArgument(format!("Invalid world template manifest: {err}")))?;
+    if !has_template_module(&manifest) {
+        return Err(KernelError::InvalidArgument("World template manifest must declare a world_template module".into()));
     }
-    None
+    Ok(root)
+}
+
+fn has_template_module(manifest: &Value) -> bool {
+    manifest
+        .get("modules")
+        .and_then(Value::as_array)
+        .is_some_and(|modules| {
+            modules.iter().any(|module| {
+                module.get("type").and_then(Value::as_str) == Some("world_template")
+            })
+        })
+}
+
+fn read_manifest(root: &Path) -> Option<Value> {
+    serde_json::from_reader(std::fs::File::open(root.join(MANIFEST_FILE)).ok()?).ok()
 }
 
 /// 读 `manifest.json` 的显示名。
@@ -880,8 +938,7 @@ fn resolve_pack_root(extracted: &Path) -> Option<PathBuf> {
 /// MCBE 官方字段是 `header.name`；早期实现只读 `pack_name`，导致真实包
 /// 永远拿不到名字、退化成归档文件名，一个 addon 内的多个包会互相覆盖。
 fn read_pack_name(root: &Path) -> Option<String> {
-    let raw = std::fs::read(root.join(MANIFEST_FILE)).ok()?;
-    let manifest: Value = serde_json::from_slice(&raw).ok()?;
+    let manifest = read_manifest(root)?;
     let name = manifest
         .get("header")
         .and_then(|header| header.get("name"))
@@ -904,8 +961,7 @@ enum ModuleType {
 /// 一个 manifest 可能同时声明两类 module（例如行为包带脚本），addon 也可能
 /// 含多个 manifest。这里只回答「这个包应该落到哪一侧」，不强行二选一。
 fn manifest_module_kinds(root: &Path) -> Option<(bool, bool)> {
-    let raw = std::fs::read(root.join(MANIFEST_FILE)).ok()?;
-    let manifest: Value = serde_json::from_slice(&raw).ok()?;
+    let manifest = read_manifest(root)?;
     let modules = manifest.get("modules")?.as_array()?;
     let mut behavior = false;
     let mut resources = false;
@@ -1118,6 +1174,10 @@ mod tests {
         std::fs::create_dir_all(&player_worlds).unwrap();
         assert_eq!(worlds_dir_for(&roots), player_worlds);
 
+        let fixed = cm.join(WORLDS_DIR);
+        let roots = content::ContentRoots { worlds: Some(fixed.clone()), ..roots };
+        assert_eq!(worlds_dir_for(&roots), fixed);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1275,9 +1335,18 @@ mod tests {
         assert_eq!(std::fs::read(target.join("old")).unwrap(), b"old bytes");
         install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", true).unwrap();
         assert!(!target.join("old").exists());
-        let template = install_confirmed(&archive, ExtKind::Template, &roots, "fallback", false).unwrap();
-        assert_eq!(template, roots.com_mojang.join(WORLD_TEMPLATES).join("Data Pack"));
+        assert!(install_confirmed(&archive, ExtKind::Template, &roots, "fallback", false).is_err());
+        let template_archive = base.join("wrapped.mctemplate");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&template_archive).unwrap());
+        writer.start_file("wrapper/template/manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(br#"{"header":{"name":"World Template"},"modules":[{"type":"world_template"}]}"#).unwrap();
+        writer.start_file("wrapper/template/level.dat", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"level data fixture").unwrap();
+        writer.finish().unwrap();
+        let template = install_confirmed(&template_archive, ExtKind::Template, &roots, "fallback", false).unwrap();
+        assert_eq!(template, roots.com_mojang.join(TEMPLATES_DIR).join("World Template"));
         assert!(template.join(MANIFEST_FILE).is_file());
+        assert!(template.join("level.dat").is_file());
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -1293,6 +1362,108 @@ mod tests {
             assert!(extract_archive(&archive, &base.join("out")).is_err());
             std::fs::remove_dir_all(base).unwrap();
         }
+    }
+
+    fn write_marketplace_archive(path: &Path, files: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for &(name, bytes) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn marketplace_world_uses_frozen_android_worlds_root_and_keeps_embedded_packs() {
+        let base = tempfile::tempdir().unwrap();
+        let com_mojang = base.path().join("instance/runtime/external/games/com.mojang");
+        let worlds = com_mojang.join(WORLDS_DIR);
+        let roots = content::ContentRoots {
+            com_mojang: com_mojang.clone(),
+            users_root: base.path().join("Users"),
+            worlds: Some(worlds.clone()),
+        };
+        let files: &[(&str, &[u8])] = &[
+            ("wrapper/Map/level.dat", b"world data fixture"),
+            ("wrapper/Map/db/CURRENT", b"MANIFEST-000001"),
+            ("wrapper/Map/resource_packs/custom/manifest.json", br#"{"header":{"name":"Embedded"},"modules":[{"type":"resources"}]}"#),
+        ];
+        let mut placed = Vec::new();
+        for filename in ["Map.zip", "Map.mcpack", "Map.mcaddon", "Map.mcworld"] {
+            let archive = base.path().join(filename);
+            write_marketplace_archive(&archive, files);
+            let world = install_staged(
+                &archive, classify(filename).unwrap(), TYPE_TEXTURE_PACK, &roots, dir_name_hint(filename).as_str(),
+            ).unwrap();
+            assert_eq!(world.parent(), Some(worlds.as_path()));
+            assert!(world.join("level.dat").is_file());
+            assert!(world.join("db/CURRENT").is_file());
+            assert!(world.join("resource_packs/custom/manifest.json").is_file());
+            assert!(!archive.exists());
+            assert!(!placed.contains(&world));
+            placed.push(world);
+        }
+        assert_eq!(std::fs::read_dir(worlds).unwrap().count(), 4);
+        assert!(!com_mojang.join(RESOURCE_PACKS).exists());
+    }
+
+    #[test]
+    fn marketplace_zip_routes_world_template_by_its_own_manifest() {
+        let base = tempfile::tempdir().unwrap();
+        let archive = base.path().join("Template.zip");
+        let roots = content::ContentRoots {
+            com_mojang: base.path().join("com.mojang"),
+            users_root: base.path().join("Users"),
+            worlds: None,
+        };
+        write_marketplace_archive(&archive, &[
+            ("wrapped/level.dat", b"world data fixture"),
+            ("wrapped/manifest.json", br#"{"header":{"name":"Template"},"modules":[{"type":"world_template"}]}"#),
+        ]);
+        let landed = install_staged(&archive, ExtKind::Zip, "unknown", &roots, "Template").unwrap();
+        assert_eq!(landed, roots.com_mojang.join(TEMPLATES_DIR).join("Template"));
+        assert!(landed.join("level.dat").is_file());
+        assert!(!roots.com_mojang.join(RESOURCE_PACKS).exists());
+        assert!(!roots.com_mojang.join(WORLDS_DIR).exists());
+    }
+
+    #[test]
+    fn marketplace_zip_rejects_multiple_worlds_without_falling_back_to_pack() {
+        let base = tempfile::tempdir().unwrap();
+        let archive = base.path().join("Maps.zip");
+        let roots = content::ContentRoots {
+            com_mojang: base.path().join("com.mojang"),
+            users_root: base.path().join("Users"),
+            worlds: None,
+        };
+        write_marketplace_archive(&archive, &[
+            ("map_a/level.dat", b"first"),
+            ("map_b/level.dat", b"second"),
+            ("pack/manifest.json", br#"{"modules":[{"type":"resources"}]}"#),
+        ]);
+        let result = install_staged(&archive, ExtKind::Zip, TYPE_TEXTURE_PACK, &roots, "Maps");
+        assert!(matches!(result, Err(KernelError::InvalidArgument(_))));
+        assert!(!roots.com_mojang.join(RESOURCE_PACKS).exists());
+        assert!(!roots.com_mojang.join(WORLDS_DIR).exists());
+        assert!(archive.is_file());
+    }
+
+    #[test]
+    fn marketplace_zip_without_world_still_installs_resource_pack() {
+        let base = tempfile::tempdir().unwrap();
+        let archive = base.path().join("Texture.zip");
+        let roots = content::ContentRoots {
+            com_mojang: base.path().join("com.mojang"),
+            users_root: base.path().join("Users"),
+            worlds: None,
+        };
+        write_marketplace_archive(&archive, &[
+            ("wrapped/manifest.json", br#"{"header":{"name":"Textures"},"modules":[{"type":"resources"}]}"#),
+        ]);
+        let landed = install_staged(&archive, ExtKind::Zip, TYPE_BEHAVIOR_PACK, &roots, "Texture").unwrap();
+        assert_eq!(landed, roots.com_mojang.join(RESOURCE_PACKS).join("Textures"));
+        assert!(landed.join(MANIFEST_FILE).is_file());
     }
 
     /// 端到端：真实 addon 结构（任意命名多包）经 `install_staged` 解包、落位，

@@ -9,13 +9,14 @@ withDefaults(
   defineProps<{
     labelKey: string;
     hintKey?: string;
+    wide?: boolean;
   }>(),
   { hintKey: "" },
 );
 </script>
 
 <template>
-  <div class="setting-row">
+  <div class="setting-row" :class="{ 'setting-row--wide': wide }">
     <div class="setting-row__text">
       <div class="setting-row__label">{{ t(labelKey) }}</div>
       <div v-if="hintKey" class="setting-row__hint">{{ t(hintKey) }}</div>
@@ -38,6 +39,7 @@ withDefaults(
 
 .setting-row__text {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .setting-row__label {
@@ -51,6 +53,23 @@ withDefaults(
 }
 
 .setting-row__control {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@container settings-body (max-width: 720px) {
+  .setting-row--wide {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--copper-space-2);
+  }
+}
+
+@container settings-body (max-width: 360px) {
+  .setting-row:not(.setting-row--wide) {
+    flex-wrap: wrap;
+    gap: var(--copper-space-2);
+  }
 }
 </style>

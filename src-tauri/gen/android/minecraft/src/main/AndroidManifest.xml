@@ -35,6 +35,7 @@
 
         <activity
             android:name="com.microsoft.xal.browser.IntentHandler"
+            android:process=":game"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
@@ -51,6 +52,7 @@
 
         <activity
             android:name="com.microsoft.xal.browser.BrowserLaunchActivity"
+            android:process=":game"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
@@ -68,6 +70,7 @@
 
         <activity
             android:name="com.microsoft.xal.browser.WebKitWebViewController"
+            android:process=":game"
             android:exported="false"
             android:launchMode="singleTask"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
@@ -81,6 +84,7 @@
 
         <service
             android:name="com.mojang.minecraftpe.ImportService"
+            android:process=":game"
             android:exported="false" />
 
         <meta-data
@@ -93,6 +97,7 @@
 
         <service
             android:name="com.mojang.minecraftpe.NotificationListenerService"
+            android:process=":game"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />

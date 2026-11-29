@@ -861,11 +861,7 @@ fn launch_android(
         android.version_name.as_str(),
         connect,
     )?;
-    // 安卓没有进程可轮询：Java 宿主收到 prepare 请求即接管启动，
-    // 因此这里直接广播 `game.launched`。退出由宿主的文件信箱回传
-    // （`useAndroidGameExit`），不经过本模块的监控任务。
-    ctx.events
-        .publish("game.launched", serde_json::json!({ "name": name }));
+    // 启动请求已交给 Java 宿主，无需广播进程运行状态。
     Ok(LaunchOutcome::Spawned)
 }
 

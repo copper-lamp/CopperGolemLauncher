@@ -210,6 +210,7 @@ function pickAccent(event: Event): void {
 .theme-card__preview {
   position: relative;
   display: flex;
+  align-self: stretch;
   height: 86px;
   gap: 2px;
   padding: 8px;
@@ -254,7 +255,7 @@ function pickAccent(event: Event): void {
   color: #101418;
 }
 
-.preview-pane > span {
+.preview-pane > span:not(.preview-pane__rail) {
   display: block;
   margin-left: 6px;
   border-radius: 3px;

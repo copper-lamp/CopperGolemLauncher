@@ -1,37 +1,27 @@
 package com.copperlamp.coppergolem.game
 
-import android.content.Intent
-
-/**
- * 准备界面与游戏界面之间的进程内交接。
- *
- * 两者在同一进程，但生命周期不同：准备界面 `finish()` 后实例信息不能靠
- * Intent 重复传递（native 层会消费并改写部分 extra），因此显式持有。
- */
+/** One native runtime per dedicated process. All transitions run on the Activity main thread. */
 object CopperGameSession {
-    @Volatile
-    private var instance: CopperGameInstance? = null
+    const val EXTRA_HANDOFF = "com.copperlamp.coppergolem.extra.GAME_HANDOFF"
+    data class Prepared(val instance: CopperGameInstance, val manager: CopperGamePackageManager)
 
-    @Volatile
-    private var manager: CopperGamePackageManager? = null
+    private var started = false
+    private var pending: Pair<String, Prepared>? = null
 
-    fun set(instance: CopperGameInstance, manager: CopperGamePackageManager) {
-        this.instance = instance
-        this.manager = manager
+    fun beginPreparation(): Boolean {
+        if (started) return false
+        started = true
+        return true
     }
 
-    fun instance(): CopperGameInstance? = instance
-
-    fun manager(): CopperGamePackageManager? = manager
-
-    fun clear() {
-        instance = null
-        manager = null
+    fun publish(token: String, prepared: Prepared) {
+        pending = token to prepared
     }
 
-    /** 游戏 Activity 退出时回填退出记录，由调用方决定实例名。 */
-    fun reportExit(context: android.content.Context, reason: String) {
-        instance?.let { CopperGameExitRecord.report(context, it.name, reason) }
-        clear()
+    fun claim(token: String?): Prepared? {
+        val handoff = pending ?: return null
+        if (token != handoff.first) return null
+        pending = null
+        return handoff.second
     }
 }

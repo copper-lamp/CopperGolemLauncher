@@ -196,7 +196,34 @@ impl VersionMeta {
     pub fn read(dir: &Path) -> Option<Self> {
         let path = dir.join(META_FILE);
         let raw = std::fs::read(path).ok()?;
-        serde_json::from_slice(&raw).ok()
+        let mut meta: Self = serde_json::from_slice(&raw).ok()?;
+        meta.resolve_legacy_android_version(dir);
+        Some(meta)
+    }
+
+    fn resolve_legacy_android_version(&mut self, dir: &Path) {
+        use crate::modules::game_download::apk;
+
+        let Some(android) = self.android.as_mut() else { return };
+        if android.package_name != apk::MCBE_PACKAGE {
+            return;
+        }
+        let missing_display = apk::missing_version_name(&self.game_version);
+        let missing_name = apk::missing_version_name(&android.version_name);
+        if !missing_display && !missing_name && android.version_code != 0 {
+            return;
+        }
+        // Recover during reads so listing never rewrites instance settings.
+        let Ok(identity) = apk::read_base_identity(dir) else { return };
+        if missing_display {
+            self.game_version.clone_from(&identity.version_name);
+        }
+        if missing_name {
+            android.version_name = identity.version_name;
+        }
+        if android.version_code == 0 {
+            android.version_code = identity.version_code;
+        }
     }
 
     /// 写入版本元数据（必要时创建目录）。
@@ -434,6 +461,41 @@ pub fn now_rfc3339() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_android_version_is_recovered_when_listed() {
+        use crate::modules::game_download::apk;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("my-custom-instance");
+        let legacy = VersionMeta {
+            name: "my-custom-instance".into(),
+            game_version: "0".into(),
+            android: Some(AndroidVersionMeta {
+                package_name: apk::MCBE_PACKAGE.into(),
+                version_name: "0".into(),
+                version_code: 0,
+                abi: "arm64-v8a".into(),
+                package_dir: "my-custom-instance".into(),
+                lib_cache_dir: "runtime_libs/my-custom-instance".into(),
+            }),
+            ..Default::default()
+        };
+        VersionMeta::write(&dir, &legacy).unwrap();
+        let original = std::fs::read(dir.join(META_FILE)).unwrap();
+        let base = apk::base_apk_path(&dir);
+        apk::write_test_apk(&base, "com.example.other", "1.26.52.3");
+        assert_eq!(VersionMeta::read(&dir).unwrap().game_version, "0");
+        apk::write_test_apk(&base, apk::MCBE_PACKAGE, "1.26.52.3");
+        let list = scan_versions(root.path());
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, legacy.name);
+        assert_eq!(list[0].game_version, "1.26.52.3");
+        let android = list[0].android.as_ref().unwrap();
+        assert_eq!(android.version_name, "1.26.52.3");
+        assert_eq!(android.version_code, 982_605_203);
+        assert_eq!(std::fs::read(dir.join(META_FILE)).unwrap(), original);
+    }
     use std::fs;
 
     fn temp_dir(tag: &str) -> PathBuf {

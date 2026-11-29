@@ -14,6 +14,7 @@
 -keep class org.fmod.** { *; }
 
 -keep class com.copperlamp.coppergolem.game.** { *; }
+-keep class org.levimc.launcher.util.NativeBridgeHelper { native <methods>; }
 
 # JNI entry points resolved by name from libminecraftpe.so / libgxcore.so.
 -keepclasseswithmembernames,includedescriptorclasses class * {

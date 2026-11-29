@@ -97,7 +97,7 @@ onMounted(() => {
 <template>
   <div class="storage-tab">
     <SettingSection v-if="!isAndroid" title-key="settings.storage.game_dir">
-      <SettingRow label-key="settings.storage.game_dir" hint-key="settings.storage.game_dir_hint">
+      <SettingRow wide label-key="settings.storage.game_dir" hint-key="settings.storage.game_dir_hint">
         <div class="game-dir__row">
           <CoTextField
             class="game-dir__field"

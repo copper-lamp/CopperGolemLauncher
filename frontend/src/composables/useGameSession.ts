@@ -8,11 +8,11 @@
 // 状态的唯一权威来源是内核事件（`game.launched` / `game.exited`），本模块
 // 只做转发；命令 `home_game_running` 用于进入页面时对齐一次真实进程状态
 // （例如启动器重启后游戏仍在运行）。
-import { ref, watch } from "vue";
+import { ref } from "vue";
 
 import { homeGameRunning } from "../api/home";
 import { onGameExited, onGameLaunched } from "../events";
-import { lastAndroidGameExit } from "./useAndroidGameExit";
+import { currentPlatform } from "./usePlatform";
 
 /** 会话状态。 */
 export type GameSessionState = "idle" | "launching" | "running";
@@ -48,7 +48,7 @@ export function isSessionBusy(name: string): boolean {
  * `false` 覆盖会把刚点下的启动直接判成失败。
  */
 export async function syncSessionState(name: string): Promise<void> {
-  if (!name || gameSessionState.value === "launching") return;
+  if (currentPlatform() === "android-arm64" || !name || gameSessionState.value === "launching") return;
   try {
     const running = await homeGameRunning(name);
     if (running) {
@@ -64,7 +64,7 @@ export async function syncSessionState(name: string): Promise<void> {
 
 /** 订阅内核事件，挂载一次即可（重复调用无副作用）。 */
 export async function initGameSession(): Promise<void> {
-  if (started) return;
+  if (started || currentPlatform() === "android-arm64") return;
   started = true;
 
   await Promise.all([
@@ -77,10 +77,4 @@ export async function initGameSession(): Promise<void> {
       if (gameSessionName.value === name) endSession();
     }),
   ]);
-
-  // 安卓没有进程可轮询，退出经 Java 宿主的文件信箱回传（`lastAndroidGameExit`
-  // 由 `observeAndroidGameExit` 排空后写入）。按实例名匹配，避免旧记录清掉新会话。
-  watch(lastAndroidGameExit, (record) => {
-    if (record && record.instanceName === gameSessionName.value) endSession();
-  });
 }

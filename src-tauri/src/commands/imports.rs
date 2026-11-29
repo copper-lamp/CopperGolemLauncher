@@ -20,13 +20,7 @@ impl ImportCoordinator {
 fn accepted(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mcpack"|"mcaddon"|"addon"|"mcworld"|"mctemplate"|"zip"|"cglm"|"mcmod")) }
 fn is_mcmod(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mcmod")) }
 fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
-    fn walk(root: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<(), KernelError> {
-        if depth > 4 { return Ok(()); }
-        if root.join("manifest.json").is_file() { found.push(root.to_path_buf()); return Ok(()); }
-        for entry in std::fs::read_dir(root)? { let entry = entry?; if entry.file_type()?.is_dir() { walk(&entry.path(), depth + 1, found)?; } }
-        Ok(())
-    }
-    let mut roots = Vec::new(); walk(root, 0, &mut roots)?;
+    let roots = install_target::discover_addon_pack_roots(root);
     if roots.is_empty() { return Err(KernelError::InvalidArgument("Resource archive has no manifest.json".into())); }
     let found_count = roots.len();
     let mut first_name = None;
@@ -79,13 +73,34 @@ fn inspect(path: &Path, cache: &Path) -> Result<Ticket, KernelError> {
             install_target::extract_archive(&snapshot, &extracted)?;
             let ext = install_target::classify(&filename).ok_or_else(|| KernelError::InvalidArgument("Unsupported import".into()))?;
             preview.kind = match ext { ExtKind::World => "world", ExtKind::Template => "template", ExtKind::Addon => "addon", ExtKind::Pack => "pack", ExtKind::Zip => {
-                if extracted.join("level.dat").is_file() { "world" } else {
+                if let Ok(root) = install_target::resolve_world_root(&extracted) {
+                    if root.join("manifest.json").exists() {
+                        install_target::resolve_template_root(&extracted)?;
+                        "template"
+                    } else {
+                        "world"
+                    }
+                } else {
                     let (manifests, _) = resource_manifest(&extracted)?;
                     if manifests == 1 { "pack" } else if manifests > 1 { "addon" } else { return Err(KernelError::InvalidArgument("Zip does not uniquely identify a supported resource".into())); }
                 }
             }, _ => return Err(KernelError::InvalidArgument("Unsupported import".into())) }.into();
-            if preview.kind == "world" && !extracted.join("level.dat").is_file() { return Err(KernelError::InvalidArgument("World archive has no level.dat".into())); }
-            if matches!(preview.kind.as_str(), "pack"|"addon"|"template") { let (_, name) = resource_manifest(&extracted)?; preview.name = name; }
+            match preview.kind.as_str() {
+                "world" => { install_target::resolve_world_root(&extracted)?; }
+                "template" => {
+                    let root = install_target::resolve_template_root(&extracted)?;
+                    let (_, name) = resource_manifest(&root)?;
+                    preview.name = name;
+                }
+                "pack" | "addon" => {
+                    let (count, name) = resource_manifest(&extracted)?;
+                    if preview.kind == "pack" && count != 1 {
+                        return Err(KernelError::InvalidArgument("Pack archive must contain exactly one manifest".into()));
+                    }
+                    preview.name = name;
+                }
+                _ => {}
+            }
         }
         Ok(Ticket { path: snapshot, work: work.clone(), created: Instant::now(), preview })
     })();

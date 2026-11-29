@@ -90,7 +90,7 @@ object CopperGameRuntimePreparer {
             )
         }
         launchIntent.putExtra(CopperGameInstance.EXTRA_INSTANCE, game.name)
-        // 只带提示值：权威版本号由宿主从实例目录的 version.json 读取，
+        // 只带提示值：权威版本号由宿主从实例 APK 读取，
         // Intent 里的版本号来自深链，不可信（见 CopperGameInstance.fromIntent）。
         launchIntent.putExtra(CopperGameInstance.EXTRA_VERSION_HINT, game.versionCode)
         launchIntent.putExtra(CopperGameInstance.EXTRA_PACKAGE, game.packageName)
@@ -130,33 +130,21 @@ object CopperGameRuntimePreparer {
         val httpClient = shouldLoadHttpClient(version)
         listener.onLog("加载策略: maesdk=$maesdk httpClient=$httpClient version=$version")
 
-        if (maesdk) {
-            val exclude = mutableSetOf<String>()
-            if (httpClient) {
-                exclude += "c++_shared"
-                exclude += "HttpClient.Android"
-            }
-            if (!shouldLoadPlayFab(version)) {
-                exclude += "PlayFabMultiplayer"
-            }
-            val failures = manager.loadAllLibraries(exclude, 46, 88).filterNot { it.loaded }
-            if (failures.isNotEmpty()) {
-                val details = failures.joinToString("\n") { "${it.fileName}: ${it.detail ?: "未知错误"}" }
-                throw IllegalStateException("原生库加载失败:\n$details")
-            }
-            return
-        }
-
-        if (!httpClient) {
-            requireLibrary(manager, "c++_shared", 46, listener)
-        } else {
-            requireLibrary(manager, "c++_shared", 44, listener)
+        requireLibrary(manager, "c++_shared", 44, listener)
+        if (httpClient || manager.resolveLibraryPath("HttpClient.Android") != null) {
             requireLibrary(manager, "HttpClient.Android", 48, listener)
+        }
+        if (maesdk) {
+            requireLibrary(manager, "gxcore", 50, listener)
+            if (shouldLoadPlayFab(version)) {
+                requireLibrary(manager, "PlayFabMultiplayer", 51, listener)
+            }
+            requireLibrary(manager, "maesdk", 52, listener)
         }
         requireLibrary(manager, "fmod", 54, listener)
         requireLibrary(manager, "MediaDecoders_Android", 60, listener)
         requireLibrary(manager, "minecraftpe", 68, listener)
-        requireLibrary(manager, "gxcore", 74, listener)
+        if (!maesdk) requireLibrary(manager, "gxcore", 74, listener)
     }
 
     private fun requireLibrary(

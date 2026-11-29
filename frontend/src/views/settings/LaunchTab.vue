@@ -11,12 +11,14 @@ import SettingRow from "./SettingRow.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoSelect from "../../components/ui/CoSelect.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
+import { usePlatform } from "../../composables/usePlatform";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import { homeVersionsList, type VersionView } from "../../api/home";
 
 const { t } = useI18n();
+const { isAndroid } = usePlatform();
 const { get, set } = useSettings();
 
 const versions = ref<VersionView[]>([]);
@@ -84,7 +86,7 @@ const afterGameExitOptions = computed(() => [
           @update:model-value="defaultVersion = $event"
         />
       </SettingRow>
-      <SettingRow label-key="settings.launch.args" hint-key="settings.launch.args_hint">
+      <SettingRow wide label-key="settings.launch.args" hint-key="settings.launch.args_hint">
         <CoTextField
           class="launch-tab__field"
           :model-value="args"
@@ -92,7 +94,7 @@ const afterGameExitOptions = computed(() => [
           @update:model-value="args = $event"
         />
       </SettingRow>
-      <SettingRow label-key="settings.launch.environment" hint-key="settings.launch.environment_hint">
+      <SettingRow wide label-key="settings.launch.environment" hint-key="settings.launch.environment_hint">
         <textarea
           class="launch-tab__env"
           :value="envVars"
@@ -103,6 +105,7 @@ const afterGameExitOptions = computed(() => [
         />
       </SettingRow>
       <SettingRow
+        v-if="!isAndroid"
         label-key="settings.launch.after_launch"
         hint-key="settings.launch.after_launch_hint"
       >
@@ -113,6 +116,7 @@ const afterGameExitOptions = computed(() => [
         />
       </SettingRow>
       <SettingRow
+        v-if="!isAndroid"
         label-key="settings.launch.after_game_exit"
         hint-key="settings.launch.after_game_exit_hint"
       >
@@ -132,11 +136,12 @@ const afterGameExitOptions = computed(() => [
 }
 
 .launch-tab__field {
-  width: min(360px, 46vw);
+  width: min(360px, 100%);
 }
 
 .launch-tab__env {
-  width: min(420px, 52vw);
+  width: min(420px, 100%);
+  box-sizing: border-box;
   min-height: calc(var(--copper-control-h) * 2.2);
   padding: var(--copper-space-3);
   border: 0;

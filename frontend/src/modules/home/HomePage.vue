@@ -67,7 +67,7 @@ const router = useRouter();
 const compatText = useCompatibilityText();
 
 const settings = useSettings();
-const { isWindows } = usePlatform();
+const { isWindows, isAndroid } = usePlatform();
 const mode = ref<HomeMode>(
   settings.get<string>("home.mode", "default") === "simple" ? "simple" : "default",
 );
@@ -222,7 +222,7 @@ watch(session, (value) => {
 /** 启动确认中：按钮内嵌环形进度，不可再次点击。 */
 const launching = computed(() => session.value === "launching");
 /** 已在运行：按钮转为「退出」。 */
-const running = computed(() => session.value === "running");
+const running = computed(() => !isAndroid.value && session.value === "running");
 /** 结束游戏请求进行中（终止进程到进程真正消失之间的短暂窗口）。 */
 const stopping = ref(false);
 
@@ -327,7 +327,8 @@ async function launch() {
   try {
     if(!await ensureGamePrerequisites(version.name)){endSession();return;}
     await homeLaunch(version.name);
-    launchSpawned.value = true;
+    if (isAndroid.value) endSession();
+    else launchSpawned.value = true;
   } catch (e) {
     // 命令本身就失败 ⇒ 后端没有起监控任务，不会再有事件来收尾，必须手动复位。
     endSession();
@@ -337,7 +338,7 @@ async function launch() {
 
 async function stop() {
   const version = current.value;
-  if (!version) return;
+  if (!version || isAndroid.value) return;
   stopping.value = true;
   try {
     await homeGameKill(version.name);
@@ -361,7 +362,8 @@ async function launchNamed(name: string) {
   try {
     if(!await ensureGamePrerequisites(name)){endSession();return;}
     await homeLaunch(name);
-    launchSpawned.value = true;
+    if (isAndroid.value) endSession();
+    else launchSpawned.value = true;
   } catch (e) {
     endSession();
     showToast(t("module.home.toast.launch_failed", { message: String(e) }), "error");
@@ -369,7 +371,7 @@ async function launchNamed(name: string) {
 }
 
 async function stopNamed(name: string) {
-  if (!name || stopping.value) return;
+  if (!name || stopping.value || isAndroid.value) return;
   stopping.value = true;
   try {
     await homeGameKill(name);

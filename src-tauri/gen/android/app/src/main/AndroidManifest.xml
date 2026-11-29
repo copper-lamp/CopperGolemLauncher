@@ -92,7 +92,7 @@
                 <data android:pathPattern=".*\\.mcworld" />
                 <data android:pathPattern=".*\\.mctemplate" />
                 <data android:pathPattern=".*\\.cglm" />
-                <data android:pathPattern=".*\.cgl" />
+                <data android:pathPattern=".*\\.cgl" />
             </intent-filter>
             
             <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
@@ -112,16 +112,20 @@
         <!-- 启动准备：解压原生库、镜像重写、加载 so，全部有进度与错误日志。 -->
         <activity
             android:name=".game.CopperGamePrepareActivity"
+            android:process=":game"
             android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="landscape"
             android:theme="@style/Theme.copper_core" />
 
         <!-- 游戏宿主：继承 Mojang MainActivity，承载 Minecraft Bedrock 运行时。 -->
         <activity
             android:name=".game.CopperGameActivity"
+            android:process=":game"
             android:exported="false"
-            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:resizeableActivity="false"
+            android:launchMode="singleTop"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation"
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.copper_core" />

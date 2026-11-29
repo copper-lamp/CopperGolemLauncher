@@ -19,8 +19,7 @@ data class CopperGameInstance(
     /**
      * Minecraft 版本号，例如 `1.21.130.20`；决定原生库加载顺序。
      *
-     * **唯一权威来源是实例目录下的 `version.json`**（由 Rust 在导入/安装时
-     * 从 APK 的二进制 AndroidManifest 解码后写入）。Intent 里同名参数只当
+     * 从实例的 base APK Manifest 读取。Intent 里同名参数只当
      * 诊断提示：深链是 `exported="true"` 的，任何应用都能构造一个假的版本号，
      * 按它选原生库加载顺序等于把启动策略交给外部应用。
      */
@@ -94,7 +93,7 @@ data class CopperGameInstance(
          * 半成品目录进入 Mojang 的 native 初始化。
          *
          * 实例目录按**精确名优先**定位（见 [CopperGameLayout.resolveInstanceDir]），
-         * 版本号只认 `version.json`。
+         * 版本号来自验证过包名的 base APK。
          */
         fun fromIntent(context: Context, intent: Intent): CopperGameInstance {
             val rawName = intent.getStringExtra(EXTRA_INSTANCE)
@@ -108,20 +107,22 @@ data class CopperGameInstance(
             require(baseApk.isFile) { "实例缺少 ${CopperGameLayout.BASE_APK}" }
             require(baseApk.length() > 0L) { "${CopperGameLayout.BASE_APK} 为空" }
 
-            val meta = readVersionMeta(root, name)
+            val archive = verifyPackage(context, baseApk)
+            val version = archive.versionName.orEmpty().trim()
+            require(version.any { it in '1'..'9' }) { "APK 未提供有效的 Minecraft 版本号: $version" }
             val hint = intent.getStringExtra(EXTRA_VERSION_HINT).orEmpty().trim()
-            if (hint.isNotEmpty() && hint != meta.versionName) {
+            if (hint.isNotEmpty() && hint != version) {
                 // 不当作错误：调用方（深链 / 事件）传的值本来就不可信，权威值在
                 // version.json。留痕是为了在真机 logcat 里一眼看出是谁传错了。
                 CopperGameTrace.ensure(intent).warning(
-                    "调用方给的版本号 $hint 与 version.json 的 ${meta.versionName} 不一致，已按 version.json 执行"
+                    "调用方给的版本号 $hint 与 APK 的 $version 不一致，已按 APK 执行"
                 )
             }
 
             return CopperGameInstance(
                 name = name,
-                versionCode = meta.versionName,
-                packageName = meta.packageName.ifBlank { CopperGameLayout.MC_PACKAGE },
+                versionCode = version,
+                packageName = archive.packageName,
                 root = root,
                 baseApk = baseApk,
                 splitApks = CopperGameLayout.splitApks(root)
@@ -176,18 +177,18 @@ data class CopperGameInstance(
          * 错误的 base APK 会让 `System.load("libminecraftpe.so")` 之后在
          * native 层以极难定位的方式崩溃。
          */
-        fun verifyPackage(context: Context, instance: CopperGameInstance): PackageInfo {
+        private fun verifyPackage(context: Context, baseApk: File): PackageInfo {
             val flags = PackageManager.GET_META_DATA or
                 PackageManager.MATCH_UNINSTALLED_PACKAGES
             val info = context.packageManager
-                .getPackageArchiveInfo(instance.baseApk.absolutePath, flags)
-                ?: throw IllegalStateException("无法解析 ${instance.baseApk.name} 的 AndroidManifest")
+                .getPackageArchiveInfo(baseApk.absolutePath, flags)
+                ?: throw IllegalStateException("无法解析 ${baseApk.name} 的 AndroidManifest")
             require(info.packageName == CopperGameLayout.MC_PACKAGE) {
                 "包名不是 ${CopperGameLayout.MC_PACKAGE}: ${info.packageName}"
             }
             info.applicationInfo?.let { appInfo ->
-                appInfo.sourceDir = instance.baseApk.absolutePath
-                appInfo.publicSourceDir = instance.baseApk.absolutePath
+                appInfo.sourceDir = baseApk.absolutePath
+                appInfo.publicSourceDir = baseApk.absolutePath
             }
             return info
         }

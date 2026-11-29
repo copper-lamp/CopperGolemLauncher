@@ -22,6 +22,7 @@
   "typeAll": "全部类型",
   "typeBehaviorPack": "行为包",
   "typeTexturePack": "材质包",
+  "typeWorld": "地图",
   "typeShader": "光影包",
   "typeLlMod": "LL 模组",
   "by": "作者：{name}",
@@ -46,6 +47,7 @@
   "badge": {
     "behavior_pack": "mcaddon",
     "texture_pack": "mcpack",
+    "world": "地图",
     "shader": "Arke",
     "ll_mod": "LeviLamina",
     "lla_mod": "Android .so",
@@ -87,7 +89,7 @@
     "download": "下载",
     "install": "安装",
     "lipInstall": "安装到版本",
-    "llaInstallHint": "安卓模组将下载并解压到目标版本的 mods 目录，需要该版本已在设置中选为默认版本",
+    "llaInstallHint": "安卓模组会安装到该实例的 mods 目录，使用模组模式启动后加载",
     "lipInstallHint": "LL 模组经 lip 安装到目标版本目录，需要已安装 lip 与 .NET 10 运行时",
     "chooseVersion": "选择版本后下载",
     "chooseDir": "选择目标版本目录",
@@ -123,6 +125,7 @@
     "docLoading": "文档加载中",
     "docRenderFailed": "文档格式不受支持，已按纯文本显示",
     "onThisPage": "本页内容",
+    "closeContents": "关闭本页目录",
     "sectionInfo": "信息",
     "sectionIntro": "介绍",
     "sectionVersions": "版本"

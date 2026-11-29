@@ -26,9 +26,18 @@ function resetFallbackDir() { fallbackDir.value = ""; }
     <SettingRow label-key="settings.general.completion_badge" hint-key="settings.general.completion_badge_hint"><CoSwitch v-model="badge" /></SettingRow>
     <SettingRow label-key="settings.general.download_history" hint-key="settings.general.download_history_hint"><CoSelect v-model="history" :options="historyOptions" /></SettingRow>
     <SettingRow label-key="settings.version.installer_retention"><CoSelect v-model="retention" :options="retentionOptions" /></SettingRow>
-    <SettingRow label-key="settings.general.download_fallback_dir" hint-key="settings.general.download_fallback_dir_hint">
+    <SettingRow wide label-key="settings.general.download_fallback_dir" hint-key="settings.general.download_fallback_dir_hint">
       <div class="download-tab__path"><CoTextField :model-value="fallbackDir" :placeholder="t('settings.general.download_fallback_dir_default')" @update:model-value="fallbackDir = $event" /><CoButton variant="secondary" size="sm" @click="pickFallbackDir"><FolderOpen :size="14" /><span>{{ t('settings.general.browse') }}</span></CoButton><CoButton variant="ghost" size="sm" @click="resetFallbackDir"><RotateCcw :size="14" /><span>{{ t('settings.general.reset') }}</span></CoButton></div>
     </SettingRow>
   </SettingSection>
 </template>
-<style scoped>.download-tab__path { display:flex; align-items:center; gap:var(--copper-space-2); min-width:min(560px, 55vw); } .download-tab__path :deep(.co-text-field) { min-width:0; flex:1; }</style>
+<style scoped>
+.download-tab__path {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--copper-space-2);
+  width: min(540px, 100%);
+}
+.download-tab__path :deep(.co-text-field) { min-width: 0; flex: 1 1 180px; }
+</style>

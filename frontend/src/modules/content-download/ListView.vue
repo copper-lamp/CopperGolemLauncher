@@ -18,7 +18,9 @@ import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 import { contentAuthorAvatar } from "./contentIcon";
 import { useTranslationMessages } from "../../services/translation-messages";
 import { useTranslation } from "../../composables/useTranslation";
-import { useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
+import MarketplaceDrawer from "./MarketplaceDrawer.vue";
+
 import {
   Search,
   ImageIcon,
@@ -30,7 +32,7 @@ import {
   LoaderCircle,
   ArrowUp,
   SlidersHorizontal,
-  X,
+  Map as MapIcon,
 } from "@lucide/vue";
 
 import { useI18n } from "../../i18n";
@@ -84,7 +86,10 @@ const { t } = useI18n();
 const router = useRouter();
 const settings = useSettings();
 const { isAndroid } = usePlatform();
+const { isMobile: drawerMode } = usePlatform();
 const filtersOpen = ref(false);
+watch(drawerMode, () => { filtersOpen.value = false; });
+onBeforeRouteLeave(() => { filtersOpen.value = false; });
 
 const MB_KEY = "module.content-download";
 const translation = useTranslation();
@@ -129,22 +134,16 @@ const SOURCES = computed<Array<{ value: ContentSource | ""; label: string }>>(()
       ],
 );
 
-const TYPES = computed<Array<{ value: ContentType | ""; label: string }>>(() =>
-  isAndroid.value
-    ? [
-        { value: "", label: MB_KEY + ".typeAll" },
-        { value: "behavior_pack", label: MB_KEY + ".typeBehaviorPack" },
-        { value: "texture_pack", label: MB_KEY + ".typeTexturePack" },
-        { value: "ll_mod", label: MB_KEY + ".typeLlMod" },
-      ]
-    : [
-        { value: "", label: MB_KEY + ".typeAll" },
-        { value: "behavior_pack", label: MB_KEY + ".typeBehaviorPack" },
-        { value: "texture_pack", label: MB_KEY + ".typeTexturePack" },
-        { value: "shader", label: MB_KEY + ".typeShader" },
-        { value: "ll_mod", label: MB_KEY + ".typeLlMod" },
-      ],
-);
+const TYPES = computed<Array<{ value: ContentType | ""; label: string }>>(() => [
+  { value: "", label: MB_KEY + ".typeAll" },
+  { value: "behavior_pack", label: MB_KEY + ".typeBehaviorPack" },
+  { value: "texture_pack", label: MB_KEY + ".typeTexturePack" },
+  ...(!source.value || source.value === "curseforge"
+    ? [{ value: "world" as const, label: MB_KEY + ".typeWorld" }]
+    : []),
+  ...(isAndroid.value ? [] : [{ value: "shader" as const, label: MB_KEY + ".typeShader" }]),
+  { value: "ll_mod", label: MB_KEY + ".typeLlMod" },
+]);
 
 const SORTS: ContentSort[] = [
   "downloads_desc",
@@ -182,13 +181,6 @@ function onResultsScroll(event: Event) {
 function backToTop() {
   scrollBody()?.scrollTo({ top: 0, behavior: "smooth" });
 }
-
-function closeFilters() { filtersOpen.value = false; }
-function onFilterKeydown(event: KeyboardEvent) { if (event.key === "Escape") closeFilters(); }
-watch(filtersOpen, open => {
-  if (open) document.addEventListener("keydown", onFilterKeydown);
-  else document.removeEventListener("keydown", onFilterKeydown);
-});
 
 function localizedTag(name: string): string {
   const key = MB_KEY + ".tags." + name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
@@ -229,6 +221,8 @@ function typeIcon(ct: ContentType) {
       return Layers;
     case "shader":
       return Sun;
+    case "world":
+      return MapIcon;
     default:
       return ImageIcon;
   }
@@ -277,12 +271,16 @@ async function fetchPage() {
 }
 
 function search() {
+  filtersOpen.value = false;
   page.value = 0;
+  const scroller = scrollBody();
+  if (scroller) scroller.scrollTop = 0;
   void fetchPage();
 }
 
 function jumpPage(target: number) {
   if (target < 0 || target >= totalPages.value || target === page.value) return;
+  filtersOpen.value = false;
   page.value = target;
   const scroller = scrollBody();
   if (scroller) scroller.scrollTop = 0;
@@ -411,6 +409,10 @@ watch([source, contentType, gameVersion, sort, tag], () => {
   });
 });
 
+watch(source, (value) => {
+  if (contentType.value === "world" && value && value !== "curseforge") contentType.value = "";
+}, { flush: "sync" });
+
 watch(source, () => void loadTags());
 
 watch(isAndroid, (android) => {
@@ -445,17 +447,15 @@ onMounted(() => {
       const savedVersion = settings.get<string>(SETTING_KEYS.version, "");
       const savedSort = settings.get<ContentSort>(SETTING_KEYS.sort, "downloads_desc");
       const savedTag = settings.get<string>(SETTING_KEYS.tag, "");
-      const changed =
-        source.value !== savedSource ||
-        contentType.value !== savedType ||
-        gameVersion.value !== savedVersion ||
-        sort.value !== savedSort;
+      const before = [source.value, contentType.value, gameVersion.value, sort.value, tag.value];
       source.value = SOURCES.value.some((option) => option.value === savedSource) ? savedSource : "";
       contentType.value = TYPES.value.some((option) => option.value === savedType) ? savedType : "";
       gameVersion.value = isAndroid.value ? "" : savedVersion;
       sort.value = savedSort;
       tag.value = isAndroid.value ? "" : savedTag;
-      if (!changed) void fetchPage();
+      if (before.every((value, i) => value === [source.value, contentType.value, gameVersion.value, sort.value, tag.value][i])) {
+        void fetchPage();
+      }
     } else {
       void fetchPage();
     }
@@ -467,7 +467,7 @@ onMounted(() => {
     });
   }
 });
-onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInterval(refreshTimer); document.removeEventListener("keydown", onFilterKeydown); });
+onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInterval(refreshTimer); });
 </script>
 <template>
   <!-- 内容市场是宽屏工作台（列表 + 筛选栏），窗口最大化时左右铺满，不套 1240px 版心。 -->
@@ -476,8 +476,20 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !items.length" @toggle="toggleTranslation" />
     </Teleport>
 
-    <div class="list-page">
-      <div class="list-page__grid" :class="{ 'list-page__grid--android': isAndroid }">
+    <div class="list-page" :class="{ 'list-page--drawer': drawerMode }">
+      <div v-if="drawerMode" class="list-page__toolbar">
+        <button
+          class="list-page__filters-toggle"
+          type="button"
+          :aria-label="t(MB_KEY + '.filterTitle')"
+          :title="t(MB_KEY + '.filterTitle')"
+          aria-haspopup="dialog"
+          :aria-expanded="filtersOpen"
+          aria-controls="content-filter-rail"
+          @click="filtersOpen = true"
+        ><SlidersHorizontal :size="22" /></button>
+      </div>
+      <div class="list-page__grid" :class="{ 'list-page__grid--drawer': drawerMode }">
       <!-- 左：结果列表 -->
       <section ref="resultsRef" class="list-page__results" @scroll="onResultsScroll">
         <div v-if="loading && items.length === 0" class="list-page__state">
@@ -558,23 +570,30 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
       </section>
 
       <!-- 右：搜索（独立）+ 按钮（独立）+ 卡片（翻页 / 平铺筛选） -->
-      <button v-if="isAndroid" class="list-page__filters-toggle" type="button" :aria-label="t(MB_KEY + '.filterTitle')" :title="t(MB_KEY + '.filterTitle')" :aria-expanded="filtersOpen" aria-controls="content-filter-rail" @click="filtersOpen = true"><SlidersHorizontal :size="22" /></button>
-      <div v-if="isAndroid" class="list-page__filter-backdrop" :class="{ 'list-page__filter-backdrop--open': filtersOpen }" @click="closeFilters" />
-      <aside id="content-filter-rail" class="rail" :class="{ 'rail--open': filtersOpen }" :aria-hidden="isAndroid && !filtersOpen" :inert="isAndroid && !filtersOpen">
-        <button v-if="isAndroid" class="rail__close" type="button" :aria-label="t(MB_KEY + '.filterClose')" :title="t(MB_KEY + '.filterClose')" @click="closeFilters"><X :size="20" /></button>
-        <div class="rail__search">
-          <Search :size="15" class="rail__search-icon" />
-          <input
-            v-model="searchInput"
-            class="rail__search-input"
-            :placeholder="t(MB_KEY + '.searchPlaceholder')"
-            @keyup.enter="search"
-          />
-        </div>
+      <MarketplaceDrawer
+        id="content-filter-rail"
+        v-model="filtersOpen"
+        :modal="drawerMode"
+        :title="t(MB_KEY + '.filterTitle')"
+        :close-label="t(MB_KEY + '.filterClose')"
+      >
+      <aside class="rail" :class="{ 'rail--drawer': drawerMode }" :aria-label="t(MB_KEY + '.filterTitle')">
+        <form class="rail__search-form" role="search" @submit.prevent="search">
+          <div class="rail__search">
+            <Search :size="15" class="rail__search-icon" />
+            <input
+              v-model="searchInput"
+              type="search"
+              enterkeyhint="search"
+              class="rail__search-input"
+              :aria-label="t(MB_KEY + '.searchPlaceholder')"
+              :placeholder="t(MB_KEY + '.searchPlaceholder')"
+            />
+          </div>
+          <button class="rail__go" type="submit">{{ t(MB_KEY + ".search") }}</button>
+        </form>
 
-        <button class="rail__go" @click="search">{{ t(MB_KEY + ".search") }}</button>
-
-        <div class="rail__card" :class="{ 'rail__card--mobile': isAndroid }">
+        <div class="rail__card">
           <div class="rail__pager">
             <CoPagination
               shape="circle"
@@ -708,17 +727,19 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 
         </div>
       </aside>
+      </MarketplaceDrawer>
       </div>
-    </div>
     <button v-if="showBackToTop" class="list-page__back-to-top" type="button" :aria-label="t(MB_KEY + '.backToTop')" :title="t(MB_KEY + '.backToTop')" @click="backToTop">
       <ArrowUp :size="22" />
     </button>
+    </div>
   </CoPage>
 </template>
 <style scoped>
 /* 容器查询的参照物必须是列布局的「祖先」：容器查询无法给容器自身套规则，
  * 所以 grid 单独放在 .list-page__grid 里，窄宽度才真能折成单列。 */
 .list-page {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -999,6 +1020,13 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   height: 100%;
 }
 
+.rail__search-form {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--copper-space-2);
+}
+
 /* 搜索框：独立组件，不套卡片。 */
 .rail__search {
   position: relative;
@@ -1248,63 +1276,58 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   transform: translateY(-2px);
 }
 
-.list-page__filters-toggle, .rail__close { display: none; }
-.list-page__filter-backdrop { display: none; }
-
-@media (max-width: 1200px) {
-  .list-page__grid--android { grid-template-columns: minmax(0, 1fr); }
-  .list-page__grid--android .list-page__results { grid-column: 1; }
-  .list-page__grid--android .list-page__filters-toggle {
-    position: fixed; z-index: 31; right: max(16px, env(safe-area-inset-right)); top: calc(var(--copper-titlebar-h) + 12px);
-    display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
-    background: var(--copper-accent); color: var(--copper-accent-foreground); box-shadow: var(--copper-shadow-raised);
-  }
-  .list-page__grid--android .list-page__filter-backdrop {
-    display: block;
-    position: fixed; z-index: 39; inset: 0; background: var(--copper-overlay); opacity: 0; visibility: hidden;
-    transition: opacity 240ms var(--copper-easing), visibility 240ms;
-  }
-  .list-page__grid--android .list-page__filter-backdrop--open { opacity: 1; visibility: visible; }
-  .list-page__grid--android .rail {
-    position: fixed; z-index: 40; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); min-width: 0; max-width: 560px; height: 100dvh;
-    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) 16px;
-    background: var(--copper-bg); box-shadow: var(--copper-shadow); transform: translateX(102%); visibility: hidden;
-    transition: transform 260ms cubic-bezier(.2,.8,.2,1), visibility 260ms;
-  }
-  .list-page__grid--android .rail--open { transform: translateX(0); visibility: visible; }
-  .list-page__grid--android .rail:not(.rail--open) { pointer-events: none; }
-  .list-page__grid--android .rail__close { align-self: flex-end; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--copper-surface); color: var(--copper-text); }
-  .list-page__grid--android .rail__card--mobile { padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
-  .list-page__grid--android .rail__filters { overflow-y: auto; }
+.list-page__grid--drawer {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-@media (max-width: 420px) {
-  .list-page__grid--android .rail { width: min(420px, 100vw); min-width: 0; padding-left: 12px; padding-right: max(12px, env(safe-area-inset-right)); }
+.list-page__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding-bottom: var(--copper-space-2);
 }
-@media (prefers-reduced-motion: reduce) {
-  .list-page__grid--android .rail, .list-page__grid--android .list-page__filter-backdrop { transition-duration: 1ms; }
+
+.list-page__filters-toggle {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--copper-radius-full);
+  background: var(--copper-accent);
+  color: var(--copper-accent-foreground);
+  box-shadow: var(--copper-shadow-card);
+  cursor: pointer;
 }
 
-@container (max-width: 860px) {
-  .list-page__grid {
-    grid-template-columns: minmax(0, 1fr);
-    /* 单列后按内容自然高度排布，整页交给 CoPage 正文滚动。 */
-    flex: 0 0 auto;
-    height: auto;
-  }
+.list-page--drawer .list-page__back-to-top {
+  position: absolute;
+  left: var(--copper-space-2);
+  bottom: var(--copper-space-2);
+}
 
-  .list-page__results {
-    overflow: visible;
-  }
+.rail--drawer {
+  height: auto;
+}
 
-  /* 窄宽度下先给内容、后给筛选：一进来就看到模组列表，而不是整屏操作栏。 */
-  .list-page__grid:not(.list-page__grid--android) .rail {
-    height: auto;
-  }
+.rail--drawer .rail__card {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
 
-  .list-page__grid:not(.list-page__grid--android) .rail__filters {
-    overflow: visible;
-  }
+.rail--drawer .rail__filters {
+  overflow: visible;
+}
+
+.rail--drawer .chip,
+.rail--drawer .rail__go {
+  min-height: 44px;
+  height: auto;
+}
+
+.rail--drawer .rail__search-input {
+  min-width: 0;
+  font-size: max(16px, var(--copper-font-size-md));
 }
 
 .spin {

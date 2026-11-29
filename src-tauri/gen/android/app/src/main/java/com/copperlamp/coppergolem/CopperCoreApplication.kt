@@ -1,6 +1,8 @@
 package com.copperlamp.coppergolem
 
 import android.app.Application
+import android.content.Context
+import com.copperlamp.coppergolem.game.CopperGameProcess
 import android.util.Log
 import com.copperlamp.coppergolem.secret.SecretStoreBridge
 
@@ -23,8 +25,14 @@ class CopperCoreApplication : Application() {
         private const val LIBRARY_NAME = "copper_core_lib"
     }
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        if (CopperGameProcess.isCurrent(this)) CopperGameProcess.configureWebView()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        if (CopperGameProcess.isCurrent(this)) return
 
         // 顺序是硬约束，不能调换。
         //

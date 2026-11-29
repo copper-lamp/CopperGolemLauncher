@@ -17,7 +17,6 @@ import { useRouter } from "vue-router";
 import {
   Boxes,
   Gamepad2,
-  MonitorSmartphone,
   PlugZap,
   Puzzle,
   RotateCcw,
@@ -244,7 +243,7 @@ async function restoreVersion() {
 
 // ---------------------------------------------------------------- 动作
 
-function go(section: "content" | "mods" | "client" | "controls") {
+function go(section: "content" | "mods" | "client") {
   if (!currentName.value) return;
   void router.push({
     path: `/version-settings/${section}`,
@@ -292,14 +291,6 @@ const actionGroups = computed<EntryActionGroup[]>(() => {
     reason: view.compatibility && !view.compatibility.capabilities.content ? compatibilityReason(view.compatibility.content_disabled_reason ?? view.compatibility.disabled_reason, compatText) || compatText('sharedUnavailable') : undefined,
     run: () => go("content"),
   });
-  if (isMobile.value) {
-    manage.push({
-      key: "controls",
-      icon: MonitorSmartphone,
-      label: t("module.home.instance.action.controls"),
-      run: () => go("controls"),
-    });
-  }
 
   const maintain: EntryAction[] = [
     {

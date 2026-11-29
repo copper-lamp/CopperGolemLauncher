@@ -9,18 +9,15 @@ import android.view.WindowInsetsController
 import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import com.copperlamp.coppergolem.game.CopperApkPickerActivity
-import com.copperlamp.coppergolem.game.CopperGameExitRecord
 import com.copperlamp.coppergolem.game.CopperGameInstance
 import com.copperlamp.coppergolem.game.CopperGamePrepareActivity
-import com.copperlamp.coppergolem.game.CopperGameSession
 import com.copperlamp.coppergolem.game.CopperGameHostBridge
 
 /**
  * 启动器主界面（Tauri WebView 宿主）。
  *
- * 这里只做两件事：
- * 1. 把 Rust 内核通过事件/深链下发的启动请求转交给 [CopperGamePrepareActivity]；
- * 2. 在回到前台时消费游戏退出记录（见 [CopperGameExitRecord] 的文件信箱说明）。
+ * 把 Rust 内核或深链下发的启动请求转交给 [CopperGamePrepareActivity]；
+ * 不观测或管理游戏进程。
  *
  * 游戏运行时的全部逻辑都在 `com.copperlamp.coppergolem.game` 包内，
  * 主界面不感知原生库与资源挂载细节。
@@ -40,7 +37,7 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         hideLauncherSystemUi()
         CopperGameHostBridge.attach(this)
-        handleGameIntent(intent)
+        if (savedInstanceState == null) handleGameIntent(intent)
         handleResourceIntent(intent)
     }
 
@@ -108,19 +105,9 @@ class MainActivity : TauriActivity() {
         )
     }
 
-    /**
-     * 游戏退出后回到启动器。
-     *
-     * 原生库不可卸载，因此这里只做会话清理；真正决定「是否已退出」的是
-     * [CopperGameExitRecord] 写下的退出记录，由 Rust 侧 `android_game_take_exit` 取走。
-     */
     override fun onResume() {
         super.onResume()
         hideLauncherSystemUi()
-        if (CopperGameSession.instance() == null) {
-            // 回到启动器且没有活跃游戏实例：属于正常退出后的恢复路径。
-            CopperGameExitRecord.resetDebounce()
-        }
     }
 
     private fun hideLauncherSystemUi() {

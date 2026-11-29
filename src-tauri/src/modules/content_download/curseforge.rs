@@ -28,12 +28,14 @@ use super::http;
 use super::model::{
     normalize_sort, ContentDependency, ContentDetail, ContentFile, ContentItem, ContentListPage,
     ContentListQuery, SOURCE_CURSEFORGE, SORT_DOWNLOADS_ASC, SORT_NAME_ASC, SORT_UPDATED_DESC,
-    TYPE_BEHAVIOR_PACK, TYPE_SHADER, TYPE_TEXTURE_PACK,
+    TYPE_BEHAVIOR_PACK, TYPE_SHADER, TYPE_TEXTURE_PACK, TYPE_WORLD,
 };
 
 /// CurseForge API 基址与 MC 基岩版 gameId（参考 LeviLauncher）。
 const BASE_URL: &str = "https://api.curseforge.com";
 const GAME_ID: &str = "78022";
+/// CurseForge Bedrock Maps class (not the Java Worlds class).
+const BEDROCK_MAPS_CLASS_ID: i64 = 6913;
 /// Java 版 gameId：光影包只取 Java 版资源（Arke 加载的是 Java 光影）。
 const JAVA_GAME_ID: &str = "432";
 /// Java 版「光影（Shaders）」类别 id。
@@ -52,7 +54,7 @@ const PAGE_SIZE: usize = 40;
 /// 内容类型 → 类别名（用于从 categories 解析 classId）。
 fn class_name_for(ctype: &str) -> Option<&'static str> {
     match ctype {
-        TYPE_BEHAVIOR_PACK => Some("Behavior Packs"),
+        TYPE_BEHAVIOR_PACK => Some("Addons"),
         TYPE_TEXTURE_PACK => Some("Texture Packs"),
         _ => None,
     }
@@ -330,7 +332,7 @@ pub fn shader_tags() -> Vec<String> {
 /// 类别名 → 内容类型（`class_name_for` 的反向）。
 fn content_type_by_class_name(name: &str) -> Option<&'static str> {
     match name.to_lowercase().as_str() {
-        "behavior packs" => Some(TYPE_BEHAVIOR_PACK),
+        "addons" | "behavior packs" => Some(TYPE_BEHAVIOR_PACK),
         "texture packs" => Some(TYPE_TEXTURE_PACK),
         "shaders" => Some(TYPE_SHADER),
         _ => None,
@@ -386,6 +388,9 @@ async fn content_type_for_class(
     kernel: &KernelContext,
     class_id: i64,
 ) -> Result<Option<String>, KernelError> {
+    if class_id == BEDROCK_MAPS_CLASS_ID {
+        return Ok(Some(TYPE_WORLD.to_string()));
+    }
     // Java 光影是固定 classId，不依赖（也不应该依赖）基岩版类别表。
     if class_id == JAVA_SHADER_CLASS_ID {
         return Ok(Some(TYPE_SHADER.to_string()));
@@ -434,6 +439,8 @@ pub async fn list(
     // 光影固定走 Java 版：gameId 换成 432，classId 固定 6552。
     let class_id = if java_shader {
         Some(JAVA_SHADER_CLASS_ID)
+    } else if query.content_type.as_deref() == Some(TYPE_WORLD) {
+        Some(BEDROCK_MAPS_CLASS_ID)
     } else {
         match query.content_type.as_deref() {
             Some(ct) => match class_name_for(ct) {
@@ -492,7 +499,7 @@ pub async fn list(
         .await?;
 
     let total = resp.pagination.as_ref().map(|p| p.total_count.max(0) as u64).unwrap_or(0);
-    // 已按 classId 过滤，返回内容类型即查询类型；未指定类型时用 `unknown` 兜底。
+    // 对未单独识别的 classId，使用查询类型或 `unknown` 兜底。
     let content_type = match query.content_type.as_deref() {
         Some(TYPE_SHADER) => TYPE_SHADER,
         Some(ct) if class_name_for(ct).is_some() => ct,
@@ -501,7 +508,7 @@ pub async fn list(
     let items: Vec<ContentItem> = resp
         .data
         .iter()
-        .map(|m| mod_to_item(m, content_type))
+        .map(|m| mod_to_item(m, search_item_type(m.class_id, content_type)))
         .collect();
     let has_more = resp.data.len() as u64 == PAGE_SIZE as u64
         && ((page + 1) * PAGE_SIZE as u32) < total as u32;
@@ -512,6 +519,14 @@ pub async fn list(
         total,
         total_pages: total.div_ceil(PAGE_SIZE as u64),
     })
+}
+
+fn search_item_type(class_id: i64, fallback: &str) -> &str {
+    if class_id == BEDROCK_MAPS_CLASS_ID {
+        TYPE_WORLD
+    } else {
+        fallback
+    }
 }
 
 /// 详情：项目信息 + 全部文件 + 游戏版本聚合。
@@ -932,6 +947,14 @@ mod tests {
         assert_eq!(compare_game_versions("1.21.100", "1.21.81"), Ordering::Greater);
         assert_eq!(compare_game_versions("26.60", "1.21.90"), Ordering::Greater);
         assert_eq!(compare_game_versions("1.9", "1.10"), Ordering::Less);
+    }
+
+    #[test]
+    fn bedrock_maps_are_worlds_even_in_unfiltered_search() {
+        assert_eq!(search_item_type(6913, "unknown"), TYPE_WORLD);
+        assert_eq!(search_item_type(6929, TYPE_TEXTURE_PACK), TYPE_TEXTURE_PACK);
+        assert_eq!(class_name_for(TYPE_BEHAVIOR_PACK), Some("Addons"));
+        assert_eq!(content_type_by_class_name("Addons"), Some(TYPE_BEHAVIOR_PACK));
     }
 
     #[test]

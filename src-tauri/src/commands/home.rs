@@ -10,7 +10,6 @@ use crate::modules::home::client;
 use crate::modules::home::client_catalog;
 use crate::modules::home::content;
 use crate::modules::home::dashboard;
-use crate::modules::home::controls;
 use crate::modules::home::launch::LaunchOutcome;
 use crate::modules::home::mods;
 use crate::modules::home::{meta, OpenDirKind, VersionMetaUpdate, VersionView};
@@ -169,6 +168,7 @@ pub async fn home_launch_world(
 }
 
 /// 该版本的游戏进程是否在运行（开始页「启动 / 退出」按钮形态的依据）。
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub fn home_game_running(kernel: State<'_, KernelContext>, name: String) -> CommandResult<bool> {
     crate::modules::home::HomeModule::game_running(kernel.inner(), &name)
@@ -179,6 +179,7 @@ pub fn home_game_running(kernel: State<'_, KernelContext>, name: String) -> Comm
 ///
 /// 不在此处广播 `game.exited`：状态只由进程监控广播，前端因此永远以
 /// 真实进程状态为准，不会出现「按钮显示已退出但游戏还在跑」。
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub fn home_game_kill(kernel: State<'_, KernelContext>, name: String) -> CommandResult<usize> {
     crate::modules::home::HomeModule::kill_game(kernel.inner(), &name)
@@ -418,27 +419,6 @@ pub fn home_client_reinject(kernel: State<'_, KernelContext>, name: String) -> C
         version.client_id.as_deref(),
     )
     .map_err(into_command_error)
-}
-
-// ---------------------------------------------------------------- 触控层布局
-
-/// 读取某实例的屏幕触控布局（缺文件返回默认布局）。
-#[tauri::command]
-pub fn home_controls_get(
-    kernel: State<'_, KernelContext>,
-    name: String,
-) -> CommandResult<controls::ControlLayout> {
-    controls::load(kernel.inner(), &name).map_err(into_command_error)
-}
-
-/// 保存某实例的屏幕触控布局（校验 + 原子写，返回规整后的布局）。
-#[tauri::command]
-pub fn home_controls_save(
-    kernel: State<'_, KernelContext>,
-    name: String,
-    layout: controls::ControlLayout,
-) -> CommandResult<controls::ControlLayout> {
-    controls::save(kernel.inner(), &name, &layout).map_err(into_command_error)
 }
 
 /// 可更新的模组：只有来自内容目录、且目录里有更新版本的模组会出现在结果里。

@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::error::KernelError;
 use crate::state::KernelContext;
 
-use super::isolate::{self, SHARED_GAME_DIR, WORLDS_DIR};
+use super::isolate::{self, SHARED_GAME_DIR, TEMPLATES_DIR, WORLDS_DIR};
 use super::meta::{resolve_version_dir, VersionMeta};
 
 /// 内容根视图的对外转出：目录规则住在 `isolate`，但既有调用点
@@ -33,10 +33,7 @@ pub enum ContentKind {
     Resources,
     Behavior,
     Worlds,
-    /// 模板（`development_behavior_packs`）。
-    ///
-    /// MCBE 不自动加载该目录（模板只在开启开发者模式时生效），但它仍是用户
-    /// 通过内容下载装进来的东西，不列出来等于「装完就消失」。
+    /// 创建世界时使用的本地模板（`world_templates`）。
     Templates,
     /// 游戏截图（数据根 `Screenshots` 目录里的图片文件）。
     Screenshots,
@@ -59,7 +56,7 @@ fn load_dir_name(kind: ContentKind) -> Option<&'static str> {
     match kind {
         ContentKind::Resources => Some("resource_packs"),
         ContentKind::Behavior => Some("behavior_packs"),
-        ContentKind::Templates => Some("development_behavior_packs"),
+        ContentKind::Templates => Some(TEMPLATES_DIR),
         // 世界目录在玩家目录下，位置随实例变，不走固定名；截图目录同理。
         ContentKind::Worlds | ContentKind::Screenshots => None,
     }
@@ -137,7 +134,7 @@ pub fn list_content(kernel: &KernelContext, name: &str) -> Result<Vec<ContentIte
         &mut items,
     );
     collect_dir_items(
-        &roots.com_mojang.join("development_behavior_packs"),
+        &roots.com_mojang.join(TEMPLATES_DIR),
         ContentKind::Templates,
         &mut items,
     );
@@ -286,7 +283,7 @@ fn backup_dir_for(kind: ContentKind, com_mojang: &Path) -> PathBuf {
 
 /// 定位世界目录：UWP 用确定落点，GDK 用 `<Users>/<首个用户>/games/com.mojang/minecraftWorlds`。
 pub(crate) fn first_player_worlds_dir(roots: &ContentRoots) -> Option<PathBuf> {
-    // UWP：包布局固定，世界就在 `games/com.mojang/minecraftWorlds`（没有玩家层）。
+    // UWP 和安卓：世界就在 `games/com.mojang/minecraftWorlds`。
     if let Some(worlds) = roots.worlds.as_ref() {
         return worlds.is_dir().then(|| worlds.clone());
     }
@@ -329,7 +326,7 @@ pub fn worlds_dir(
     }
     let roots = content_roots_for_write(kernel, name)?;
     let dir = first_player_worlds_dir(&roots).unwrap_or_else(|| {
-        // UWP：世界目录就是 `com.mojang/minecraftWorlds`，不能再拼一层 `games`。
+        // UWP 和安卓均提供确定落点。
         if let Some(worlds) = roots.worlds.as_ref() {
             return worlds.clone();
         }

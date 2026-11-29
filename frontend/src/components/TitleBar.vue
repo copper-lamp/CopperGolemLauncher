@@ -16,6 +16,9 @@ import { setDiagnosticOpen } from "../diag";
 import { useBootDiagnostics } from "../boot";
 import { useI18n } from "../i18n";
 import { usePlatform } from "../composables/usePlatform";
+import { resolveSettingsCategory, useSettingsText } from "../services/settings-categories";
+
+const settingsText = useSettingsText();
 
 const { t } = useI18n();
 const route = useRoute();
@@ -52,8 +55,23 @@ interface BreadcrumbItem {
   path: string;
 }
 
-/** 路由声明的面包屑（非数组 / 结构不合法时视为未声明）。 */
+/** 设置展示父子层级；后退/前进仍用原始访问历史。 */
 const breadcrumb = computed<BreadcrumbItem[]>(() => {
+  if (route.matched.some((record) => record.name === "settings")) {
+    const items: BreadcrumbItem[] = [{ path: router.resolve({ name: "settings" }).path, titleKey: "settings.title" }];
+    const storagePage = route.name === "settings-storage" || route.name === "settings-storage-cleanup";
+    const category = storagePage ? "storage" : resolveSettingsCategory(route.query.tab);
+    if (category !== "general") {
+      items.push({
+        path: storagePage ? router.resolve({ name: "settings-storage" }).path : route.fullPath,
+        title: settingsText.value(category),
+      });
+    }
+    if (route.name === "settings-storage-cleanup") {
+      items.push({ path: route.fullPath, titleKey: "settings.storage.cleanup.title" });
+    }
+    return items;
+  }
   const raw = route.meta.breadcrumb;
   const declaredLast = Array.isArray(raw) ? raw[raw.length - 1] as Partial<BreadcrumbItem> | undefined : undefined;
   return visits.value.map((visit, index) => ({

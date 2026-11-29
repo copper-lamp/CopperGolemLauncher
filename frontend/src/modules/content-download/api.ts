@@ -47,6 +47,7 @@ export type ContentType =
   | "behavior_pack"
   | "texture_pack"
   | "shader"
+  | "world"
   | "ll_mod";
 
 /** 排序方式（与后端 `SORT_*` 对应）。 */

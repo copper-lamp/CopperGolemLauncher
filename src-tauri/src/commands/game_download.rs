@@ -248,24 +248,16 @@ pub async fn game_download_import_apk(
         into_command_error(KernelError::Io(error))
     })?;
 
-    let version_name = if imported.version_name.is_empty() {
-        // 极端情况下 manifest 缺 versionName：退回 versionCode 的十进制串，
-        // 交给安卓侧按「经典四件套」加载，并在文档中标注为降级路径。
-        imported.version_code.to_string()
-    } else {
-        imported.version_name.clone()
-    };
-
     let meta = VersionMeta {
         name: name.clone(),
-        game_version: version_name.clone(),
+        game_version: imported.version_name.clone(),
         version_type: "release".into(),
         enable_isolation: true,
         created_at: meta::now_rfc3339(),
         android: Some(AndroidVersionMeta {
             package_name: imported.package_name.clone(),
             version_code: imported.version_code,
-            version_name,
+            version_name: imported.version_name.clone(),
             abi: imported.abi.clone(),
             package_dir: name.clone(),
             lib_cache_dir: format!("runtime_libs/{name}"),
@@ -329,7 +321,7 @@ fn verify_imported_instance(instance_dir: &std::path::Path, name: &str) -> Resul
             android.lib_cache_dir
         )));
     }
-    if android.version_name.trim().is_empty() {
+    if apk::missing_version_name(&android.version_name) {
         return Err(KernelError::InvalidArgument(format!(
             "实例 `{name}` 缺少版本号，无法确定原生库加载顺序"
         )));

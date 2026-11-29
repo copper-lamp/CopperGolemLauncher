@@ -532,7 +532,9 @@ pub fn run() {
             commands::home::home_launch,
             commands::home::home_connect_server,
             commands::home::home_launch_world,
+            #[cfg(not(target_os = "android"))]
             commands::home::home_game_running,
+            #[cfg(not(target_os = "android"))]
             commands::home::home_game_kill,
             commands::home::home_launch_file_state,
             commands::home::home_launch_file_restore,
@@ -546,8 +548,6 @@ pub fn run() {
             commands::home::home_content_remove,
             commands::home::home_content_preview,
             commands::home::home_content_open_folder,
-            commands::home::home_controls_get,
-            commands::home::home_controls_save,
             commands::home::android_native_modules_list,
             commands::home::android_native_modules_set_enabled,
             commands::home::android_native_modules_remove,

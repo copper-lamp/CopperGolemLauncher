@@ -7,7 +7,6 @@
 // - `/version-settings/content`：实例资源页；
 // - `/version-settings/mods`：实例模组页；
 // - `/version-settings/client`：实例客户端页（DLL 与启动状态）；
-// - `/version-settings/controls`：实例屏幕触控层页（仅移动端入口）。
 //
 // 子页面共用 `?name=<实例名>`；面包屑都指回 `/version-settings`，实例选择由
 // `useVersionInstance` 的模块级记忆兜住，跳回入口页不会丢上下文。
@@ -81,15 +80,6 @@ registerModule({
       meta: {
         titleKey: "module.home.instance.page.client",
         breadcrumb: [...SETTINGS_CRUMBS, { titleKey: "module.home.instance.page.client", path: "/version-settings/client" }],
-      },
-    },
-    {
-      path: "/version-settings/controls",
-      name: "version-settings-controls",
-      component: () => import("./InstanceControlsPage.vue"),
-      meta: {
-        titleKey: "module.home.instance.page.controls",
-        breadcrumb: [...SETTINGS_CRUMBS, { titleKey: "module.home.instance.page.controls", path: "/version-settings/controls" }],
       },
     },
   ],

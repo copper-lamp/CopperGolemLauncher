@@ -10,7 +10,7 @@
 // 为什么先改设置页：它是「左导航 + 右内容」最纯粹的一屏，不依赖模块数据，
 // 用它验证分栏原语的吸顶、折叠与滚动归属，风险最低。
 
-import { computed } from "vue";
+import { computed, ref, watchPostEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { SlidersHorizontal, FolderOpen, Rocket, Palette, Blocks, Info, Download, Languages, Puzzle, ShieldCheck, RefreshCw } from "@lucide/vue";
 
@@ -20,7 +20,7 @@ import TranslationTab from "./settings/TranslationTab.vue";
 import UpdateTab from "./settings/UpdateTab.vue";
 import PrivacyTab from "./settings/PrivacyTab.vue";
 import SettingsContributions from "./settings/SettingsContributions.vue";
-import { useSettingsText } from '../services/settings-categories';
+import { resolveSettingsCategory, useSettingsText } from '../services/settings-categories';
 const st = useSettingsText();
 import LaunchTab from "./settings/LaunchTab.vue";
 import AppearanceTab from "./settings/AppearanceTab.vue";
@@ -69,8 +69,21 @@ const childPage = computed(() => route.matched.length > 1);
  */
 const active = computed<TabId>(() => {
   if (childPage.value) return "storage";
-  const requested = typeof route.query.tab === "string" ? route.query.tab : "";
-  return tabs.some((tab) => tab.id === requested) ? (requested as TabId) : "general";
+  return resolveSettingsCategory(route.query.tab);
+});
+
+const nav = ref<HTMLElement | null>(null);
+watchPostEffect(() => {
+  if (!isAndroid.value) return;
+  const button = nav.value?.querySelector<HTMLElement>(`[data-category="${active.value}"]`);
+  if (!button || !nav.value) return;
+  const scroller = nav.value;
+  const rail = scroller.getBoundingClientRect();
+  const item = button.getBoundingClientRect();
+  if (item.bottom > rail.bottom) scroller.scrollTop += item.bottom - rail.bottom;
+  if (item.top < rail.top) scroller.scrollTop -= rail.top - item.top;
+  if (item.right > rail.right) scroller.scrollLeft += item.right - rail.right;
+  if (item.left < rail.left) scroller.scrollLeft -= rail.left - item.left;
 });
 
 /**
@@ -90,7 +103,8 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
     <CoSplitLayout
       :class="{ 'settings-layout--android': isAndroid }"
       aside-position="start"
-      :aside-width="isAndroid ? '30%' : 'var(--copper-subnav-w)'"
+      aside-width="var(--copper-subnav-w)"
+      aside-scroll
     >
       <div class="settings__body">
         <!--
@@ -119,10 +133,11 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
       </div>
 
       <template #aside>
-        <nav class="settings__nav" role="tablist" :aria-label="t('settings.title')">
+        <nav ref="nav" class="settings__nav" role="tablist" :aria-label="t('settings.title')">
           <button
             v-for="tab in tabs"
             :key="tab.id"
+            :data-category="tab.id"
             type="button"
             role="tab"
             :aria-selected="active === tab.id"
@@ -141,24 +156,56 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
 </template>
 
 <style scoped>
-/* Android landscape has a fixed, narrow content viewport; keep navigation at 3/10. */
-.settings-layout--android :deep(.co-split__inner),
-.settings-layout--android :deep(.co-split__inner--start) {
-  grid-template-columns: 30% minmax(0, 1fr) !important;
+/* 横屏手机短而宽：分类独立滚动，不再按正文宽度占三成。 */
+.settings-layout--android :deep(.co-split__aside) {
+  position: sticky;
+  top: 0;
+  max-height: none;
+  overflow: visible;
+  z-index: 2;
+  background: var(--copper-bg);
 }
 
-.settings-layout--android :deep(.co-split__inner--start .co-split__main) {
-  grid-column: 2 !important;
-  grid-row: 1 !important;
+.settings-layout--android .settings__nav {
+  flex-flow: row nowrap;
+  overflow-x: auto;
+  overscroll-behavior: contain;
 }
 
-.settings-layout--android :deep(.co-split__inner--start .co-split__aside) {
-  grid-column: 1 !important;
-  grid-row: 1 !important;
+.settings-layout--android .settings__nav-item {
+  width: auto;
+  flex: none;
+  min-height: 44px;
+}
+
+@media (min-width: 621px) {
+  .settings-layout--android :deep(.co-split__inner--start) {
+    grid-template-columns: clamp(132px, 19vw, 174px) minmax(0, 1fr);
+    gap: var(--copper-space-4);
+  }
+
+  .settings-layout--android :deep(.co-split__inner--start .co-split__main) {
+    grid-area: 1 / 2;
+  }
+
+  .settings-layout--android :deep(.co-split__inner--start .co-split__aside) {
+    grid-area: 1 / 1;
+  }
+
+  .settings-layout--android .settings__nav {
+    flex-direction: column;
+    max-height: calc(100dvh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
+    overflow: auto;
+  }
+
+  .settings-layout--android .settings__nav-item {
+    width: 100%;
+  }
 }
 
 .settings__body {
   min-width: 0;
+  container: settings-body / inline-size;
 }
 
 .settings__panel {

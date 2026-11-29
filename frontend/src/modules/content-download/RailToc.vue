@@ -15,16 +15,19 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 const props = withDefaults(
   defineProps<{
     items: Array<{ id: string; label: string; depth?: number }>;
-    /** Limit anchor lookup to the visible document panel. */
+    /** Limit anchor lookup to the current detail. */
     contentRoot?: HTMLElement | null;
     /** 滚动容器；为空时监听 window。 */
     scroller?: HTMLElement | null;
     offset?: number;
     indent?: number;
     title?: string;
+    drawer?: boolean;
   }>(),
   { scroller: null, contentRoot: null, offset: 96, indent: 14, title: "" },
 );
+
+const emit = defineEmits<{ select: [id: string] }>();
 
 const RAIL_X = 5;
 const LABEL_GAP = 14;
@@ -178,9 +181,8 @@ function sync() {
   const anchor = line + Math.max(0, viewHeight - line - remaining);
 
   const tops = props.items.map((item) => {
-    const node = document.getElementById(item.id);
-    return node && (!props.contentRoot || props.contentRoot.contains(node))
-      ? node.getBoundingClientRect().top - originTop : Infinity;
+    const node = findAnchor(item.id);
+    return node ? node.getBoundingClientRect().top - originTop : Infinity;
   });
   let index = -1;
   for (let i = 0; i < tops.length; i += 1) if (tops[i] <= anchor) index = i;
@@ -197,15 +199,28 @@ function sync() {
   travelTo(next);
 }
 
-function select(item: { id: string }) {
-  const el = document.getElementById(item.id);
-  if (!el || (props.contentRoot && !props.contentRoot.contains(el))) return;
+function findAnchor(id: string) {
+  const root = props.contentRoot;
+  return root ? root.querySelector<HTMLElement>("#" + CSS.escape(id)) : document.getElementById(id);
+}
+
+async function select(item: { id: string }) {
+  const el = findAnchor(item.id);
+  if (!el) return;
+  emit("select", item.id);
+  await nextTick();
+  if (!el.isConnected) return;
   const scroller = props.scroller;
   const top = scroller
     ? el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
     : el.getBoundingClientRect().top + window.scrollY;
   const targetEl = scroller ?? window;
-  (targetEl as Window | HTMLElement).scrollTo({ top: top - props.offset, behavior: "smooth" });
+  if (props.drawer) {
+    if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+    el.focus({ preventScroll: true });
+  }
+  const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+  targetEl.scrollTo({ top: top - props.offset, behavior });
 }
 
 let detach: (() => void) | null = null;
@@ -269,8 +284,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <nav class="rail-toc" :aria-label="title">
-    <p class="rail-toc__title">
+  <nav class="rail-toc" :class="{ 'rail-toc--drawer': drawer }" :aria-label="title">
+    <p v-if="!drawer" class="rail-toc__title">
       <svg viewBox="0 0 16 16" class="rail-toc__title-icon" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
         <path d="M2 4h12M2 8h8M2 12h10" />
       </svg>
@@ -327,6 +342,7 @@ onBeforeUnmount(() => {
           type="button"
           class="rail-toc__item"
           :class="{ 'is-active': index === reached - 1, 'is-passed': index < reached }"
+          :aria-current="index === reached - 1 ? 'location' : undefined"
           :style="{ paddingLeft: RAIL_X + (item.depth ?? 0) * indent + LABEL_GAP + 'px' }"
           @click="select(item)"
         >
@@ -421,6 +437,15 @@ onBeforeUnmount(() => {
   padding-right: 6px;
   cursor: pointer;
   transition: color var(--copper-duration-fast) var(--copper-easing);
+}
+
+.rail-toc--drawer {
+  width: 100%;
+}
+
+.rail-toc--drawer .rail-toc__item {
+  min-height: 44px;
+  overflow-wrap: anywhere;
 }
 
 .rail-toc__item:hover,

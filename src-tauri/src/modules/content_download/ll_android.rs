@@ -319,6 +319,55 @@ fn valid_sha256(digest: &str) -> bool {
     digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// 对目录中有 SHA-256 的标准 GitHub Release 直链，优先尝试官方资产 API。
+/// 返回长期有效的资产端点，由下载队列每次请求时跟随 GitHub 重定向。
+pub(super) async fn github_asset_api(file: &ContentFile) -> Option<String> {
+    let expected = file.sha256.as_deref()?;
+    let direct = reqwest::Url::parse(&file.download_url).ok()?;
+    let release = github_release_api(&direct)?;
+    let metadata: Value = super::http::client()
+        .get(release)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await.ok()?
+        .error_for_status().ok()?
+        .json().await.ok()?;
+    let asset_id = github_release_asset_id(&metadata, &direct, expected)?;
+    let mut asset_url = github_release_api(&direct)?;
+    asset_url.path_segments_mut().ok()?.pop().pop().push("assets").push(&asset_id.to_string());
+    Some(asset_url.into())
+}
+
+fn github_release_api(direct: &reqwest::Url) -> Option<reqwest::Url> {
+    if direct.scheme() != "https" || direct.host_str()? != "github.com"
+        || !direct.username().is_empty() || direct.password().is_some() || direct.port().is_some()
+        || direct.query().is_some() || direct.fragment().is_some()
+    {
+        return None;
+    }
+    let parts = direct.path_segments()?.collect::<Vec<_>>();
+    let [owner, repo, "releases", "download", tag, filename] = parts.as_slice() else {
+        return None;
+    };
+    if [owner, repo].into_iter().any(|part| {
+        part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    }) || tag.is_empty() || filename.is_empty() {
+        return None;
+    }
+    reqwest::Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}")).ok()
+}
+
+fn github_release_asset_id(metadata: &Value, direct: &reqwest::Url, expected: &str) -> Option<u64> {
+    metadata.get("assets")?.as_array()?.iter().find_map(|asset| {
+        let url = reqwest::Url::parse(asset.get("browser_download_url")?.as_str()?).ok()?;
+        let digest = asset.get("digest")?.as_str()?.strip_prefix("sha256:")?;
+        if &url != direct || !digest.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+        asset.get("id")?.as_u64().filter(|id| *id > 0)
+    })
+}
+
 // ---------------------------------------------------------------- MC 版本匹配
 
 /// 移植 `ModNativeLoader.matchesMinecraftVersionPattern`。
@@ -458,7 +507,7 @@ fn release_supports(release: &CatalogRelease, minecraft_version: &str) -> bool {
 
 /// 选出可直连下载的资产。
 ///
-/// 裸 `.so` 优先（体积最小、无需解包）；否则取第一个 `.levipack` / `.zip`。
+/// 优先保留发布方清单及附属文件，只有缺少归档时才使用裸 `.so`。
 fn pick_asset(release: &CatalogRelease) -> Option<&CatalogAsset> {
     if release.download_type != "direct" {
         return None;
@@ -466,7 +515,8 @@ fn pick_asset(release: &CatalogRelease) -> Option<&CatalogAsset> {
     release
         .assets
         .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".so"))
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".levipack"))
+        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".zip")))
         .or_else(|| release.assets.first())
 }
 
@@ -489,6 +539,7 @@ pub fn resolve_install_target(
     kernel: &KernelContext,
     version: &str,
     mod_id: &str,
+    game_versions: &[String],
 ) -> Result<InstallTarget, (&'static str, String)> {
     if !valid_mod_id(mod_id) {
         return Err((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id `{mod_id}`")));
@@ -499,11 +550,21 @@ pub fn resolve_install_target(
         ERR_LLA_TARGET_NOT_FOUND,
         format!("版本 `{version}` 元数据缺失"),
     ))?;
-    if meta.android.is_none() {
-        return Err((
-            ERR_LLA_TARGET_NOT_ANDROID,
-            format!("版本 `{version}` 不是安卓实例，无法安装安卓原生模组"),
-        ));
+    let android = meta.android.as_ref().ok_or_else(|| (
+        ERR_LLA_TARGET_NOT_ANDROID,
+        format!("版本 `{version}` 不是安卓实例，无法安装安卓原生模组"),
+    ))?;
+    let instance_version = [android.version_name.as_str(), meta.game_version.as_str()]
+        .into_iter()
+        .map(str::trim)
+        .find(|value| !value.is_empty() && *value != "0");
+    if let (false, Some(instance_version)) = (game_versions.is_empty(), instance_version) {
+        if !game_versions.iter().any(|pattern| matches_minecraft_version(pattern, instance_version)) {
+            return Err((
+                ERR_LLA_INCOMPATIBLE,
+                format!("该模组版本不支持当前实例的 Minecraft 版本 `{instance_version}`"),
+            ));
+        }
     }
     Ok(InstallTarget {
         mod_dir: dir.join("mods").join(mod_id),
@@ -691,15 +752,8 @@ fn release_type_of(version: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------- 解包落盘
-
-/// 解包 `.levipack` / `.zip` 到 `target_dir`，并规范化 `manifest.json`。
-///
-/// 流程对齐 LeviLaunchroid `FileHandler.prepareImport`：定位 mod 根 → 校验
-/// `manifest.json` + 唯一 `.so` → 重写 manifest → 就地落盘。
-///
-/// `target_dir` 已存在时按「更新」处理：先解到同级 `.<modId>.new`，
-/// 成功后交换；任一步失败都保留原目录。
+/// 安装归档或裸 .so，将有效的模组根直接落到 `target_dir`。
+/// 工作目录位于同一文件系统内，校验完成后再替换旧版本。
 pub fn install_archive(
     archive: &Path,
     target_dir: &Path,
@@ -711,52 +765,60 @@ pub fn install_archive(
     std::fs::create_dir_all(parent)
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("创建模组目录失败：{e}")))?;
 
-    let staging = parent.join(format!(
-        ".{}.new",
-        target_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "mod".into())
-    ));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)
+    let work = tempfile::Builder::new().prefix(".lla-").tempdir_in(parent)
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("创建暂存目录失败：{e}")))?;
-
-    let extracted = extract_archive(archive, &staging);
-    let outcome = match extracted {
-        Err(error) => Err(error),
-        Ok(root) => finalize_mod_root(&root, display),
-    };
-
-    if let Err(error) = outcome {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(error);
+    let staging = work.path().join("payload");
+    std::fs::create_dir(&staging)
+        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("创建模组解包目录失败：{e}")))?;
+    if archive.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("so")) {
+        prepare_bare_library(archive, &staging)?;
+    } else {
+        extract_archive(archive, &staging)?;
     }
+    let root = resolve_mod_root(&staging)?;
+    finalize_mod_root(&root, display)?;
 
-    // 原子替换：旧目录先移到 `.bak`，交换成功后再删；失败则回滚。
-    let backup = parent.join(format!(
-        ".{}.bak",
-        target_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "mod".into())
-    ));
+    // 只串行化目录交换，同一模组的并发下载各自解包、校验。
+    static COMMIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+    let _guard = COMMIT.lock();
+    let backup = work.path().join("previous");
     let had_previous = target_dir.exists();
+    if target_dir.join("manifest.json.close").is_file() {
+        std::fs::rename(root.join(MANIFEST_FILE), root.join("manifest.json.close"))
+            .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("保留模组停用状态失败：{e}")))?;
+    }
     if had_previous {
-        let _ = std::fs::remove_dir_all(&backup);
         std::fs::rename(target_dir, &backup)
             .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("备份原模组目录失败：{e}")))?;
     }
-    if let Err(e) = std::fs::rename(&staging, target_dir) {
+    if let Err(e) = std::fs::rename(&root, target_dir) {
         if had_previous {
-            let _ = std::fs::rename(&backup, target_dir);
+            if let Err(restore) = std::fs::rename(&backup, target_dir) {
+                let saved = work.keep();
+                return Err((ERR_LLA_INSTALL_FAILED, format!(
+                    "落位失败：{e}；恢复失败：{restore}；原模组保存在 {}",
+                    saved.join("previous").display()
+                )));
+            }
         }
-        let _ = std::fs::remove_dir_all(&staging);
         return Err((ERR_LLA_INSTALL_FAILED, format!("落位模组目录失败：{e}")));
     }
-    if had_previous {
-        let _ = std::fs::remove_dir_all(&backup);
+    Ok(())
+}
+
+/// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
+fn prepare_bare_library(archive: &Path, staging: &Path) -> Result<(), (&'static str, String)> {
+    use std::io::Read;
+    let mut source = std::fs::File::open(archive)
+        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开模组库失败：{e}")))?;
+    let mut magic = [0u8; 4];
+    if source.read_exact(&mut magic).is_err() || &magic != b"\x7fELF" {
+        return Err((ERR_LLA_BAD_ARCHIVE, "裸 .so 资产不是 ELF 文件".into()));
     }
+    const ENTRY: &str = "libmodule.so";
+    std::fs::copy(archive, staging.join(ENTRY))
+        .and_then(|_| std::fs::write(staging.join(MANIFEST_FILE), b"{}"))
+        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("暂存模组库失败：{e}")))?;
     Ok(())
 }
 
@@ -769,8 +831,8 @@ pub struct ModDisplay {
     pub minecraft_versions: Vec<String>,
 }
 
-/// 解压归档到 `out_dir`，返回定位到的 mod 根目录。
-fn extract_archive(archive: &Path, out_dir: &Path) -> Result<PathBuf, (&'static str, String)> {
+/// 解压归档到 `out_dir`。
+fn extract_archive(archive: &Path, out_dir: &Path) -> Result<(), (&'static str, String)> {
     let file = std::fs::File::open(archive)
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开归档失败：{e}")))?;
     let mut zip = zip::ZipArchive::new(file)
@@ -804,7 +866,7 @@ fn extract_archive(archive: &Path, out_dir: &Path) -> Result<PathBuf, (&'static 
         std::io::copy(&mut entry, &mut output)
             .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("解压失败：{e}")))?;
     }
-    Ok(out_dir.to_path_buf())
+    Ok(())
 }
 
 /// 二次防御性路径净化（`enclosed_name` 之外的兜底）。
@@ -814,6 +876,7 @@ fn sanitize_relative(rel: &str) -> Option<String> {
         match part {
             "" | "." => continue,
             ".." => return None,
+            p if p.contains(':') => return None,
             p => parts.push(p),
         }
     }
@@ -825,27 +888,30 @@ fn sanitize_relative(rel: &str) -> Option<String> {
 /// `staging` 本身是根时原地处理；否则要求其下**有且仅有一个**含
 /// `manifest.json` 的候选目录（对齐 `FileHandler.findImportedModRoot`）。
 fn finalize_mod_root(root: &Path, display: &ModDisplay) -> Result<(), (&'static str, String)> {
-    let root = resolve_mod_root(root)?;
     let manifest_path = root.join(MANIFEST_FILE);
     let raw = std::fs::read(&manifest_path)
         .map_err(|e| (ERR_LLA_BAD_ARCHIVE, format!("模组缺少 manifest.json：{e}")))?;
     let mut manifest: Value = serde_json::from_slice(&raw)
         .map_err(|e| (ERR_LLA_BAD_ARCHIVE, format!("manifest.json 解析失败：{e}")))?;
 
-    let so_files = collect_so_files(&root);
+    let so_files = collect_so_files(root);
     if so_files.is_empty() {
         return Err((
             ERR_LLA_BAD_ARCHIVE,
             "模组内没有任何 .so 入口".to_string(),
         ));
     }
-    let entry = resolve_entry(&manifest, &root, &so_files).ok_or((
+    let entry = resolve_entry(&manifest, &so_files).ok_or((
         ERR_LLA_BAD_ARCHIVE,
         "无法确定唯一 .so 入口（manifest.entry 失效且存在多个候选）".to_string(),
     ))?;
 
     // 规范化：补齐 loader 依赖的字段，避免沿用发布方缺省的 manifest。
-    if let Some(map) = manifest.as_object_mut() {
+    {
+        let map = manifest.as_object_mut().ok_or((
+            ERR_LLA_BAD_ARCHIVE,
+            "manifest.json 必须是 JSON 对象".into(),
+        ))?;
         map.insert("type".into(), Value::from(MOD_TYPE));
         map.insert("name".into(), Value::from(display.name.clone()));
         map.insert("author".into(), Value::from(display.author.clone()));
@@ -942,13 +1008,13 @@ fn collect_so_files_into(root: &Path, current: &Path, out: &mut Vec<String>) {
 
 /// 解析 `.so` 入口：manifest.entry 有效则用之；否则唯一候选直接用；
 /// 多个候选时按文件名匹配（对齐 `FileHandler.resolveEntryPath`）。
-fn resolve_entry(manifest: &Value, root: &Path, so_files: &[String]) -> Option<String> {
+fn resolve_entry(manifest: &Value, so_files: &[String]) -> Option<String> {
     if let Some(entry) = manifest
         .get("entry")
         .and_then(Value::as_str)
         .and_then(normalize_entry_path)
     {
-        if root.join(&entry).is_file() {
+        if so_files.contains(&entry) {
             return Some(entry);
         }
     }
@@ -1124,6 +1190,71 @@ mod tests {
     }
 
     #[test]
+    fn github_release_asset_requires_matching_url_and_checksum() {
+        let direct = reqwest::Url::parse(
+            "https://github.com/TANGY009/AnvilUncapped/releases/download/v1.1.2/AnvilUncapped.levipack",
+        ).unwrap();
+        assert_eq!(
+            github_release_api(&direct).unwrap().as_str(),
+            "https://api.github.com/repos/TANGY009/AnvilUncapped/releases/tags/v1.1.2",
+        );
+        let expected = "38f688853b6a20a67131bf848d81259cd6a745ddd4bf1e605e84ca03e2a44a3e";
+        let metadata = serde_json::json!({"assets": [
+            { "id": 1, "browser_download_url": direct.as_str() },
+            { "id": 2, "browser_download_url": direct.as_str(), "digest": "sha256:other" },
+            { "id": 3, "browser_download_url": "https://example.com/asset", "digest": format!("sha256:{expected}") },
+            { "id": 4, "browser_download_url": direct.as_str(), "digest": format!("sha256:{expected}") },
+        ]});
+        assert_eq!(github_release_asset_id(&metadata, &direct, expected), Some(4));
+        assert_eq!(github_release_asset_id(&metadata, &direct, "different"), None);
+        let foreign = reqwest::Url::parse("https://github.com.example.org/a/b/releases/download/tag/file.zip").unwrap();
+        assert!(github_release_api(&foreign).is_none());
+    }
+
+    #[test]
+    fn install_places_nested_manifest_at_loader_root() {
+        let base = tempfile::tempdir().unwrap();
+        let archive = base.path().join("wrapped.levipack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("AnvilUncapped/manifest.json", &br#"{"entry":"libAnvilUncapped.so"}"#[..]),
+            ("AnvilUncapped/libAnvilUncapped.so", &b"\x7fELF"[..]),
+            ("AnvilUncapped/icon.png", &b"icon"[..]),
+        ] {
+            zip.start_file(name, options).unwrap();
+            std::io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let target = base.path().join("mods").join("anviluncapped");
+        install_archive(&archive, &target, &display()).unwrap();
+        assert!(target.join("manifest.json").is_file());
+        assert!(target.join("libAnvilUncapped.so").is_file());
+        assert!(target.join("icon.png").is_file());
+        assert!(!target.join("AnvilUncapped").exists());
+        assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn install_generates_manifest_for_bare_library_and_preserves_disabled_state() {
+        let base = tempfile::tempdir().unwrap();
+        let asset = base.path().join("raw.so");
+        std::fs::write(&asset, b"\x7fELF").unwrap();
+        let target = base.path().join("mods").join("raw");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("manifest.json.close"), b"{}").unwrap();
+
+        install_archive(&asset, &target, &display()).unwrap();
+        assert!(!target.join(MANIFEST_FILE).exists());
+        let manifest: Value = serde_json::from_slice(
+            &std::fs::read(target.join("manifest.json.close")).unwrap(),
+        ).unwrap();
+        assert_eq!(manifest["type"], MOD_TYPE);
+        assert_eq!(manifest["entry"], "libmodule.so");
+        assert_eq!(std::fs::read(target.join("libmodule.so")).unwrap(), b"\x7fELF");
+    }
+
+    #[test]
     fn install_overwrites_existing_mod() {
         let base = temp_dir("install_overwrite");
         let target = base.join("mods").join("chickpet");
@@ -1215,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_asset_prefers_bare_so() {
+    fn pick_asset_prefers_archive_with_manifest() {
         let release = CatalogRelease {
             version: "1.0.0".into(),
             minecraft_versions: vec!["1.21.*".into()],
@@ -1236,7 +1367,7 @@ mod tests {
             ],
             published_at: String::new(),
         };
-        assert_eq!(pick_asset(&release).unwrap().name, "libx.so");
+        assert_eq!(pick_asset(&release).unwrap().name, "a.levipack");
 
         let browser = CatalogRelease {
             download_type: "browser".into(),

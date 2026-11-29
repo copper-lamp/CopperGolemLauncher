@@ -10,7 +10,7 @@
 // 沿抛物线飞向左侧「下载中心」图标，到达时触发水波纹提示。
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 import CoVersionCube from "../../components/ui/CoVersionCube.vue";
 import { contentAuthorAvatar } from "./contentIcon";
@@ -25,6 +25,8 @@ import {
   AlertTriangle,
   Link2,
   ChevronRight,
+  ListTree,
+  Map as MapIcon,
 } from "@lucide/vue";
 
 import { useI18n } from "../../i18n";
@@ -46,6 +48,8 @@ import {
 } from "./badges";
 import { detailCrumbTitle } from "./detailCrumb";
 import RailToc from "./RailToc.vue";
+import MarketplaceDrawer from "./MarketplaceDrawer.vue";
+import { usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
@@ -88,7 +92,11 @@ const docsError = ref(false);
 /** 默认落在版本页：版本列表是下载/安装入口，等文档毫无意义。 */
 const activeDetailTab = ref("versions");
 const documentPanelRef = ref<HTMLElement | null>(null);
-const documentSectionRef = ref<HTMLElement | null>(null);
+const detailRoot = ref<HTMLElement | null>(null);
+const { isMobile: drawerMode } = usePlatform();
+const tocOpen = ref(false);
+watch(drawerMode, () => { tocOpen.value = false; });
+onBeforeRouteLeave(() => { tocOpen.value = false; });
 const translation = useTranslation();
 const translationMessages = useTranslationMessages();
 const { busy: translationBusy, translated: showTranslation, error: translationError } = translation;
@@ -159,10 +167,10 @@ const railItems = computed(() => [
   ...(activeDetailTab.value === "versions" ? [
     { id: "cd-sec-versions", label: t(KB + ".sectionVersions"), depth: 0 },
     ...versionTree.value.map((group, index) => ({ id: "cd-version-" + index, label: group.branch, depth: 1 })),
-  ] : [
-    { id: activeDetailTab.value === "readme" ? "cd-sec-doc-readme" : "cd-sec-doc-" + (activeDocument.value?.key ?? activeDetailTab.value), label: activeDetailTab.value === "readme" ? t(KB + ".readme") : activeDocument.value?.label ?? documentTabItems.value.find(item => item.value === activeDetailTab.value)?.label ?? activeDetailTab.value, depth: 0 },
+  ] : !readmeLoading.value && activeDocument.value ? [
+    { id: "cd-sec-doc-" + activeDocument.value.key, label: activeTabLabel.value, depth: 0 },
     ...tocItems.value.map((item) => ({ ...item, depth: item.depth + 1 })),
-  ]),
+  ] : []),
 ]);
 
 
@@ -254,6 +262,8 @@ function typeIcon(ct: string) {
       return Layers;
     case "shader":
       return Sun;
+    case "world":
+      return MapIcon;
     default:
       return ImageIcon;
   }
@@ -392,6 +402,7 @@ function openInitialVersions() {
 }
 
 async function load() {
+  tocOpen.value = false;
   const seq = ++loadSeq;
   resetTranslation();
   readmeHtml.value = null;
@@ -535,7 +546,12 @@ async function downloadWithoutArke() {
  * **必须每次都问一次**——内容没进游戏，用户不知道就会一直以为装好了。
  * 确认后把 `plan` 解析出的版本钉住下发，避免两次调用之间用户改了开始页选择。
  */
-async function downloadFile(file: ContentFile, origin?: { x: number; y: number }, bypassArke = false) {
+async function downloadFile(
+  file: ContentFile,
+  origin?: { x: number; y: number },
+  bypassArke = false,
+  pinnedVersion?: string,
+) {
   if (!detail.value) return;
   const itemId = detail.value.item.id;
   // 光影先过 Arke 前置检查：没有加载器，下再多的包也进不了游戏。
@@ -545,7 +561,7 @@ async function downloadFile(file: ContentFile, origin?: { x: number; y: number }
     return;
   }
   try {
-    const plan = await contentDownloadPlan(itemId, file.id);
+    const plan = await contentDownloadPlan(itemId, file.id, pinnedVersion);
     if (plan.kind === "downloadOnly") {
       downloadOnlyDir.value = plan.dir;
       pendingOrigin.value = origin;
@@ -628,7 +644,7 @@ async function confirmInstall() {
     // 安卓模组：与 CF 同一条投递路径（后端按 `lla:` 路由到解包落位），
     // 只是多了目标版本确认，因此不发布 installing 记录——下载队列事件
     // 会自行写入 downloading → installed / failed。
-    await downloadFile(file);
+    await downloadFile(file, pendingOrigin.value, false, targetVersion.value);
     return;
   }
 
@@ -684,7 +700,7 @@ onUnmounted(() => {
     <Teleport defer to="#copper-titlebar-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !detail" @toggle="toggleTranslation" />
     </Teleport>
-    <div class="cd-detail">
+    <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail }">
       <CoSplitLayout aside-position="end">
       <template v-if="loading">
         <CoSkeleton variant="detail" :rows="4" :label="translationMessages.contentLoading" />
@@ -757,10 +773,21 @@ onUnmounted(() => {
           <!-- 说明文档 -->
         </section>
 
-        <section id="cd-sec-intro" ref="documentSectionRef" class="cd-doc-section">
+        <section id="cd-sec-intro" class="cd-doc-section">
           <!-- 标签条常驻：详情到手即可切换，文档加载状态只影响文档面板 -->
           <div class="cd-doc-tabs">
             <CoTabStrip v-model="activeDetailTab" :items="documentTabItems" scrollable />
+            <button
+              v-if="drawerMode"
+              class="cd-doc-tabs__toc"
+              type="button"
+              :aria-label="t(KB + '.onThisPage')"
+              :title="t(KB + '.onThisPage')"
+              aria-haspopup="dialog"
+              :aria-expanded="tocOpen"
+              aria-controls="content-detail-toc"
+              @click="tocOpen = true"
+            ><ListTree :size="22" /></button>
           </div>
           <section
             v-if="activeDetailTab === 'versions'"
@@ -838,13 +865,23 @@ onUnmounted(() => {
         </section>
       </template>
       <template #aside>
-        <RailToc
-          v-if="railItems.length"
-          :items="railItems"
-          :scroller="scrollEl"
-          :content-root="documentSectionRef"
+        <MarketplaceDrawer
+          v-if="!loading && detail"
+          id="content-detail-toc"
+          v-model="tocOpen"
+          :modal="drawerMode"
           :title="t(KB + '.onThisPage')"
-        />
+          :close-label="t(KB + '.closeContents')"
+        >
+          <RailToc
+            :items="railItems"
+            :scroller="scrollEl"
+            :content-root="detailRoot"
+            :title="t(KB + '.onThisPage')"
+            :drawer="drawerMode"
+            @select="tocOpen = false"
+          />
+        </MarketplaceDrawer>
       </template>
       </CoSplitLayout>
     </div>
@@ -1906,6 +1943,30 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--copper-bg) 88%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--copper-space-2);
+}
+
+.cd-doc-tabs > :first-child {
+  min-width: 0;
+}
+
+.cd-doc-tabs__toc {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--copper-radius-full);
+  background: var(--copper-surface-2);
+  color: var(--copper-text);
+  cursor: pointer;
+}
+
+.cd-doc-tabs__toc:hover {
+  background: var(--copper-surface-3);
 }
 
 .cd-detail-tab-panel {

@@ -16,7 +16,6 @@ use crate::error::KernelError;
 
 const RES_STRING_POOL_TYPE: u16 = 0x0001;
 const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
-const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
 
 const POOL_FLAG_UTF8: u32 = 1 << 8;
 
@@ -25,7 +24,6 @@ const ANDROID_NAMESPACE: &str = "http://schemas.android.com/apk/res/android";
 const TYPE_STRING: u8 = 0x03;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
-const TYPE_INT_BOOLEAN: u8 = 0x12;
 
 /// The identity fields CopperGolem needs from a manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +65,6 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, KernelError> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
 }
 
 struct StringPool {
@@ -94,6 +88,9 @@ impl StringPool {
             return Err(invalid("AndroidManifest.xml 字符串池偏移越界"));
         }
 
+        if string_count > (strings_start - 28) / 4 {
+            return Err(invalid("AndroidManifest.xml 字符串偏移表越界"));
+        }
         let mut strings = Vec::with_capacity(string_count);
         for index in 0..string_count {
             let off_pos = 28 + index * 4;
@@ -184,7 +181,6 @@ pub fn read_identity(manifest_xml: &[u8]) -> Result<AndroidManifestIdentity, Ker
     }
 
     let mut pool: Option<StringPool> = None;
-    let mut namespaces: Vec<(u32, String)> = Vec::new();
     let mut pos = 8usize;
 
     while pos + 8 <= manifest_xml.len() {
@@ -192,49 +188,23 @@ pub fn read_identity(manifest_xml: &[u8]) -> Result<AndroidManifestIdentity, Ker
         let chunk_type = u16::from_le_bytes([header[0], header[1]]);
         let header_size = u16::from_le_bytes([header[2], header[3]]) as usize;
         let chunk_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        if chunk_size < 8 || pos + chunk_size > manifest_xml.len() {
+        if header_size < 8 || chunk_size < header_size || chunk_size > manifest_xml.len() - pos {
             break;
         }
         let body = &manifest_xml[pos..pos + chunk_size];
-        let body_start = header_size.min(chunk_size);
+        let body_start = header_size;
 
         match chunk_type {
             RES_STRING_POOL_TYPE => {
                 pool = Some(StringPool::parse(body)?);
             }
-            // start-namespace: uri string index, prefix string index
-            0x0100 => {
-                if body.len() >= body_start + 8 {
-                    let uri = u32::from_le_bytes([
-                        body[body_start],
-                        body[body_start + 1],
-                        body[body_start + 2],
-                        body[body_start + 3],
-                    ]);
-                    let prefix = u32::from_le_bytes([
-                        body[body_start + 4],
-                        body[body_start + 5],
-                        body[body_start + 6],
-                        body[body_start + 7],
-                    ]);
-                    if let Some(pool) = pool.as_ref() {
-                        namespaces.push((prefix, pool.get(uri)?.to_string()));
-                    }
-                }
-            }
             RES_XML_START_ELEMENT_TYPE => {
                 let pool_ref = pool
                     .as_ref()
                     .ok_or_else(|| invalid("AndroidManifest.xml 缺少字符串池"))?;
-                let element = parse_start_element(body, body_start, pool_ref, &namespaces)?;
+                let element = parse_start_element(body, body_start, pool_ref)?;
                 if let Some(identity) = element {
                     return Ok(identity);
-                }
-            }
-            RES_XML_END_ELEMENT_TYPE => {
-                // A well-formed manifest always yields `manifest` before this.
-                if !namespaces.is_empty() {
-                    break;
                 }
             }
             _ => {}
@@ -255,7 +225,6 @@ fn parse_start_element(
     body: &[u8],
     body_start: usize,
     pool: &StringPool,
-    namespaces: &[(u32, String)],
 ) -> Result<Option<AndroidManifestIdentity>, KernelError> {
     if body.len() < body_start + 20 {
         return Err(invalid("AndroidManifest.xml 元素节点损坏"));
@@ -273,7 +242,7 @@ fn parse_start_element(
         body[body_start + 13],
     ]) as usize;
 
-    let element = read_element(body, body_start, attribute_start, attribute_size, attribute_count, pool, namespaces)?;
+    let element = read_element(body, body_start, attribute_start, attribute_size, attribute_count, pool)?;
     if element.name != "manifest" {
         return Ok(None);
     }
@@ -283,24 +252,25 @@ fn parse_start_element(
         version_name: String::new(),
         version_code: 0,
     };
+    let mut version_code_major = 0u64;
     for (ns, attr_name, data_type, data) in element.attributes {
-        let is_android = ns.as_deref() == Some(ANDROID_NAMESPACE) || ns.is_none();
-        if !is_android {
-            continue;
-        }
-        match attr_name.as_str() {
-            "package" if data_type == TYPE_STRING => {
+        match (ns.as_deref(), attr_name.as_str(), data_type) {
+            (None, "package", TYPE_STRING) => {
                 identity.package_name = pool.get(data)?.to_string();
             }
-            "versionName" if data_type == TYPE_STRING => {
+            (Some(ANDROID_NAMESPACE), "versionName", TYPE_STRING) => {
                 identity.version_name = pool.get(data)?.to_string();
             }
-            "versionCode" if matches!(data_type, TYPE_INT_DEC | TYPE_INT_HEX) => {
-                identity.version_code = data as u64;
+            (Some(ANDROID_NAMESPACE), "versionCode", TYPE_INT_DEC | TYPE_INT_HEX) => {
+                identity.version_code = u64::from(data);
+            }
+            (Some(ANDROID_NAMESPACE), "versionCodeMajor", TYPE_INT_DEC | TYPE_INT_HEX) => {
+                version_code_major = u64::from(data);
             }
             _ => {}
         }
     }
+    identity.version_code |= version_code_major << 32;
     if identity.package_name.is_empty() {
         return Err(invalid("AndroidManifest.xml 的 <manifest> 缺少 package"));
     }
@@ -315,7 +285,6 @@ fn read_element(
     attribute_size: usize,
     attribute_count: usize,
     pool: &StringPool,
-    namespaces: &[(u32, String)],
 ) -> Result<StartElement, KernelError> {
     let name = pool
         .get(u32::from_le_bytes([
@@ -326,14 +295,17 @@ fn read_element(
         ]))?
         .to_string();
 
-    if attribute_count == 0 || attribute_size == 0 {
+    if attribute_count == 0 {
         return Ok(StartElement { name, attributes: Vec::new() });
     }
 
+    if attribute_start < 20 || attribute_size < 20 {
+        return Err(invalid("AndroidManifest.xml 属性布局损坏"));
+    }
     let base = body_start
         .checked_add(attribute_start)
         .ok_or_else(|| invalid("AndroidManifest.xml 属性偏移溢出"))?;
-    if base + attribute_count * attribute_size > body.len() {
+    if base > body.len() || attribute_count > (body.len() - base) / attribute_size {
         return Err(invalid("AndroidManifest.xml 属性区越界"));
     }
 
@@ -349,10 +321,9 @@ fn read_element(
         let ns = if ns_index == 0xFFFFFFFF {
             None
         } else {
-            namespaces
-                .iter()
-                .find(|(prefix, _)| *prefix == ns_index)
-                .map(|(_, uri)| uri.clone())
+            // ResXMLTree_attribute.ns is a string-pool index for the URI.
+            // A namespace declaration's prefix is never used as this key.
+            Some(pool.get(ns_index)?.to_string())
         };
         attributes.push((ns, pool.get(name_index)?.to_string(), data_type, data));
     }
@@ -360,8 +331,79 @@ fn read_element(
 }
 
 #[cfg(test)]
+pub(crate) fn test_manifest(package: &str, version: &str) -> Vec<u8> {
+    fn chunk(id: u16, header_len: u16, body: Vec<u8>) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend(id.to_le_bytes());
+        data.extend(header_len.to_le_bytes());
+        data.extend(((8 + body.len()) as u32).to_le_bytes());
+        data.extend(body);
+        data
+    }
+
+    let strings = [
+        "manifest", "package", package, "android", ANDROID_NAMESPACE,
+        "versionCode", "versionName", version, "urn:other", "wrong",
+    ];
+    let mut pool = Vec::new();
+    for field in [strings.len() as u32, 0, POOL_FLAG_UTF8, 28 + 4 * strings.len() as u32, 0] {
+        pool.extend(field.to_le_bytes());
+    }
+    let mut text = Vec::new();
+    for s in strings {
+        pool.extend((text.len() as u32).to_le_bytes());
+        text.extend([s.len() as u8, s.len() as u8]);
+        text.extend(s.as_bytes());
+        text.push(0);
+    }
+    pool.extend(text);
+    while pool.len() % 4 != 0 {
+        pool.push(0);
+    }
+
+    let mut xml = chunk(RES_STRING_POOL_TYPE, 28, pool);
+    // START_NAMESPACE stores prefix first, URI second. Attributes store the URI.
+    let ns = [1u32, u32::MAX, 3, 4];
+    xml.extend(chunk(0x0100, 16, ns.into_iter().flat_map(u32::to_le_bytes).collect()));
+    let mut manifest = Vec::new();
+    for field in [1u32, u32::MAX, u32::MAX, 0] {
+        manifest.extend(field.to_le_bytes());
+    }
+    for field in [20u16, 20, 4, 0, 0, 0] {
+        manifest.extend(field.to_le_bytes());
+    }
+    for (ns, key, kind, value) in [
+        (u32::MAX, 1u32, TYPE_STRING, 2u32),
+        (4, 5, TYPE_INT_DEC, 982_605_203),
+        (4, 6, TYPE_STRING, 7),
+        (8, 6, TYPE_STRING, 9),
+    ] {
+        for field in [ns, key, u32::MAX] {
+            manifest.extend(field.to_le_bytes());
+        }
+        manifest.extend([8, 0, 0, kind]);
+        manifest.extend(value.to_le_bytes());
+    }
+    xml.extend(chunk(RES_XML_START_ELEMENT_TYPE, 16, manifest));
+    chunk(0x0003, 8, xml)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_android_namespaced_version_attributes() {
+        let expected = AndroidManifestIdentity {
+            package_name: "com.mojang.minecraftpe".into(),
+            version_name: "1.26.52.3".into(),
+            version_code: 982_605_203,
+        };
+        assert_eq!(
+            read_identity(&test_manifest(&expected.package_name, &expected.version_name)).unwrap(),
+            expected,
+        );
+    }
 
     #[test]
     fn rejects_empty_and_non_axml() {

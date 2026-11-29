@@ -76,12 +76,41 @@ fn sha256_file(path: &Path) -> Result<String, KernelError> {
 
 /// Read `AndroidManifest.xml` out of an APK and decode it.
 fn read_manifest(zip: &mut ZipArchive<File>) -> Result<AndroidManifestIdentity, KernelError> {
-    let mut entry = zip
+    let entry = zip
         .by_name("AndroidManifest.xml")
         .map_err(|_| KernelError::InvalidArgument("APK 缺少 AndroidManifest.xml".into()))?;
-    let mut xml = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut xml)?;
-    axml::read_identity(&xml)
+    const MAX_MANIFEST_SIZE: u64 = 4 * 1024 * 1024;
+    let mut xml = Vec::new();
+    entry.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut xml)?;
+    if xml.len() as u64 > MAX_MANIFEST_SIZE {
+        return Err(KernelError::InvalidArgument("APK 清单体积超出限制".into()));
+    }
+    let mut identity = axml::read_identity(&xml)?;
+    if identity.package_name != MCBE_PACKAGE {
+        return Err(KernelError::InvalidArgument(format!(
+            "不是 Minecraft Bedrock 包: {}",
+            identity.package_name
+        )));
+    }
+    identity.version_name = identity.version_name.trim().to_owned();
+    if missing_version_name(&identity.version_name) {
+        return Err(KernelError::InvalidArgument("APK 清单缺少有效的 Minecraft 版本名".into()));
+    }
+    Ok(identity)
+}
+
+pub(crate) fn missing_version_name(name: &str) -> bool {
+    matches!(name.trim(), "" | "0")
+}
+
+fn open_archive(path: &Path) -> Result<ZipArchive<File>, KernelError> {
+    ZipArchive::new(File::open(path)?)
+        .map_err(|e| KernelError::InvalidArgument(format!("APK ZIP 无效: {e}")))
+}
+
+/// Read the instance base manifest without hashing or unpacking game data.
+pub(crate) fn read_base_identity(instance_dir: &Path) -> Result<AndroidManifestIdentity, KernelError> {
+    read_manifest(&mut open_archive(&base_apk_path(instance_dir))?)
 }
 
 /// Read the first ABI represented by an APK without rejecting other layouts.
@@ -111,16 +140,8 @@ pub fn inspect_base(path: &Path) -> Result<ApkPackageInfo, KernelError> {
     if !path.is_file() {
         return Err(KernelError::InvalidArgument("APK 文件不存在".into()));
     }
-    let f = File::open(path)?;
-    let mut zip = ZipArchive::new(f)
-        .map_err(|e| KernelError::InvalidArgument(format!("APK ZIP 无效: {e}")))?;
+    let mut zip = open_archive(path)?;
     let identity = read_manifest(&mut zip)?;
-    if identity.package_name != MCBE_PACKAGE {
-        return Err(KernelError::InvalidArgument(format!(
-            "不是 Minecraft Bedrock 包: {}",
-            identity.package_name
-        )));
-    }
     let abi = discover_abi(&mut zip);
     drop(zip);
 
@@ -224,8 +245,33 @@ pub fn base_apk_path(instance_dir: &Path) -> std::path::PathBuf {
 }
 
 #[cfg(test)]
+pub(crate) fn write_test_apk(path: &Path, package: &str, version: &str) {
+    let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+    zip.start_file("AndroidManifest.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(&axml::test_manifest(package, version)).unwrap();
+    zip.finish().unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_import_records_manifest_version_and_rejects_zero() {
+        let staging = tempfile::tempdir().unwrap();
+        let source = staging.path().join("game.apk");
+        write_test_apk(&source, MCBE_PACKAGE, "1.26.52.3");
+        let info = import_file(&source, staging.path()).unwrap();
+        assert_eq!(info.version_name, "1.26.52.3");
+        assert_eq!(info.version_code, 982_605_203);
+        let record = fs::read(staging.path().join(PACKAGE_JSON)).unwrap();
+        let record: ApkPackageInfo = serde_json::from_slice(&record).unwrap();
+        assert_eq!(record.version_name, info.version_name);
+        assert_eq!(record.version_code, info.version_code);
+
+        write_test_apk(&source, MCBE_PACKAGE, "0");
+        assert!(inspect_base(&source).is_err());
+    }
 
     #[test]
     fn rejects_missing_source() {

@@ -155,6 +155,7 @@ function goBack() {
       </footer>
     </section>
 
+    <Teleport to="body">
     <div v-if="confirmOpen" class="cleanup__confirm" role="alertdialog" aria-modal="true" aria-labelledby="cleanup-confirm-title">
       <div class="cleanup__dialog">
         <h3 id="cleanup-confirm-title">{{ t("settings.storage.cleanup.confirm") }}</h3>
@@ -165,6 +166,7 @@ function goBack() {
         </div>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
 
@@ -198,4 +200,10 @@ function goBack() {
 .cleanup__dialog h3{margin:0;font-size:var(--copper-font-size-md)}
 .cleanup__dialog p{margin:0;color:var(--copper-text-secondary);font-size:var(--copper-font-size-sm);line-height:1.6}
 .cleanup__dialog-actions{display:flex;justify-content:flex-end;gap:var(--copper-space-2)}
+@container settings-body (max-width: 640px){
+  .cleanup__header,.cleanup__list footer,.cleanup__toolbar{flex-wrap:wrap}
+  .cleanup__name>span,.cleanup__name small{white-space:normal;overflow-wrap:anywhere}
+  .cleanup__item{gap:var(--copper-space-2)}
+  .cleanup__item strong,.cleanup__unknown{white-space:nowrap}
+}
 </style>

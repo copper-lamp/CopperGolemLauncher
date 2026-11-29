@@ -42,8 +42,10 @@ pub const SHARED_GAME_DIR: &str = "games/com.mojang";
 /// 世界目录名。
 pub const WORLDS_DIR: &str = "minecraftWorlds";
 
-/// 模板目录名（MCBE 只在开发者模式下装载）。
-pub const TEMPLATES_DIR: &str = "development_behavior_packs";
+/// 游戏创建世界时使用的本地模板目录。
+pub const TEMPLATES_DIR: &str = "world_templates";
+/// 整合包与旧版目录骨架使用的开发行为包目录。
+const DEVELOPMENT_BEHAVIOR_PACKS_DIR: &str = "development_behavior_packs";
 /// 资源包目录名。
 pub const RESOURCE_PACKS_DIR: &str = "resource_packs";
 /// 行为包目录名。
@@ -66,13 +68,13 @@ pub struct ContentRoots {
     pub com_mojang: PathBuf,
     /// 用户目录根：`.../Users`。
     ///
-    /// UWP 实例没有 `Users/<xuid>/` 这一层（游戏把数据直接写在
-    /// `LocalState/games/com.mojang` 下），此时为**空路径**：调用方必须按空值判断，
+    /// UWP 和安卓实例没有 `Users/<xuid>/` 这一层，此时为**空路径**：
+    /// 调用方必须按空值判断，
     /// 不能拿它去 `join` 或 `create_dir_all`。
     pub users_root: PathBuf,
     /// 世界目录的确定落点。
     ///
-    /// UWP 恒为 `Some(<com.mojang>/minecraftWorlds)`；GDK 为 `None`，因为那里世界在
+    /// UWP 和安卓恒为 `Some(<com.mojang>/minecraftWorlds)`；GDK 为 `None`，因为那里世界在
     /// `Users/<首个玩家>/games/com.mojang/minecraftWorlds`，要运行时探测玩家目录。
     pub worlds: Option<PathBuf>,
 }
@@ -175,10 +177,11 @@ pub fn content_roots(version_dir: &Path, meta: &VersionMeta) -> ContentRoots {
     // `EXTRA_FILES_DIR` 传入游戏 Activity，故不能套用桌面的隔离布局。
     if meta.android.is_some() {
         let files_root = version_dir.join(ANDROID_GAME_DIR).join(ANDROID_FILES_DIR);
+        let com_mojang = files_root.join(SHARED_GAME_DIR);
         return ContentRoots {
-            com_mojang: files_root.join(SHARED_GAME_DIR),
-            users_root: files_root,
-            worlds: None,
+            worlds: Some(com_mojang.join(WORLDS_DIR)),
+            com_mojang,
+            users_root: PathBuf::new(),
         };
     }
     // UWP 实例：包数据根（`LocalState`）下直接就是 `games/com.mojang`，没有
@@ -248,6 +251,7 @@ pub fn ensure_skeleton(version_dir: &Path, meta: &VersionMeta) -> Result<(), Ker
         roots.com_mojang.join(RESOURCE_PACKS_DIR),
         roots.com_mojang.join(BEHAVIOR_PACKS_DIR),
         roots.com_mojang.join(TEMPLATES_DIR),
+        roots.com_mojang.join(DEVELOPMENT_BEHAVIOR_PACKS_DIR),
     ];
     // UWP 没有 `Users/` 层：空路径 `create_dir_all` 会直接报错，必须跳过。
     if !roots.users_root.as_os_str().is_empty() {
@@ -346,10 +350,15 @@ mod tests {
             package_dir: String::new(),
             lib_cache_dir: String::new(),
         });
-        let roots = content_roots(Path::new("/data/versions/demo"), &meta);
-        assert!(roots
-            .com_mojang
-            .ends_with("game/files/games/com.mojang"));
+        let root = std::env::temp_dir().join(format!("copper-android-content-{}", uuid::Uuid::new_v4()));
+        let roots = content_roots(&root, &meta);
+        assert_eq!(roots.com_mojang, root.join("game/files/games/com.mojang"));
+        assert_eq!(roots.worlds, Some(roots.com_mojang.join(WORLDS_DIR)));
+        assert!(roots.users_root.as_os_str().is_empty());
+        ensure_skeleton(&root, &meta).unwrap();
+        assert!(roots.com_mojang.join(TEMPLATES_DIR).is_dir());
+        assert_eq!(super::super::content::first_player_worlds_dir(&roots), roots.worlds);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

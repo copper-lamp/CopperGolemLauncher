@@ -22,6 +22,7 @@
   "typeAll": "All types",
   "typeBehaviorPack": "Behavior Pack",
   "typeTexturePack": "Texture Pack",
+  "typeWorld": "Maps",
   "typeShader": "Shader",
   "typeLlMod": "LL Mod",
   "by": "By {name}",
@@ -46,6 +47,7 @@
   "badge": {
     "behavior_pack": "mcaddon",
     "texture_pack": "mcpack",
+    "world": "Map",
     "shader": "Arke",
     "ll_mod": "LeviLamina",
     "lla_mod": "Android .so",
@@ -87,7 +89,7 @@
     "download": "Download",
     "install": "Install",
     "lipInstall": "Install to version",
-    "llaInstallHint": "Android mods are downloaded and unpacked into the target version's mods directory; that version must be selected as the default in Settings",
+    "llaInstallHint": "Android mods are installed in this instance’s mods directory and load when you launch in mod mode",
     "lipInstallHint": "LL mods are installed into the target version directory by the lip daemon (lipd); lip and the .NET 10 runtime are required",
     "chooseVersion": "Choose a version to download",
     "chooseDir": "Choose target version directory",
@@ -123,6 +125,7 @@
     "docLoading": "Loading documentation",
     "docRenderFailed": "Unsupported document format, shown as plain text",
     "onThisPage": "On this page",
+    "closeContents": "Close contents",
     "sectionInfo": "Info",
     "sectionIntro": "Overview",
     "sectionVersions": "Versions"

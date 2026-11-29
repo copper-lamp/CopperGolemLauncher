@@ -5,7 +5,7 @@
 //!
 //! 约定：
 //! - `id` 为跨源唯一键：CurseForge 用 `cf:<modId>`，LIP 用 `lip:<identifier>`。
-//! - `content_type` 取值 `behavior_pack` / `texture_pack` / `shader` / `ll_mod`。
+//! - `content_type` 取值 `behavior_pack` / `texture_pack` / `world` / `shader` / `ll_mod`。
 //! - `source` 取值 `curseforge` / `lip`（供"按来源过滤"）。
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 /// 内容类型。
 pub const TYPE_BEHAVIOR_PACK: &str = "behavior_pack";
 pub const TYPE_TEXTURE_PACK: &str = "texture_pack";
+pub const TYPE_WORLD: &str = "world";
 pub const TYPE_SHADER: &str = "shader";
 pub const TYPE_LL_MOD: &str = "ll_mod";
 

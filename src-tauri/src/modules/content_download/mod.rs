@@ -36,7 +36,7 @@ use self::install_target::{Placement, PlacementKind};
 use self::model::{
     ContentDetail, ContentFile, ContentItem, ContentListPage, ContentListQuery, PAGE_SIZE,
     SOURCE_CURSEFORGE, SOURCE_LIP, SOURCE_LL_ANDROID, TYPE_BEHAVIOR_PACK, TYPE_LL_MOD,
-    TYPE_SHADER, TYPE_TEXTURE_PACK,
+    TYPE_SHADER, TYPE_TEXTURE_PACK, TYPE_WORLD,
 };
 
 pub use self::install_target::{ArkeStatus, Placement as ContentPlacement};
@@ -114,13 +114,22 @@ fn ll_mod_requested(source: Option<&str>, content_type: Option<&str>) -> bool {
 }
 
 fn android_query_allowed(source: Option<&str>, content_type: Option<&str>) -> bool {
-    let source_ok = source.is_none() || source == Some("") || matches!(source, Some(SOURCE_CURSEFORGE) | Some(SOURCE_LL_ANDROID));
-    let type_ok = content_type.is_none() || content_type == Some("") || matches!(content_type, Some(TYPE_BEHAVIOR_PACK) | Some(TYPE_TEXTURE_PACK) | Some(TYPE_LL_MOD));
-    source_ok && type_ok && !(source == Some(SOURCE_CURSEFORGE) && content_type == Some(TYPE_LL_MOD)) && !(source == Some(SOURCE_LL_ANDROID) && matches!(content_type, Some(TYPE_BEHAVIOR_PACK) | Some(TYPE_TEXTURE_PACK)))
+    let marketplace_type = matches!(
+        content_type,
+        Some(TYPE_BEHAVIOR_PACK | TYPE_TEXTURE_PACK | TYPE_WORLD)
+    );
+    let unfiltered = matches!(content_type, None | Some(""));
+    match source {
+        Some(SOURCE_CURSEFORGE) => marketplace_type || unfiltered,
+        Some(SOURCE_LL_ANDROID) => content_type == Some(TYPE_LL_MOD) || unfiltered,
+        None | Some("") => marketplace_type || content_type == Some(TYPE_LL_MOD) || unfiltered,
+        _ => false,
+    }
 }
 
 fn android_id_allowed(id: &str) -> bool {
-    id.starts_with("cf:") || ll_android::parse_mod_id(id).is_some()
+    id.strip_prefix("cf:").is_some_and(|value| value.parse::<i64>().is_ok())
+        || ll_android::parse_mod_id(id).is_some()
 }
 
 /// LL 模组列表：安卓走 LeviModHub 目录，桌面走 lipr 索引导。
@@ -170,7 +179,7 @@ impl ContentDownloadModule {
         } else {
             query
         };
-        let key = metadata_key(kernel,"list",&serde_json::to_string(query)?);
+        let key = metadata_key(kernel,"list-world-v2",&serde_json::to_string(query)?);
         crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await
     }
     async fn list_uncached(kernel:&KernelContext,query:&ContentListQuery)->Result<ContentListPage,KernelError>{
@@ -270,7 +279,14 @@ impl ContentDownloadModule {
         if android_ll_source() && !android_id_allowed(id) {
             return Err(KernelError::InvalidArgument(format!("Android content id is not supported: `{id}`")));
         }
-        let key=metadata_key(kernel,if id.starts_with("lip:") { "detail-game-targets-v2" } else { "detail" },id);
+        let kind = if id.starts_with("lip:") {
+            "detail-game-targets-v2"
+        } else if id.starts_with("cf:") {
+            "detail-world-v2"
+        } else {
+            "detail"
+        };
+        let key = metadata_key(kernel, kind, id);
         crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await
     }
     async fn detail_uncached(kernel:&KernelContext,id:&str)->Result<ContentDetail,KernelError>{
@@ -624,15 +640,11 @@ fn resolve_placement(
     file: &ContentFile,
     version: Option<&str>,
 ) -> Result<Placement, KernelError> {
-    if ll_android::parse_mod_id(id).is_some() {
-        // 安卓模组有独立落点规则（`mods/<modId>`，且要求必须是安卓实例），
-        // 交给既有链路，不走通用后缀分类。
-        let version = target_version(kernel, version).ok_or_else(|| {
-            KernelError::InvalidArgument("请先在开始页选择要安装的版本".into())
-        })?;
+    if let Some(mod_id) = ll_android::parse_mod_id(id) {
+        let target = native_mod_target(kernel, mod_id, file, version)?;
         return Ok(Placement {
-            kind: PlacementKind::LlpMod { version },
-            dir: String::new(),
+            kind: PlacementKind::LlpMod { version: target.version },
+            dir: target.mod_dir.to_string_lossy().into_owned(),
             install_kind: "install",
         });
     }
@@ -689,62 +701,20 @@ async fn enqueue_ll_android(
     let Some(file) = detail.files.iter().find(|f| f.id == file_id).cloned() else {
         return Err(KernelError::InvalidArgument(format!("找不到文件 `{file_id}`")));
     };
-    if file.download_url.trim().is_empty() {
-        // `browser` / `ad` 类型的发布没有直链（对齐 ModCatalogInstaller
-        // 的 opensInBrowser / isAdDownload）：只能引导用户去发布页。
-        return Err(KernelError::InvalidArgument(
-            "该版本未提供安卓直链，请前往项目发布页手动下载".into(),
-        ));
-    }
-
-    // 落点先校验：mods 目录与游戏目录平行，下错位置 mod 不会生效且用户无感。
-    let version = version
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            kernel
-                .settings()
-                .get::<String>("launch.default_version")
-                .filter(|s| !s.trim().is_empty())
-        })
-        .ok_or_else(|| {
-            KernelError::InvalidArgument("请先在开始页选择要安装的版本，再安装安卓模组".into())
-        })?;
-    let target = ll_android::resolve_install_target(kernel, &version, &mod_id)
-        .map_err(|(code, message)| {
-            log::warn!("[content-download] 安卓模组落点不可用({code}): {message}");
-            KernelError::InvalidArgument(message)
-        })?;
-
-    // 兼容性判定：目录为每个发布声明 minecraft_versions，不含当前实例版本时
-    // 直接拒绝投递，避免装上一个必然被 loader 跳过的包。取不到实例版本
-    // （元数据异常）时不拦截，由loader 侧的兼容性检查兜底。
-    if !file.game_versions.is_empty() {
-        if let Some(instance_version) = instance_game_version(kernel, &version) {
-            let compatible = file
-                .game_versions
-                .iter()
-                .any(|pattern| ll_android::matches_minecraft_version(pattern, &instance_version));
-            if !compatible {
-                return Err(KernelError::InvalidArgument(format!(
-                    "该模组版本不支持当前实例的 Minecraft 版本 `{instance_version}`"
-                )));
-            }
-        }
-    }
-
-    let staging = staging_path(kernel, &mod_id, &file.version);
-    let opts = DownloadOptions {
+    let target = native_mod_target(kernel, &mod_id, &file, version)?;
+    let staging = native_mod_staging_path(kernel, &file.filename);
+    let api_url = ll_android::github_asset_api(&file).await;
+    let mut opts = DownloadOptions {
         filename: file.filename.clone().into(),
         resume: true,
         expected_sha256: file.sha256.clone(),
         ..Default::default()
     };
-
-    let task_id = kernel
-        .download()
-        .enqueue(&file.download_url, &staging, opts)?;
+    if api_url.is_some() {
+        opts.headers.push(("Accept".into(), "application/octet-stream".into()));
+    }
+    let url = api_url.as_deref().unwrap_or(&file.download_url);
+    let task_id = kernel.download().enqueue(url, &staging, opts)?;
 
     // 记录里带上目标版本名与落点，供下载完成钩子定位（无需再次读设置，
     // 避免用户中途改默认版本导致落错实例）。
@@ -774,31 +744,34 @@ fn reconcile_after_enqueue(kernel: &KernelContext, task_id: u64) {
     apply_download_status(kernel.db(), kernel.events(), &payload);
 }
 
-/// 安卓模组暂存路径：`cache/content/lla/<modId>-<version>.levipack`。
-fn staging_path(kernel: &KernelContext, mod_id: &str, version: &str) -> PathBuf {
-    let dir = kernel.paths().cache_dir().join("content").join("lla");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join(format!(
-        "{}-{}.levipack",
-        sanitize_filename(mod_id),
-        sanitize_filename(version)
-    ))
+/// 安卓模组独立暂存文件；保留资产格式以供完成钩子识别，也兼容旧 .levipack 任务。
+fn native_mod_staging_path(kernel: &KernelContext, filename: &str) -> PathBuf {
+    let suffix = if filename.to_ascii_lowercase().ends_with(".so") { "so" } else { "levipack" };
+    kernel.paths().cache_dir().join("content").join("lla")
+        .join(format!("{}.{suffix}", uuid::Uuid::new_v4()))
 }
 
-/// 实例自身的 MC 版本（取 `version.json` 的 `gameVersion` / `android.versionName`）。
-fn instance_game_version(kernel: &KernelContext, version: &str) -> Option<String> {
-    let dir = crate::modules::home::meta::resolve_version_dir(&kernel.versions_root(), version).ok()?;
-    let meta = crate::modules::home::meta::VersionMeta::read(&dir)?;
-    meta.android
-        .as_ref()
-        .map(|a| a.version_name.clone())
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            let gv = meta.game_version.trim().to_string();
-            (!gv.is_empty()).then_some(gv)
+/// 预演和实际投递必须遵守同一套实例与发布版本约束。
+fn native_mod_target(
+    kernel: &KernelContext,
+    mod_id: &str,
+    file: &ContentFile,
+    version: Option<&str>,
+) -> Result<ll_android::InstallTarget, KernelError> {
+    if file.download_url.trim().is_empty() {
+        return Err(KernelError::InvalidArgument(
+            "该版本未提供安卓直链，请前往项目发布页手动下载".into(),
+        ));
+    }
+    let version = target_version(kernel, version).ok_or_else(|| {
+        KernelError::InvalidArgument("请先在开始页选择要安装的版本，再安装安卓模组".into())
+    })?;
+    ll_android::resolve_install_target(kernel, &version, mod_id, &file.game_versions)
+        .map_err(|(code, message)| {
+            log::warn!("[content-download] 安卓模组落点不可用({code}): {message}");
+            KernelError::InvalidArgument(message)
         })
 }
-
 
 
 /// 「4 : 4 : 1 : 1」混排的一轮（共 10 个槽位）：行为包 ×4、材质包 ×4、光影 ×1、LL 模组 ×1。
@@ -935,22 +908,51 @@ async fn search_list(
     })
 }
 
-async fn android_mixed_list(kernel: &KernelContext, query: &ContentListQuery) -> Result<ContentListPage, KernelError> {
-    const TYPES: [(&str, usize); 3] = [(TYPE_BEHAVIOR_PACK, 8), (TYPE_TEXTURE_PACK, 8), (TYPE_LL_MOD, 4)];
+async fn android_mixed_list(
+    kernel: &KernelContext,
+    query: &ContentListQuery,
+) -> Result<ContentListPage, KernelError> {
+    const TYPES: [(&str, usize); 4] = [
+        (TYPE_BEHAVIOR_PACK, 12),
+        (TYPE_TEXTURE_PACK, 12),
+        (TYPE_WORLD, 10),
+        (TYPE_LL_MOD, 6),
+    ];
     let page = query.page as usize;
-    let mut pools = Vec::new();
+    let mut pools = Vec::with_capacity(TYPES.len());
     let mut total = 0u64;
-    let mut has_more = false;
+    let mut total_pages = 0u64;
     for &(ty, count) in &TYPES {
-        let (items, more, ty_total) = type_pick(kernel, ty, page * count, count, query.game_version.as_deref(), query.sort.as_deref(), query.tag.as_deref(), query.search.as_deref()).await?;
-        pools.push(items); total += ty_total; has_more |= more;
+        let (items, _, ty_total) = type_pick(
+            kernel,
+            ty,
+            page * count,
+            count,
+            query.game_version.as_deref(),
+            query.sort.as_deref(),
+            query.tag.as_deref(),
+            query.search.as_deref(),
+        )
+        .await?;
+        pools.push(items.into_iter());
+        total += ty_total;
+        // A pool can have more mixed-page entries left even when its provider has no next page.
+        total_pages = total_pages.max(ty_total.div_ceil(count as u64));
     }
-    let mut items = Vec::new();
-    for i in 0..16 {
-        for pool in &pools { if let Some(item) = pool.get(i / 2) { items.push(item.clone()); if items.len() == PAGE_SIZE as usize { break; } } }
-        if items.len() == PAGE_SIZE as usize { break; }
+    let mut items = Vec::with_capacity(PAGE_SIZE as usize);
+    loop {
+        let previous_len = items.len();
+        items.extend(pools.iter_mut().filter_map(Iterator::next));
+        if items.len() == previous_len {
+            break;
+        }
     }
-    Ok(ContentListPage { items, has_more, total, total_pages: total.div_ceil(PAGE_SIZE as u64) })
+    Ok(ContentListPage {
+        items,
+        has_more: (page as u64 + 1) < total_pages,
+        total,
+        total_pages,
+    })
 }
 
 /// 跨源合并后的排序：与各来源内部的排序键保持一致，否则合并出来的顺序会自相矛盾。
@@ -2051,6 +2053,9 @@ mod tests {
         assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), None));
         assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_BEHAVIOR_PACK)));
         assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_TEXTURE_PACK)));
+        assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_WORLD)));
+        assert!(android_query_allowed(None, Some(TYPE_WORLD)));
+        assert!(!android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_WORLD)));
         assert!(android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_LL_MOD)));
         assert!(android_query_allowed(None, Some(TYPE_LL_MOD)));
         assert!(!android_query_allowed(Some(SOURCE_LIP), None));
