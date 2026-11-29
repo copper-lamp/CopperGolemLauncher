@@ -48,6 +48,8 @@ export interface ApkImportTask {
   versionName: string | null;
   /** 目标实例名（命名阶段可编辑，导入阶段为最终名）。 */
   instanceName: string;
+  /** 是否在等用户确认实例名：选择器复制完成后为 true；失败重试沿用旧名时不弹窗。 */
+  pendingName: boolean;
   /** 0–1；`null` 表示当前阶段给不出百分比（系统未提供文件大小等）。 */
   progress: number | null;
   /** 进度条右侧的字节文案；不确定进度时为空。 */
@@ -152,6 +154,7 @@ export function startApkImport(): void {
     fileName: "",
     versionName: null,
     instanceName: "",
+    pendingName: false,
     progress: 0,
     meta: "",
     status: t(`${MB_KEY}.import.stage_picking`),
@@ -188,9 +191,23 @@ async function runPick(current: number): Promise<void> {
     next.fileName = result.displayName;
     next.versionName = result.versionName;
     next.instanceName = instanceNameFrom(result.versionName || result.displayName);
+    next.pendingName = false;
     next.progress = 0.62;
     next.meta = "";
     next.status = t(`${MB_KEY}.import.stage_naming`);
+    // 预填一个真正可用的名字：重名时弹窗直接显示 -2 / -3，
+    // 而不是先给原名、点确认才追加（用户实测反馈的正是这一点）。
+    // 查询失败不拦路：弹窗仍打开，提交时会再解析一次。
+    const base = next.instanceName;
+    let suggestion = base;
+    try {
+      suggestion = (await freeInstanceName(base)) ?? base;
+    } catch {
+      suggestion = base;
+    }
+    if (current !== token || task.value !== next) return;
+    next.instanceName = suggestion;
+    next.pendingName = true;
   } catch (error) {
     settled = true;
     if (current !== token) return;
@@ -228,17 +245,23 @@ async function watchCopyProgress(current: number, settled: () => boolean): Promi
 }
 
 /** 解析最终实例名：重名时自动追加 `-2`、`-3`……直到可用。 */
+async function freeInstanceName(candidate: string): Promise<string | null> {
+  const check = await gameInstanceCheck(candidate);
+  if (check.available) return check.name;
+  for (let suffix = 2; suffix <= MAX_NAME_SUFFIX; suffix += 1) {
+    const alternative = `${candidate}-${suffix}`;
+    const probe = await gameInstanceCheck(alternative);
+    if (probe.available) return probe.name;
+  }
+  return null;
+}
+
 async function resolveInstanceName(candidate: string): Promise<string | null> {
   const next = task.value;
   if (!next) return null;
   try {
-    const check = await gameInstanceCheck(candidate);
-    if (check.available) return check.name;
-    for (let suffix = 2; suffix <= MAX_NAME_SUFFIX; suffix += 1) {
-      const alternative = `${candidate}-${suffix}`;
-      const probe = await gameInstanceCheck(alternative);
-      if (probe.available) return probe.name;
-    }
+    const free = await freeInstanceName(candidate);
+    if (free) return free;
     next.error = t(`${MB_KEY}.dialog.reason.taken`);
   } catch {
     next.error = t(`${MB_KEY}.dialog.reason.unknown`);
@@ -261,6 +284,7 @@ export async function submitInstanceName(rawName: string): Promise<void> {
   const finalName = await resolveInstanceName(candidate);
   if (!finalName || task.value !== next) return;
   next.instanceName = finalName;
+  next.pendingName = false;
   next.phase = "importing";
   next.progress = 0.64;
   next.meta = "";
@@ -382,6 +406,7 @@ export function retryApkImport(): void {
     return;
   }
   next.phase = "naming";
+  next.pendingName = false;
   next.error = null;
   void submitInstanceName(next.instanceName || instanceNameFrom(next.fileName));
 }

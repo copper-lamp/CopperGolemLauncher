@@ -19,7 +19,7 @@
 //    …/C/d.dll (32/128)」）。游戏安装与 lip 安装都走这条路径。
 // 3. **字节进度**：普通下载按已下 / 总量计算，并显示速率。
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
   X,
@@ -60,16 +60,6 @@ import { gameRetryVersion, gameTaskBindings } from "../modules/game-download/api
 import CoSelect from "../components/ui/CoSelect.vue";
 import CoButton from "../components/ui/CoButton.vue";
 import CoPage from "../components/layout/CoPage.vue";
-import CoTextField from "../components/ui/CoTextField.vue";
-import {
-  apkImportTask,
-  cancelApkImport,
-  dismissApkImport,
-  registerApkImportRefresher,
-  retryApkImport,
-  submitInstanceName,
-} from "../modules/game-download/apkImportStore";
-import { loadManifest as loadGameManifest } from "../modules/game-download/useGameDownload";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -91,51 +81,6 @@ const { get } = useSettings();
 // 移动端没有可唤起的文件管理器（内核侧明确报不支持），按钮直接不出现：
 // 给一个点了必然报错的按钮比不给更糟。
 const { isMobile } = usePlatform();
-
-/** 导入卡片的 i18n 命名空间（与导入页共用同一批键）。 */
-const MB_KEY = "module.game-download";
-
-/** 命名阶段的输入值：进入命名阶段时用 store 推出来的默认名预填。 */
-const apkName = ref("");
-
-watch(apkImportTask, (task) => {
-  if (task?.phase === "naming") apkName.value = task.instanceName;
-  if (!task) apkName.value = "";
-});
-
-/** 卡片标题：有实例名用实例名，命名前先显示文件名。 */
-const apkTitle = computed(() => {
-  const task = apkImportTask.value;
-  if (!task) return "";
-  return task.instanceName || task.fileName || t(`${MB_KEY}.import.card_title`);
-});
-
-/** 副行：文件名 · 版本 · 字节进度，有哪个显示哪个。 */
-const apkMeta = computed(() => {
-  const task = apkImportTask.value;
-  if (!task) return "";
-  return [task.fileName, task.versionName, task.meta].filter((part): part is string => Boolean(part)).join(" · ");
-});
-
-/** 进度条宽度：不确定进度（null）时不设宽度，交给脉冲样式表达。 */
-const apkBarStyle = computed(() => {
-  const task = apkImportTask.value;
-  if (!task || task.progress === null) return undefined;
-  return { width: `${Math.round(task.progress * 100)}%` };
-});
-
-/** 卡片图标语义色：失败 / 完成 / 进行中。 */
-const apkIconClass = computed(() => {
-  const phase = apkImportTask.value?.phase;
-  if (phase === "failed") return "is-failed";
-  if (phase === "done") return "is-done";
-  return "is-downloading";
-});
-
-function confirmApkName() {
-  void submitInstanceName(apkName.value);
-}
-
 
 /**
  * 活跃状态：仍需排队、正在传输，或传输已完成但还在安装。
@@ -572,15 +517,12 @@ onMounted(() => {
   refreshContentRecords = load;
   load();
   window.addEventListener("content-download-records-updated", load);
-  // 导入完成后刷新实例清单：卡片收尾时调用，切换过页面也仍然生效。
-  registerApkImportRefresher(() => loadGameManifest(false));
   setDownloadCenterVisible(true);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("content-download-records-updated", refreshContentRecords ?? (() => null));
   setDownloadCenterVisible(false);
-  registerApkImportRefresher(null);
   refreshContentRecords = undefined;
 });
 </script>
@@ -602,80 +544,6 @@ onBeforeUnmount(() => {
         <span>{{ hasAnyActive ? t("download.all_pause") : t("download.all_resume") }}</span>
       </CoButton>
     </header>
-
-    <!-- APK 导入：单任务卡片。状态在模块级 store 里，切换页面不丢；
-         完成后约 1.4s 自动消失，失败保留错误态供重试 / 关闭。 -->
-    <section v-if="apkImportTask" class="downloads__section">
-      <h2 class="downloads__section-title">{{ t(`${MB_KEY}.import.card_title`) }}</h2>
-      <ul class="downloads__list">
-        <li class="downloads__item downloads__item--import">
-          <div class="downloads__item-main">
-            <component
-              :is="apkImportTask.phase === 'failed' ? AlertTriangle : apkImportTask.phase === 'done' ? CheckCircle2 : PackageCheck"
-              :size="18"
-              class="downloads__item-icon"
-              :class="apkIconClass"
-            />
-            <div class="downloads__item-body">
-              <div class="downloads__item-row">
-                <span class="downloads__item-name" :title="apkMeta || undefined">{{ apkTitle }}</span>
-                <span class="downloads__item-status">{{ apkImportTask.status }}</span>
-              </div>
-              <div class="downloads__item-row downloads__item-row--meta">
-                <div class="downloads__item-progress">
-                  <div
-                    class="downloads__item-progress-bar"
-                    :class="{ 'downloads__item-progress-bar--pulse': apkImportTask.progress === null }"
-                    :style="apkBarStyle"
-                  />
-                </div>
-                <span class="downloads__item-meta" :title="apkMeta || undefined">{{ apkMeta }}</span>
-              </div>
-              <!-- 命名内联在卡片里：不弹模态，输完直接开始导入 -->
-              <div v-if="apkImportTask.phase === 'naming'" class="downloads__import-naming">
-                <div class="downloads__import-name">
-                  <CoTextField v-model="apkName" :placeholder="t(`${MB_KEY}.dialog.name_placeholder`)" @enter="confirmApkName" />
-                </div>
-                <CoButton variant="primary" size="sm" :disabled="!apkName.trim()" @click="confirmApkName">
-                  {{ t(`${MB_KEY}.import.card_confirm`) }}
-                </CoButton>
-              </div>
-              <p v-if="apkImportTask.phase === 'naming'" class="downloads__import-hint">
-                {{ t(`${MB_KEY}.import.card_naming_hint`) }}
-              </p>
-              <p v-if="apkImportTask.error" class="downloads__import-error" role="alert">{{ apkImportTask.error }}</p>
-            </div>
-          </div>
-          <div class="downloads__item-actions">
-            <button
-              v-if="apkImportTask.phase === 'failed'"
-              class="downloads__action"
-              :title="t(`${MB_KEY}.import.card_retry`)"
-              @click="retryApkImport()"
-            >
-              <RotateCw :size="15" />
-            </button>
-            <button
-              v-if="apkImportTask.phase === 'failed'"
-              class="downloads__action"
-              :title="t(`${MB_KEY}.import.card_dismiss`)"
-              @click="dismissApkImport()"
-            >
-              <X :size="15" />
-            </button>
-            <button
-              v-else-if="apkImportTask.phase !== 'done'"
-              class="downloads__action"
-              :title="t(`${MB_KEY}.import.card_cancel`)"
-              :disabled="apkImportTask.cancelling"
-              @click="cancelApkImport()"
-            >
-              <X :size="15" />
-            </button>
-          </div>
-        </li>
-      </ul>
-    </section>
 
     <section v-if="activeTasks.length > 0" class="downloads__section">
       <h2 class="downloads__section-title">{{ t("download.active_section") }}</h2>
@@ -748,7 +616,7 @@ onBeforeUnmount(() => {
       </ul>
     </section>
 
-    <section v-if="activeTasks.length === 0 && !apkImportTask" class="downloads__empty">
+    <section v-if="activeTasks.length === 0" class="downloads__empty">
       {{ t("download.empty") }}
     </section>
 
@@ -1305,50 +1173,4 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 导入卡片：操作按钮常显（取消不能等悬浮才出现），命名输入内联在卡片里。 */
-.downloads__item--import .downloads__item-actions {
-  opacity: 1;
-}
-
-.downloads__import-naming {
-  display: flex;
-  align-items: center;
-  gap: var(--copper-space-2);
-  margin-top: var(--copper-space-2);
-}
-
-.downloads__import-name {
-  flex: 1;
-  min-width: 0;
-}
-
-.downloads__import-hint {
-  margin: var(--copper-space-1) 0 0;
-  color: var(--copper-text-secondary);
-  font-size: var(--copper-font-size-xs);
-}
-
-.downloads__import-error {
-  margin: var(--copper-space-1) 0 0;
-  color: var(--copper-danger);
-  font-size: var(--copper-font-size-xs);
-  overflow-wrap: anywhere;
-}
-
-/* 系统给不出文件大小时（bytesTotal=0）不编造百分比，用脉冲条表示「在动」。 */
-.downloads__item-progress-bar--pulse {
-  width: 100%;
-  animation: downloads-import-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes downloads-import-pulse {
-  0%,
-  100% {
-    opacity: 0.25;
-  }
-
-  50% {
-    opacity: 0.6;
-  }
-}
 </style>

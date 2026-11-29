@@ -8,7 +8,7 @@
 //   卡片**，直接把该类型的全部版本从新到旧平铺；
 // - 点任意版本卡片进入二级页面（安装在那里发起）。
 
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   ChevronDown,
   CircleCheck,
@@ -25,17 +25,25 @@ import { kernelInfo } from "../../api/theme";
 import { useAccount } from "../../composables/useAccount";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import { useI18n } from "../../i18n";
-import { useRouter } from "vue-router";
 import { usePlatform } from "../../composables/usePlatform";
 import TipsRotator from "../../components/TipsRotator.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { apkImportBusy, registerApkImportRefresher, startApkImport } from "./apkImportStore";
+import CoButton from "../../components/ui/CoButton.vue";
+import CoTextField from "../../components/ui/CoTextField.vue";
+import {
+  apkImportBusy,
+  apkImportTask,
+  cancelApkImport,
+  registerApkImportRefresher,
+  startApkImport,
+  submitInstanceName,
+} from "./apkImportStore";
 import { initGameDownload, useGameDownload } from "./useGameDownload";
 import type { GameVersionView } from "./api";
 import VersionCard from "./VersionCard.vue";
+import ApkImportCard from "./ApkImportCard.vue";
 
 const { t } = useI18n();
-const router = useRouter();
 const gd = useGameDownload();
 const { account } = useAccount();
 const { platform } = usePlatform();
@@ -220,14 +228,40 @@ async function openPlayStore() {
   }
 }
 
-/**
- * 打开下载页查看导入进度。
- *
- * 导入卡片只挂在下载页（需求：导入后到下载页看进度、可取消），
- * 这里只留入口与一个可跳转的「正在导入」。
- */
-function goDownloads() {
-  void router.push({ name: "downloads" });
+// 命名弹窗：用户要求改回模态确认（不再内联在卡片里）。
+//
+// 只在真正需要用户决策时打开：`pendingName` 由 store 置位（选择器复制完成 → true，
+// 失败重试沿用旧名 → false）。取消弹窗 = 终止这次导入：store 在命名阶段会丢弃整个
+// 导入事务目录，不会留下半份安装包。
+const nameDialogOpen = computed(
+  () => apkImportTask.value?.phase === "naming" && apkImportTask.value.pendingName,
+);
+const nameInput = ref("");
+const nameSubmitting = ref(false);
+
+watch(
+  () => apkImportTask.value?.pendingName,
+  (pending) => {
+    if (!pending) return;
+    nameInput.value = apkImportTask.value?.instanceName ?? "";
+    nameSubmitting.value = false;
+  },
+  { immediate: true },
+);
+
+async function confirmInstanceName() {
+  if (nameSubmitting.value || !nameInput.value.trim()) return;
+  nameSubmitting.value = true;
+  try {
+    await submitInstanceName(nameInput.value);
+  } finally {
+    nameSubmitting.value = false;
+  }
+}
+
+/** 弹窗取消：终止安装实例（丢弃已写入的事务目录，卡片一并收起）。 */
+function cancelInstanceName() {
+  cancelApkImport();
 }
 
 </script>
@@ -252,6 +286,37 @@ function goDownloads() {
           <button class="gd-page__retry" type="button" @click="copyStoreDiagnostic">{{ diagnosticCopied ? t(`${MB_KEY}.storeFull.copied`) : t(`${MB_KEY}.storeFull.copyDiagnostic`) }}</button>
         </div>
       </section>
+    </div>
+    <ApkImportCard />
+
+    <!-- 实例命名：模态确认。取消即终止导入，不留下半份事务目录。 -->
+    <div v-if="nameDialogOpen" class="gd-page__name-dialog" role="dialog" aria-modal="true" aria-labelledby="apk-import-title">
+      <div class="gd-page__name-card">
+        <h2 id="apk-import-title">{{ t(`${MB_KEY}.dialog.title`) }}</h2>
+        <p>
+          {{ apkImportTask?.fileName }}
+          <span v-if="apkImportTask?.versionName"> · {{ apkImportTask.versionName }}</span>
+        </p>
+        <CoTextField
+          v-model="nameInput"
+          :placeholder="t(`${MB_KEY}.dialog.name_placeholder`)"
+          :disabled="nameSubmitting"
+          @enter="confirmInstanceName"
+        />
+        <p v-if="apkImportTask?.error" class="gd-page__import-error" role="alert">{{ apkImportTask.error }}</p>
+        <footer>
+          <CoButton variant="ghost" :disabled="nameSubmitting" @click="cancelInstanceName">
+            {{ t(`${MB_KEY}.actions.cancel`) }}
+          </CoButton>
+          <CoButton
+            variant="primary"
+            :disabled="nameSubmitting || !nameInput.trim()"
+            @click="confirmInstanceName"
+          >
+            {{ t(`${MB_KEY}.dialog.confirm`) }}
+          </CoButton>
+        </footer>
+      </div>
     </div>
     <p v-if="loadError" class="gd-page__import-error" role="alert">
       {{ loadError }}
@@ -282,7 +347,7 @@ function goDownloads() {
       <p class="gd-page__state-text">{{ t(`${MB_KEY}.empty`) }}</p>
       <div v-if="canImport" class="gd-page__android-actions">
         <button class="gd-page__play" type="button" @click="openPlayStore"><Play :size="15" /><span>{{ t(`${MB_KEY}.actions.play_store`) }}</span></button>
-        <button v-if="apkImportBusy" class="gd-page__import" type="button" @click="goDownloads">
+        <button v-if="apkImportBusy" class="gd-page__import" type="button" disabled>
           <LoaderCircle :size="15" class="spin" />
           <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
         </button>
@@ -365,7 +430,7 @@ function goDownloads() {
               <Play :size="15" />
               <span>{{ t(`${MB_KEY}.actions.play_store`) }}</span>
             </button>
-            <button v-if="apkImportBusy" class="gd-page__import" type="button" @click="goDownloads">
+            <button v-if="apkImportBusy" class="gd-page__import" type="button" disabled>
               <LoaderCircle :size="15" class="spin" />
               <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
             </button>
@@ -950,4 +1015,47 @@ function goDownloads() {
 .gd-page__store-actions { display: flex; flex-wrap: wrap; gap: var(--copper-space-2); }
 .gd-page__store-actions .gd-page__retry { min-height: var(--copper-control-h-sm); padding: 0 var(--copper-space-3); border: 0; border-radius: var(--copper-radius-sm); background: var(--copper-surface-2); color: var(--copper-text); cursor: pointer; }
 .gd-page__store-actions .gd-page__retry:hover { background: var(--copper-hover); }
+/* 实例命名弹窗：与卡片同一套材质（表面色 + 阴影），不描边。 */
+.gd-page__name-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--copper-overlay);
+}
+
+.gd-page__name-card {
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--copper-space-3);
+  padding: 20px;
+  background: var(--copper-surface);
+  border-radius: var(--copper-radius-card);
+  box-shadow: var(--copper-shadow-card);
+}
+
+.gd-page__name-card h2 {
+  margin: 0;
+  font-size: var(--copper-font-size-lg);
+}
+
+.gd-page__name-card p {
+  margin: 0;
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.gd-page__name-card p.gd-page__import-error {
+  color: var(--copper-danger);
+}
+
+.gd-page__name-card footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--copper-space-2);
+  margin-top: var(--copper-space-2);
+}
 </style>
