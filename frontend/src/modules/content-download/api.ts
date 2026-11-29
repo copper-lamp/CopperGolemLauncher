@@ -61,7 +61,8 @@ export type ContentSort =
 export interface ContentItem {
   id: string;
   source: ContentSource;
-  contentType: ContentType;
+  /** 市场项目类型。CurseForge 非收录类别或缺失类别返回 unknown。 */
+  contentType: ContentType | "unknown";
   name: string;
   description: string;
   author: string | null;

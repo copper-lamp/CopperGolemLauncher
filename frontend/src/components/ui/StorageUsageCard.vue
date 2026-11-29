@@ -7,7 +7,7 @@ import { useStorageScan } from "../../composables/useStorageScan";
 import { STORAGE_CATEGORIES as CATEGORIES, STORAGE_GROUPS as GROUPS, storageCategoryColor } from "../../services/storage-categories";
 import CoButton from "./CoButton.vue";
 
-// 存储用量只统计可清理的七类数据。分类声明在 services/storage-categories.ts，
+// 存储用量只统计后端为当前平台提供的可清理分类。图例声明在 services/storage-categories.ts，
 // 这里只负责把后端结果合并进图表；配色用 --copper-chart-N 而不是强调色系 ——
 // 强调色只有一个，七分类都从它派生会糊成一片灰。
 
@@ -66,15 +66,16 @@ function percentLabel(fraction: number): string {
  */
 const segments = computed(() => {
   const known = new Map(scan.categories.value.map((item) => [item.id, item]));
-  const list = CATEGORIES.map((def) => {
+  const list = CATEGORIES.flatMap((def) => {
     const item = known.get(def.id);
-    return {
+    if (!item) return [];
+    return [{
       id: def.id as string,
       tone: def.tone,
       color: storageCategoryColor(def.tone),
-      bytes: item?.bytes ?? null,
-      state: item?.state ?? "pending",
-    };
+      bytes: item.bytes,
+      state: item.state,
+    }];
   });
   const sumKnown = list.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
   const denominator = ready.value ? (total.value ?? sumKnown) : (scan.snapshotTotal.value ?? sumKnown);
@@ -107,7 +108,7 @@ const groups = computed(() =>
     rows: group.ids
       .map((id) => segments.value.find((item) => item.id === id))
       .filter((item): item is (typeof segments.value)[number] => Boolean(item)),
-  })),
+  })).filter((group) => group.rows.length > 0),
 );
 
 const timeLabel = computed(() => {

@@ -1466,6 +1466,35 @@ mod tests {
         assert!(landed.join(MANIFEST_FILE).is_file());
     }
 
+    #[test]
+    fn marketplace_behavior_pack_stays_a_pack_even_for_a_maps_project() {
+        let base = tempfile::tempdir().unwrap();
+        let roots = content::ContentRoots {
+            com_mojang: base.path().join("com.mojang"),
+            users_root: base.path().join("Users"),
+            worlds: None,
+        };
+        let files: &[(&str, &[u8])] = &[(
+            "wrapped/manifest.json",
+            br#"{"header":{"name":"Behavior"},"modules":[{"type":"data"}]}"#,
+        )];
+        for (filename, project_type) in [
+            ("Behavior.zip", TYPE_BEHAVIOR_PACK),
+            ("Behavior.mcpack", super::super::model::TYPE_WORLD),
+            ("Behavior.mcaddon", super::super::model::TYPE_WORLD),
+        ] {
+            let archive = base.path().join(filename);
+            write_marketplace_archive(&archive, files);
+            let landed = install_staged(
+                &archive, classify(filename).unwrap(), project_type, &roots, "Behavior",
+            ).unwrap();
+            assert_eq!(landed, roots.com_mojang.join(BEHAVIOR_PACKS).join("Behavior"));
+            assert!(landed.join(MANIFEST_FILE).is_file());
+        }
+        assert!(!roots.com_mojang.join(WORLDS_DIR).exists());
+        assert!(!roots.com_mojang.join(TEMPLATES_DIR).exists());
+    }
+
     /// 端到端：真实 addon 结构（任意命名多包）经 `install_staged` 解包、落位，
     /// 并删除暂存归档。
     #[test]

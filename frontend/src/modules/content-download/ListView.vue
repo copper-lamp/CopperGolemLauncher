@@ -213,7 +213,7 @@ const sortOptions = computed(() =>
   SORTS.map((s) => ({ value: s, label: t(SORT_LABEL_KEY[s]) })),
 );
 
-function typeIcon(ct: ContentType) {
+function typeIcon(ct: ContentItem["contentType"]) {
   switch (ct) {
     case "behavior_pack":
       return Puzzle;
@@ -472,7 +472,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 <template>
   <!-- 内容市场是宽屏工作台（列表 + 筛选栏），窗口最大化时左右铺满，不套 1240px 版心。 -->
   <CoPage ref="pageRef" :scroll="false" width="full">
-    <Teleport defer to="#copper-titlebar-actions">
+    <Teleport defer to="#copper-titlebar-inline-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !items.length" @toggle="toggleTranslation" />
     </Teleport>
 
@@ -565,6 +565,17 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
               </span>
             </div>
           </button>
+
+          <footer v-if="drawerMode && totalPages > 1" class="list-page__footer">
+            <CoPagination
+              shape="circle"
+              :page="page"
+              :total-pages="totalPages"
+              :loading="loading"
+              :labels="pagerLabels"
+              @change="jumpPage"
+            />
+          </footer>
         </div>
       </section>
 
@@ -731,16 +742,6 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
           <ArrowUp :size="22" />
         </button>
       </div>
-      <footer v-if="drawerMode && totalPages > 1" class="list-page__footer">
-        <CoPagination
-          shape="circle"
-          :page="page"
-          :total-pages="totalPages"
-          :loading="loading"
-          :labels="pagerLabels"
-          @change="jumpPage"
-        />
-      </footer>
     </div>
   </CoPage>
 </template>
@@ -1319,11 +1320,11 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 .list-page__footer {
-  flex: 0 0 auto;
   min-width: 0;
   display: flex;
   justify-content: center;
-  padding-top: var(--copper-space-2);
+  /* 滚到底时给右下角的返回顶部按钮留出空间。 */
+  padding-bottom: calc(44px + var(--copper-space-3));
 }
 
 .list-page__footer > :deep(.co-pager) {

@@ -179,7 +179,7 @@ impl ContentDownloadModule {
         } else {
             query
         };
-        let key = metadata_key(kernel,"list-world-v2",&serde_json::to_string(query)?);
+        let key = metadata_key(kernel,"list-project-class-v1",&serde_json::to_string(query)?);
         crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await
     }
     async fn list_uncached(kernel:&KernelContext,query:&ContentListQuery)->Result<ContentListPage,KernelError>{
@@ -243,26 +243,31 @@ impl ContentDownloadModule {
             if source == Some(SOURCE_LL_ANDROID) || content_type == Some(TYPE_LL_MOD) {
                 return ll_android::tags(kernel).await;
             }
-            return curseforge::tags(kernel).await;
+            return curseforge::tags(kernel, content_type).await;
         }
         if content_type == Some(TYPE_SHADER) {
             return Ok(curseforge::shader_tags());
         }
-        let key=metadata_key(kernel,"tags",source.unwrap_or("all"));
-        crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::tags_uncached(kernel,source)).await
+        let scope = serde_json::to_string(&(source, content_type))?;
+        let key = metadata_key(kernel, "tags-project-class-v1", &scope);
+        crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::tags_uncached(kernel, source, content_type)).await
     }
-    async fn tags_uncached(kernel:&KernelContext,source:Option<&str>)->Result<Vec<String>,KernelError>{
+    async fn tags_uncached(
+        kernel: &KernelContext,
+        source: Option<&str>,
+        content_type: Option<&str>,
+    ) -> Result<Vec<String>, KernelError> {
         let mut out: Vec<String> = Vec::new();
         match source {
             Some(s) if s == SOURCE_CURSEFORGE => {
-                out.extend(curseforge::tags(kernel).await?)
+                out.extend(curseforge::tags(kernel, content_type).await?)
             }
             Some(s) if s == SOURCE_LIP => out.extend(lip::tags(kernel).await?),
             Some(s) if s == SOURCE_LL_ANDROID => {
                 out.extend(ll_android::tags(kernel).await?)
             }
             _ => {
-                out.extend(curseforge::tags(kernel).await?);
+                out.extend(curseforge::tags(kernel, content_type).await?);
                 out.extend(lip::tags(kernel).await?);
                 if android_ll_source() {
                     out.extend(ll_android::tags(kernel).await?);
@@ -282,7 +287,7 @@ impl ContentDownloadModule {
         let kind = if id.starts_with("lip:") {
             "detail-game-targets-v2"
         } else if id.starts_with("cf:") {
-            "detail-world-v2"
+            "detail-project-class-v1"
         } else {
             "detail"
         };

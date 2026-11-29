@@ -697,21 +697,22 @@ onUnmounted(() => {
 
 <template>
   <CoPage ref="pageRef" class="cd-detail-page">
-    <Teleport defer to="#copper-titlebar-actions">
+    <Teleport defer to="#copper-titlebar-inline-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !detail" @toggle="toggleTranslation" />
     </Teleport>
-    <button
-      v-if="drawerMode && !loading && detail"
-      class="cd-detail__toc-toggle"
-      type="button"
-      :aria-label="t(KB + '.onThisPage')"
-      :title="t(KB + '.onThisPage')"
-      aria-haspopup="dialog"
-      :aria-expanded="tocOpen"
-      aria-controls="content-detail-toc"
-      @click="tocOpen = true"
-    ><ListTree :size="22" /></button>
-    <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail }">
+    <div v-if="drawerMode && !loading && detail" class="cd-detail__actions">
+      <button
+        class="cd-detail__toc-toggle"
+        type="button"
+        :aria-label="t(KB + '.onThisPage')"
+        :title="t(KB + '.onThisPage')"
+        aria-haspopup="dialog"
+        :aria-expanded="tocOpen"
+        aria-controls="content-detail-toc"
+        @click="tocOpen = true"
+      ><ListTree :size="22" /></button>
+    </div>
+    <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail, 'cd-detail--drawer': drawerMode }">
       <CoSplitLayout aside-position="end">
       <template v-if="loading">
         <CoSkeleton variant="detail" :rows="4" :label="translationMessages.contentLoading" />
@@ -1933,37 +1934,62 @@ onUnmounted(() => {
   margin-top: var(--copper-space-6);
 }
 
-/* 标签条：长文档滚动时吸顶，随时可切回版本页。
- * 半透明 + 模糊，让正文从它下面滚过时仍然可读，不额外画整行轨道。 */
+/* 标签条直接贴住 CoPage 滚动区上沿；由标签按钮本身负责触控高度。 */
 .cd-doc-tabs {
   position: sticky;
   top: 0;
   z-index: 3;
-  padding-top: var(--copper-space-2);
   background: color-mix(in srgb, var(--copper-bg) 88%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--copper-space-2);
 }
 
-.cd-doc-tabs > :first-child {
-  min-width: 0;
+.cd-detail-page {
+  --cd-page-pad-top: var(--copper-page-pad-y);
+  --cd-toc-size: 44px;
+  --cd-toc-clearance: calc(var(--cd-toc-size) + var(--copper-space-2));
 }
 
-.cd-detail-page { position: relative; }
+@media (max-width: 900px) {
+  .cd-detail-page { --cd-page-pad-top: var(--copper-space-5); }
+}
+
+@media (max-width: 620px) {
+  .cd-detail-page { --cd-page-pad-top: var(--copper-space-4); }
+}
+
+html[data-form-factor="mobile"] .cd-detail-page {
+  --cd-page-pad-top: var(--copper-space-4);
+}
+
+/* 顶部留白放到正文中随内容滚走，吸顶时滚动区上沿没有留白。 */
+.co-page.cd-detail-page :deep(.co-page__body) { padding-top: 0; }
+.cd-detail { padding-top: var(--cd-page-pad-top); }
+
+/* 零高吸顶层沿用正文右边线，滚动条出现时也不会错位。 */
+.cd-detail__actions {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: 0;
+  pointer-events: none;
+}
+
+/* 概览文字和吸顶标签可延伸到按钮左侧，保持各自独立的点击区。 */
+.cd-detail--drawer .cd-info__head,
+.cd-detail--drawer .cd-doc-tabs {
+  padding-inline-end: var(--cd-toc-clearance);
+}
 
 .cd-detail__toc-toggle {
   position: absolute;
-  z-index: 20;
-  top: calc(var(--copper-space-5) + var(--copper-space-2));
-  right: calc(var(--copper-space-5) + var(--copper-space-3));
+  inset-block-start: var(--cd-page-pad-top);
+  inset-inline-end: 0;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: var(--cd-toc-size);
+  height: var(--cd-toc-size);
+  pointer-events: auto;
   border: 0;
   border-radius: var(--copper-radius-full);
   background: var(--copper-surface-2);

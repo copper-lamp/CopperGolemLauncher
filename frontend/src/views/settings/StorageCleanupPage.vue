@@ -33,18 +33,19 @@ const cleanable = computed(() => categories.value.filter((item) => item.cleanabl
 const groups = computed(() =>
   STORAGE_GROUPS.map((group) => ({
     id: group.id,
-    rows: group.ids.map((id) => {
+    rows: group.ids.flatMap((id) => {
       const scanItem = categories.value.find((item) => item.id === id);
+      if (!scanItem) return [];
       const meta = storageCategoryMeta(id);
-      return {
+      return [{
         id,
         color: storageCategoryColor(meta?.tone ?? 1),
-        bytes: scanItem?.bytes ?? null,
-        state: scanItem?.state ?? "pending",
-        cleanable: scanItem?.cleanable ?? false,
-      };
+        bytes: scanItem.bytes,
+        state: scanItem.state,
+        cleanable: scanItem.cleanable,
+      }];
     }),
-  })),
+  })).filter((group) => group.rows.length > 0),
 );
 
 const allSelected = computed(

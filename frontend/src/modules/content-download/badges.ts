@@ -30,7 +30,7 @@ export function typeBadgeTone(ct: ContentType | string): BadgeTone {
 }
 
 /**
- * 内容类型文案（格式标签，如 mcaddon）；无对应文案返回空串，表示不渲染。
+ * 市场项目类型文案。无对应文案返回空串，表示不渲染。
  *
  * `lla`（安卓原生模组）虽复用 `ll_mod` 类型，但其分发物是 `.so` 而非
  * BDS 插件包，文案必须区分，否则用户会以为是 LeviLauncher 插件。

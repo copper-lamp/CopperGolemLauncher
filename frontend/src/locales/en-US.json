@@ -234,8 +234,8 @@
       "resolved": "Resolved to: {path}",
       "overridden": "The effective directory differs from this value: an environment variable or a higher-priority directory setting is taking precedence, so changes here may not apply.",
       "usage": {
-        "title": "Storage usage",
-        "total": "Total used",
+        "title": "Cleanable storage",
+        "total": "Cleanable space",
         "empty": "No storage usage to show yet.",
         "error": "Storage usage could not be loaded.",
         "percent": "{percent}%",
@@ -269,7 +269,7 @@
           "registry": "Metadata cache for mods and modpacks",
           "installers": "Downloaded installers; must be downloaded again after removal",
           "temp": "Leftover files from interrupted downloads and extraction; safe to delete",
-          "logs": "Runtime logs; deleting them does not affect the game"
+          "logs": "Launcher logs available for cleanup"
         }
       },
       "cleanup": {

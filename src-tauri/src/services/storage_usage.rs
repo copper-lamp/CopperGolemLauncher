@@ -9,11 +9,11 @@
 //!
 //! 遍历刻意避开两次全盘：
 //! - 分类各自遍历自己的根，不再为求 total 再扫一遍整盘；
-//! - 根路径只做一次 symlink_metadata，递归里不再逐目录 canonicalize；
+//! - 根及其祖先先检查重解析点，递归里不再逐目录 canonicalize；
 //! - 遇到重解析点（junction / symlink）直接跳过，避免跨盘重复计数与环。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
@@ -25,20 +25,6 @@ use super::paths::Paths;
 use super::settings::SettingsService;
 use super::translation;
 
-/// 分类 ID 的固定顺序：先小后大，界面上先出结果的就是先扫完的。
-pub const CATEGORY_IDS: [&str; 7] = [
-    "translation",
-    "logs",
-    "metadata",
-    "loaders",
-    "registry",
-    "temp",
-    "installers",
-];
-
-/// 允许清理的分类。当前分类表整体可清理，保留这个常量给界面与校验共用。
-pub const CLEANABLE_IDS: [&str; 7] = CATEGORY_IDS;
-
 /// 每遍历多少条目录项检查一次取消与进度。
 const CHECK_INTERVAL: u64 = 2048;
 
@@ -46,7 +32,9 @@ const CHECK_INTERVAL: u64 = 2048;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CategoryKind {
     Tree,
+    File,
     Translation,
+    Metadata,
 }
 
 /// 一个分类的定义。
@@ -56,6 +44,8 @@ pub struct CategoryDef {
     pub kind: CategoryKind,
     pub roots: Vec<PathBuf>,
     pub cleanable: bool,
+    // Android 允许系统提供的应用目录别名，由运行时路径指定信任边界。
+    pub anchor: Option<PathBuf>,
 }
 
 /// 目录分类的构造器。
@@ -65,6 +55,7 @@ fn tree(id: &'static str, roots: Vec<PathBuf>) -> CategoryDef {
         kind: CategoryKind::Tree,
         roots,
         cleanable: true,
+        anchor: None,
     }
 }
 
@@ -120,32 +111,63 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// 检查遍历根及位于信任边界内的每级祖先。缺失目录是正常态。
+pub(super) fn checked_metadata(target: &Path, anchor: Option<&Path>) -> Result<Option<std::fs::Metadata>, KernelError> {
+    if !target.is_absolute() || target.components().any(|part| part == Component::ParentDir) {
+        return Err(KernelError::InvalidArgument(format!("无效的存储扫描路径: {}", target.display())));
+    }
+    let mut ancestry: Vec<_> = if let Some(anchor) = anchor {
+        if target == anchor || !target.starts_with(anchor) {
+            return Err(KernelError::InvalidArgument(format!("存储扫描路径超出应用目录: {}", target.display())));
+        }
+        let mut ancestry: Vec<_> = target.ancestors().take_while(|path| *path != anchor).collect();
+        ancestry.push(anchor);
+        ancestry
+    } else {
+        target.ancestors().collect()
+    };
+    ancestry.reverse();
+    let mut result = None;
+    for path in ancestry {
+        // Windows 的盘符前缀（如 C:）自身不是应检查的绝对路径。
+        if !path.is_absolute() {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if is_reparse_point(&meta) {
+            return Err(KernelError::InvalidArgument(format!("拒绝访问重解析点: {}", path.display())));
+        }
+        result = Some(meta);
+    }
+    Ok(result)
+}
+
 /// 遍历一个根，累加普通文件字节数。
 ///
 /// 出错不冒泡：读不了的目录计入 skipped 继续走，扫描不能因为一个坏目录整盘失败。
-/// excludes 按路径全等排除（用来从仓库根里挖掉分类根，避免重复计数）。
-pub fn walk(root: &Path, excludes: &[PathBuf], control: &Walk) -> WalkTotals {
+pub fn walk(root: &Path, anchor: Option<&Path>, file_only: bool, control: &Walk) -> WalkTotals {
     let mut totals = WalkTotals::default();
-    if excludes.iter().any(|exclude| exclude == root) {
+    if control.cancelled() {
         return totals;
     }
-    let meta = match std::fs::symlink_metadata(root) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return totals,
+    let meta = match checked_metadata(root, anchor) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return totals,
         Err(_) => {
             totals.skipped += 1;
             return totals;
         }
     };
-    if is_reparse_point(&meta) {
-        return totals;
-    }
     if meta.is_file() {
         totals.bytes = meta.len();
         totals.files = 1;
         return totals;
     }
-    if !meta.is_dir() {
+    if file_only || !meta.is_dir() {
         return totals;
     }
 
@@ -180,9 +202,6 @@ pub fn walk(root: &Path, excludes: &[PathBuf], control: &Walk) -> WalkTotals {
                 }
             };
             let path = entry.path();
-            if excludes.iter().any(|exclude| *exclude == path) {
-                continue;
-            }
             let meta = match std::fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
                 Err(_) => {
@@ -204,66 +223,49 @@ pub fn walk(root: &Path, excludes: &[PathBuf], control: &Walk) -> WalkTotals {
     totals
 }
 
-/// 遍历一个可能是重解析点的根：先解析到真实目录再走。
-///
-/// 清理目标本身在数据根内、由 clear_allowlisted 拦住重解析点；
-/// 这里只对根做一次 canonicalize，允许用户把缓存目录放成链接。
-pub fn walk_following_root(root: &Path, excludes: &[PathBuf], control: &Walk) -> WalkTotals {
-    match std::fs::canonicalize(root) {
-        Ok(real) => walk(&real, excludes, control),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => WalkTotals::default(),
-        Err(_) => WalkTotals {
-            bytes: 0,
-            files: 0,
-            skipped: 1,
-        },
-    }
+/// 扫描和清理共用平台白名单。布尔值在入口由编译目标决定，桌面测试也可覆盖 Android。
+pub fn categories(paths: &Paths, settings: &SettingsService) -> Vec<CategoryDef> {
+    categories_for_platform(paths, settings, cfg!(target_os = "android"))
 }
 
-/// 分类表：全部可清理，全部是「缓存 / 临时文件 / 日志」。
-///
-/// 每个分类都写清了自己是什么，界面直接把 id 映射成文案，
-/// 注释里的用途是文案的唯一定义来源（文案见 settings.storage.usage.category.*）。
-pub fn categories(paths: &Paths, settings: &SettingsService) -> Vec<CategoryDef> {
+fn categories_for_platform(paths: &Paths, settings: &SettingsService, android: bool) -> Vec<CategoryDef> {
     let cache = paths.cache_dir();
-    vec![
-        // 翻译缓存：copper.db 的 core_translation_cache 表。
-        CategoryDef {
-            id: "translation",
-            kind: CategoryKind::Translation,
-            roots: Vec::new(),
-            cleanable: true,
-        },
-        // 日志：logs 目录（崩溃日志、安装日志）。
+    let mut defs = vec![CategoryDef {
+        id: "translation",
+        kind: CategoryKind::Translation,
+        roots: Vec::new(),
+        cleanable: true,
+        anchor: None,
+    }];
+    let mut metadata = tree("metadata", vec![cache.join(super::metadata_cache::FILE_NAME)]);
+    metadata.kind = CategoryKind::Metadata;
+
+    if android {
+        // kernel.log 持续打开；只回收上一轮日志。Android 不采用可重定向到任意位置的日志根。
+        if paths.logs_dir() == &paths.data_dir().join("logs") {
+            let mut logs = tree("logs", vec![paths.logs_dir().join("kernel.log.prev")]);
+            logs.kind = CategoryKind::File;
+            defs.push(logs);
+        }
+        defs.push(metadata);
+        // filesDir 所在的应用私有目录由 Android 提供。其祖先可能有系统路径别名（如 /data/user/0）。
+        // 从 filesDir 开始检查链接，不能跟随由应用内容创建的 cache、data 或更深的链接。
+        let app_dir = paths.launcher_root().parent();
+        for def in &mut defs {
+            def.anchor = app_dir.map(Path::to_owned);
+        }
+        return defs;
+    }
+
+    defs.extend([
         tree("logs", vec![paths.logs_dir().to_path_buf()]),
-        // 内容市场缓存：列表 / 标签 / 详情 / 简介 / 游戏版本清单，72 小时硬过期。
-        tree("metadata", vec![cache.join("metadata.sqlite")]),
-        // 加载器缓存：LeviLamina 版本库与下载索引。
+        metadata,
         tree("loaders", vec![cache.join("lip")]),
-        // 版本元数据缓存：注册表镜像与 GDK 共享元数据。
-        tree(
-            "registry",
-            vec![cache.join("registry"), cache.join("gdkshared")],
-        ),
-        // 临时文件：更新包暂存、内容安装 staging、整合包导入暂存。
-        tree(
-            "temp",
-            vec![
-                cache.join("updates"),
-                cache.join("content"),
-                cache.join("global-import"),
-            ],
-        ),
-        // 安装包缓存：游戏压缩包、系统安装器、setup 包。
-        tree(
-            "installers",
-            vec![
-                cache.join("game-download"),
-                cache.join("system-installers"),
-                paths.package_root(settings),
-            ],
-        ),
-    ]
+        tree("registry", vec![cache.join("registry"), cache.join("gdkshared")]),
+        tree("temp", vec![cache.join("updates"), cache.join("content"), cache.join("global-import")]),
+        tree("installers", vec![cache.join("game-download"), cache.join("system-installers"), paths.package_root(settings)]),
+    ]);
+    defs
 }
 
 /// 清理结果：释放字节数与各分类实际删除的字节数。
@@ -285,6 +287,21 @@ pub fn clean(
     requested: &[String],
 ) -> Result<CleanReport, KernelError> {
     let defs = categories(paths, settings);
+    let versions = if cfg!(target_os = "android") {
+        paths.versions_dir().clone()
+    } else {
+        paths.versions_root(settings)
+    };
+    clean_categories(paths, &versions, db, requested, &defs)
+}
+
+fn clean_categories(
+    paths: &Paths,
+    versions: &Path,
+    db: &DatabaseService,
+    requested: &[String],
+    defs: &[CategoryDef],
+) -> Result<CleanReport, KernelError> {
     let mut wanted: Vec<&CategoryDef> = Vec::new();
     for id in requested {
         let def = defs
@@ -299,7 +316,15 @@ pub fn clean(
         }
     }
 
-    let data_root = paths.data_dir();
+    // 检查所有选中根后再开始删除，防止一条非法配置导致未预期的部分清理。
+    let protected = [paths.versions_dir().as_path(), versions, paths.modules_dir(), paths.db_file(), paths.locator_dir()];
+    for def in &wanted {
+        for root in &def.roots {
+            check_protected(root, paths.launcher_root(), &protected)?;
+            checked_metadata(root, def.anchor.as_deref())?;
+        }
+    }
+
     let mut report = CleanReport {
         freed_bytes: 0,
         cleared: HashMap::new(),
@@ -307,10 +332,20 @@ pub fn clean(
     for def in wanted {
         let freed = match def.kind {
             CategoryKind::Translation => translation::clear_cache_bytes(db)?,
-            CategoryKind::Tree => {
+            CategoryKind::Metadata => super::metadata_cache::with_file_access(|| {
+                let target = &def.roots[0];
+                // Do not discard a main database while SQLite still has a journal to recover.
+                for suffix in ["metadata.sqlite-journal", "metadata.sqlite-wal", "metadata.sqlite-shm"] {
+                    if checked_metadata(&target.with_file_name(suffix), def.anchor.as_deref())?.is_some() {
+                        return Err(KernelError::Conflict("元数据缓存仍有 SQLite 日志，请刷新元数据后重试".into()));
+                    }
+                }
+                clear_allowlisted(target, def.anchor.as_deref(), true)
+            })?,
+            CategoryKind::Tree | CategoryKind::File => {
                 let mut freed = 0u64;
                 for root in &def.roots {
-                    freed = freed.saturating_add(clear_allowlisted(root, &data_root, root)?);
+                    freed = freed.saturating_add(clear_allowlisted(root, def.anchor.as_deref(), def.kind == CategoryKind::File)?);
                 }
                 freed
             }
@@ -321,79 +356,66 @@ pub fn clean(
     Ok(report)
 }
 
-/// 清空一个白名单目标的内容，返回删除的字节数。
-///
-/// 这是一个破坏性入口，因此边界校验写死在这里：目标必须是调用方声明的那个路径、
-/// 不能等于数据根、也不能是数据根的祖先。
-fn clear_allowlisted(target: &Path, data_root: &Path, expected: &Path) -> Result<u64, KernelError> {
-    if target != expected {
-        return Err(KernelError::InvalidArgument(format!(
-            "清理目标与白名单不一致: {}",
-            target.display()
-        )));
-    }
-    if target == data_root {
-        return Err(KernelError::InvalidArgument("拒绝清理数据根目录".into()));
-    }
-    if data_root.starts_with(target) {
-        return Err(KernelError::InvalidArgument(
-            "拒绝清理包含数据根的目录".into(),
-        ));
-    }
-
-    let meta = match std::fs::symlink_metadata(target) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
-    if is_reparse_point(&meta) {
-        return Err(KernelError::InvalidArgument(format!(
-            "拒绝清理重解析点: {}",
-            target.display()
-        )));
-    }
-    if meta.is_file() {
-        let bytes = meta.len();
-        std::fs::remove_file(target)?;
-        return Ok(bytes);
-    }
-    if !meta.is_dir() {
-        return Err(KernelError::InvalidArgument(format!(
-            "拒绝清理特殊文件: {}",
-            target.display()
-        )));
-    }
-
-    let bytes = walk(target, &[], &Walk::default()).bytes;
-    remove_tree_contents(target)?;
-    Ok(bytes)
-}
-
-/// 递归删除目录内容，但保留目录本身；遇到 symlink / 特殊文件直接拒绝，避免跟出盘外。
-fn remove_tree_contents(dir: &Path) -> Result<(), KernelError> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            return Err(KernelError::InvalidArgument(format!(
-                "拒绝删除符号链接: {}",
-                path.display()
-            )));
+/// 拒绝清理覆盖持久数据的配置路径，也拒绝在实例根下面清理。
+fn check_protected(target: &Path, launcher_root: &Path, protected: &[&Path]) -> Result<(), KernelError> {
+    // Windows 路径匹配通常不区分大小写。使用组件比较，避免 C:\games 匹配 C:\games-old。
+    fn contains(path: &Path, parent: &Path) -> bool {
+        #[cfg(not(windows))]
+        return path.starts_with(parent);
+        #[cfg(windows)]
+        {
+            let mut parts = path.components();
+            parent.components().all(|expected| {
+                parts.next().is_some_and(|actual| {
+                    actual == expected || actual.as_os_str().to_string_lossy().to_lowercase()
+                        == expected.as_os_str().to_string_lossy().to_lowercase()
+                })
+            })
         }
-        if file_type.is_dir() {
-            remove_tree_contents(&path)?;
-            std::fs::remove_dir(&path)?;
-        } else if file_type.is_file() {
-            std::fs::remove_file(&path)?;
-        } else {
-            return Err(KernelError::InvalidArgument(format!(
-                "拒绝删除特殊文件: {}",
-                path.display()
-            )));
-        }
+    }
+    if contains(launcher_root, target) || protected.iter().any(|path| contains(path, target) || contains(target, path)) {
+        return Err(KernelError::InvalidArgument(format!("拒绝清理受保护的路径: {}", target.display())));
     }
     Ok(())
+}
+
+/// 核算实际删除的普通文件字节数。文件型分类拒绝目录，避免误清其他数据。
+fn clear_allowlisted(target: &Path, anchor: Option<&Path>, file_only: bool) -> Result<u64, KernelError> {
+    let Some(meta) = checked_metadata(target, anchor)? else {
+        return Ok(0);
+    };
+    if meta.is_file() {
+        std::fs::remove_file(target)?;
+        return Ok(meta.len());
+    }
+    if file_only || !meta.is_dir() {
+        return Err(KernelError::InvalidArgument(format!("拒绝清理非预期类型的路径: {}", target.display())));
+    }
+    remove_tree_contents(target)
+}
+
+/// 保留分类根及无法安全清理的子项（链接、特殊文件）。
+fn remove_tree_contents(dir: &Path) -> Result<u64, KernelError> {
+    let mut bytes = 0u64;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if is_reparse_point(&meta) {
+            continue;
+        }
+        if meta.is_file() {
+            std::fs::remove_file(&path)?;
+            bytes = bytes.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            bytes = bytes.saturating_add(remove_tree_contents(&path)?);
+            if let Err(error) = std::fs::remove_dir(&path) {
+                if error.kind() != std::io::ErrorKind::DirectoryNotEmpty {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -431,9 +453,9 @@ mod tests {
     #[test]
     fn categories_keep_stable_order() {
         let (_temp, paths, settings, _db) = fixture();
-        let defs = categories(&paths, &settings);
+        let defs = categories_for_platform(&paths, &settings, false);
         let ids: Vec<&str> = defs.iter().map(|def| def.id).collect();
-        assert_eq!(ids, CATEGORY_IDS.to_vec());
+        assert_eq!(ids, ["translation", "logs", "metadata", "loaders", "registry", "temp", "installers"]);
         assert!(defs.iter().all(|def| def.cleanable));
     }
 
@@ -492,11 +514,95 @@ mod tests {
         let escaped_id = clean(&paths, &settings, &db, &["nope".into()]);
         assert!(matches!(escaped_id, Err(KernelError::InvalidArgument(_))));
 
-        let data_root = paths.data_dir();
-        let inside = data_root.join("logs");
-        std::fs::create_dir_all(&inside).expect("logs");
-        let escaped = clear_allowlisted(&inside, &data_root, &data_root);
+        let escaped = check_protected(paths.data_dir(), paths.launcher_root(), &[paths.versions_dir()]);
         assert!(matches!(escaped, Err(KernelError::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn android_only_counts_and_cleans_owned_reclaimable_files() {
+        let (temp, paths, settings, db) = fixture();
+        let external = temp.path().join("Android/data/com.copperlamp.coppergolem/files");
+        settings.set("game.root", &external.to_string_lossy().to_string()).unwrap();
+        let launcher = paths.launcher_root();
+        let protected = [
+            paths.versions_dir().join("instance/base.apk.bundle"),
+            paths.versions_dir().join("instance/splits/config.apk.bundle"),
+            paths.versions_dir().join("instance/game/files/minecraftWorlds/save"),
+            paths.versions_dir().join("instance/game/data/options.txt"),
+            paths.versions_dir().join("instance/game/cache/session"),
+            paths.versions_dir().join(".import/job/base.apk"),
+            paths.cache_dir().join("runtime_libs/instance/arm64-v8a/libminecraftpe.so"),
+            paths.cache_dir().join("content/staging/job/resource"),
+            paths.cache_dir().join("updates/pending.apk"),
+            paths.cache_dir().join("global-import/legacy.mcpack"),
+            launcher.parent().unwrap().join("cache/global-import/queued.mcpack"),
+            external.join(".download/user.apk"),
+            paths.logs_dir().join("kernel.log"),
+        ];
+        for path in &protected {
+            write_bytes(path, 100);
+        }
+        let log = paths.logs_dir().join("kernel.log.prev");
+        let metadata = paths.cache_dir().join(super::super::metadata_cache::FILE_NAME);
+        write_bytes(&log, 20);
+        write_bytes(&metadata, 30);
+        let defs = categories_for_platform(&paths, &settings, true);
+        let ids: Vec<_> = defs.iter().map(|def| def.id).collect();
+        assert_eq!(ids, ["translation", "logs", "metadata"]);
+        let measured: u64 = defs.iter().flat_map(|def| {
+            def.roots.iter().map(move |root| walk(root, def.anchor.as_deref(), true, &Walk::default()).bytes)
+        }).sum();
+        assert_eq!(measured, 50);
+        let clean = |ids: &[String]| clean_categories(&paths, paths.versions_dir(), &db, ids, &defs);
+        for id in ["installers", "temp", "registry", "loaders"] {
+            assert!(matches!(clean(&["logs".into(), id.into()]), Err(KernelError::InvalidArgument(_))));
+        }
+        assert!(log.exists());
+        assert_eq!(clean(&["logs".into(), "metadata".into()]).unwrap().freed_bytes, 50);
+        assert!(protected.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn file_category_does_not_walk_or_delete_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("metadata.sqlite");
+        let sentinel = root.join("save");
+        write_bytes(&sentinel, 20);
+        assert_eq!(walk(&root, None, true, &Walk::default()).bytes, 0);
+        assert!(clear_allowlisted(&root, None, true).is_err());
+        assert!(sentinel.exists());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn scan_and_cleanup_reject_redirected_ancestor_and_skip_link_children() {
+        fn link(source: &Path, alias: &Path) {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(source, alias).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", "mklink", "/J"]).arg(alias).arg(source)
+                .output().unwrap().status.success());
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        let sentinel = outside.join("payload/sentinel");
+        write_bytes(&sentinel, 100);
+        let link_root = temp.path().join("link");
+        link(&outside, &link_root);
+        let redirected = link_root.join("payload");
+        assert_eq!(walk(&redirected, Some(temp.path()), false, &Walk::default()).bytes, 0);
+        assert!(clear_allowlisted(&redirected, Some(temp.path()), false).is_err());
+        let tree = temp.path().join("tree");
+        write_bytes(&tree.join("sub/removable"), 20);
+        link(&outside, &tree.join("sub/link"));
+        assert_eq!(walk(&tree, None, false, &Walk::default()).bytes, 20);
+        assert_eq!(clear_allowlisted(&tree, None, false).unwrap(), 20);
+        assert!(sentinel.exists());
+        #[cfg(windows)]
+        for path in [link_root, tree.join("sub/link")] {
+            std::fs::remove_dir(path).unwrap();
+        }
     }
 
     #[test]
@@ -505,10 +611,10 @@ mod tests {
         let root = temp.path();
         write_bytes(&root.join("a").join("1.bin"), 100);
         write_bytes(&root.join("b").join("2.bin"), 200);
-        let totals = walk(root, &[], &Walk::default());
+        let totals = walk(root, None, false, &Walk::default());
         assert_eq!(totals.bytes, 300);
         assert_eq!(totals.files, 2);
-        let missing = walk(&root.join("missing"), &[], &Walk::default());
+        let missing = walk(&root.join("missing"), None, false, &Walk::default());
         assert_eq!(missing.bytes, 0);
     }
 }

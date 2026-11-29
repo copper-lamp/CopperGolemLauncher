@@ -45,8 +45,8 @@
   "sortNameAsc": "Name (A→Z)",
   "sortUpdatedDesc": "Recently updated",
   "badge": {
-    "behavior_pack": "mcaddon",
-    "texture_pack": "mcpack",
+    "behavior_pack": "Addon",
+    "texture_pack": "Texture Pack",
     "world": "Map",
     "shader": "Arke",
     "ll_mod": "LeviLamina",

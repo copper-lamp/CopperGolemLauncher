@@ -3,6 +3,15 @@ use std::{collections::HashMap, future::Future, path::{Path, PathBuf}, sync::{Ar
 use serde::{Serialize, de::DeserializeOwned};
 use rusqlite::OptionalExtension;
 use crate::error::KernelError;
+pub(super) const FILE_NAME: &str = "metadata.sqlite";
+
+/// Serialize cache-file removal with short-lived SQLite connections. Network I/O stays outside.
+pub(super) fn with_file_access<T>(f: impl FnOnce() -> T) -> T {
+    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = LOCK.lock();
+    f()
+}
+
 pub const MAX_AGE: u64 = 72 * 3600;
 pub const GAME_REFRESH: u64 = 24 * 3600;
 pub const CONTENT_REFRESH: u64 = 12 * 3600;
@@ -17,7 +26,7 @@ fn flight(path: &Path, key: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 fn connection(root: &Path) -> Result<rusqlite::Connection, KernelError> {
     std::fs::create_dir_all(root)?;
-    let conn = rusqlite::Connection::open(root.join("metadata.sqlite"))?;
+    let conn = rusqlite::Connection::open(root.join(FILE_NAME))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch("CREATE TABLE IF NOT EXISTS metadata (identity TEXT PRIMARY KEY, validated INTEGER NOT NULL, value TEXT NOT NULL)")?;
     Ok(conn)
@@ -43,11 +52,11 @@ fn store<T: Serialize>(root: &Path, key: &str, value: &T) -> Result<(),KernelErr
 pub async fn load<T,F,Fut>(root: &Path, key: &str, refresh_after: u64, fetch: F) -> Result<T,KernelError>
 where T: Serialize + DeserializeOwned, F: FnOnce() -> Fut, Fut: Future<Output=Result<T,KernelError>> {
     let lock = flight(root,key); let _guard = lock.lock().await;
-    let cached = read::<T>(root,key);
+    let cached = with_file_access(|| read::<T>(root,key));
     if let Some((time,_)) = &cached { if now().saturating_sub(*time) < refresh_after { return Ok(cached.unwrap().1); } }
     match fetch().await {
-        Ok(value) => { if let Err(e) = store(root,key,&value) { log::warn!("[metadata-cache] successful value could not be persisted: {e}"); } Ok(value) }
-        Err(error) => match read::<T>(root,key) { Some((_,value)) => { log::warn!("[metadata-cache] refresh failed; using valid old metadata: {error}"); Ok(value) }, None => Err(error) }
+        Ok(value) => { if let Err(e) = with_file_access(|| store(root,key,&value)) { log::warn!("[metadata-cache] successful value could not be persisted: {e}"); } Ok(value) }
+        Err(error) => match with_file_access(|| read::<T>(root,key)) { Some((_,value)) => { log::warn!("[metadata-cache] refresh failed; using valid old metadata: {error}"); Ok(value) }, None => Err(error) }
     }
 }
 #[cfg(test)]

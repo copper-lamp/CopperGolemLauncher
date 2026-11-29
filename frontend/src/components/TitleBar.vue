@@ -223,6 +223,8 @@ function close() {
     <!-- 页面注入操作区：各模块经 <Teleport to="#copper-titlebar-actions"> 放置按钮/切换。 -->
     <div class="titlebar__actions" id="copper-titlebar-actions" />
     <div class="titlebar__right">
+      <!-- 紧凑的导航栏操作（如内容翻译），窄屏仍与导航按钮同排。 -->
+      <div class="titlebar__inline-actions" id="copper-titlebar-inline-actions" />
       <button
         v-if="hasBootTrouble"
         class="titlebar__trouble"
@@ -399,8 +401,18 @@ button.titlebar__crumb:hover {
   padding: 0 var(--copper-space-2);
 }
 
-/* Teleported page actions are outside their source component's scoped CSS. Keep
-   their icon box stable so global button rules cannot collapse the glyph. */
+/* The generic action row may wrap at narrow widths, but compact actions stay in navigation. */
+.titlebar__inline-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-2);
+  flex-shrink: 0;
+}
+
+.titlebar__inline-actions:empty { display: none; }
+
+/* Keep teleported icons stable under global button rules. */
+.titlebar__inline-actions :deep(svg),
 .titlebar__actions :deep(svg) {
   width: 20px;
   height: 20px;
@@ -408,6 +420,7 @@ button.titlebar__crumb:hover {
 }
 
 /* 页面注入的操作与左右两侧控件同基准（32px），不另起第三套尺寸。 */
+.titlebar__inline-actions :deep(button),
 .titlebar__actions :deep(button) {
   min-width: 32px;
   min-height: 32px;

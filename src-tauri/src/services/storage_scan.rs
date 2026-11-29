@@ -1,6 +1,6 @@
 //! 后台存储扫描：内存快照 + 单飞工作线程 + 清单缓存 + 阶段事件。
 //!
-//! 设计要点（见 docs/fix3-存储用量页重做设计.md）：
+//! 设计要点（见 docs/存储占用与清理界面.md）：
 //! - 命令层永远不做重 IO：读快照是纯内存，启动扫描只是拉起线程后立刻返回；
 //! - 同一时刻只允许一个扫描线程，force 会先取消旧线程再开新的一代；
 //! - 只统计可清理的缓存 / 临时文件 / 日志，游戏本体与实例数据不进分类表；
@@ -30,7 +30,7 @@ use super::translation;
 /// 清单文件名（放在 cache 根下）。
 const MANIFEST_FILE: &str = "storage-scan-manifest.json";
 /// 清单结构版本；不匹配直接当没有清单，退回冷扫。
-const MANIFEST_SCHEMA: u32 = 2;
+const MANIFEST_SCHEMA: u32 = 3;
 /// 进度事件最小间隔。
 const PROGRESS_INTERVAL_MS: u64 = 200;
 
@@ -136,6 +136,7 @@ fn category_shell(paths: &Paths, settings: &SettingsService) -> Vec<CategoryScan
 struct ManifestRoots {
     data: String,
     cache: String,
+    categories: Vec<(String, Vec<PathBuf>)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -152,20 +153,21 @@ fn manifest_path(paths: &Paths) -> PathBuf {
     paths.cache_dir().join(MANIFEST_FILE)
 }
 
-fn roots_key(paths: &Paths) -> ManifestRoots {
+fn roots_key(paths: &Paths, defs: &[CategoryDef]) -> ManifestRoots {
     ManifestRoots {
         data: paths.data_dir().to_string_lossy().into_owned(),
         cache: paths.cache_dir().to_string_lossy().into_owned(),
+        categories: defs.iter().map(|def| (def.id.to_owned(), def.roots.clone())).collect(),
     }
 }
 
-fn load_manifest(paths: &Paths) -> Option<Manifest> {
+fn load_manifest(paths: &Paths, defs: &[CategoryDef]) -> Option<Manifest> {
     let text = std::fs::read_to_string(manifest_path(paths)).ok()?;
     let manifest: Manifest = serde_json::from_str(&text).ok()?;
     if manifest.schema != MANIFEST_SCHEMA {
         return None;
     }
-    if manifest.roots != roots_key(paths) {
+    if manifest.roots != roots_key(paths, defs) {
         return None;
     }
     Some(manifest)
@@ -243,7 +245,7 @@ fn empty_snapshot() -> ScanSnapshot {
 pub fn snapshot(paths: &Paths, settings: &SettingsService) -> ScanSnapshot {
     let mut state = shared().lock();
     if state.snapshot.scan_id == 0 && state.snapshot.categories.is_empty() {
-        state.snapshot = match load_manifest(paths) {
+        state.snapshot = match load_manifest(paths, &storage_usage::categories(paths, settings)) {
             Some(manifest) => seeded_snapshot(paths, settings, &manifest),
             None => ScanSnapshot {
                 root: paths.data_dir().to_string_lossy().into_owned(),
@@ -474,24 +476,15 @@ fn worker(
 ) {
     publish(&events, "storage.scan-started", json!({ "scanId": generation }));
 
-    let mut manifest = load_manifest(&paths).unwrap_or_else(|| Manifest {
-        schema: MANIFEST_SCHEMA,
-        roots: roots_key(&paths),
-        ..Manifest::default()
-    });
-
     let defs = storage_usage::categories(&paths, &settings);
     let mut totals: HashMap<String, u64> = HashMap::new();
     let mut files_total = 0u64;
 
-    for id in storage_usage::CATEGORY_IDS {
+    for def in &defs {
         if cancel.load(Ordering::Relaxed) {
             cancelled(generation, &events);
             return;
         }
-        let Some(def) = defs.iter().find(|def| def.id == id) else {
-            continue;
-        };
         publish_category(generation, &events, def.id, CategoryState::Running, None, 0);
         let outcome = walk_category(generation, def, &db, &cancel, &events);
         totals.insert(def.id.to_string(), outcome.bytes);
@@ -510,16 +503,25 @@ fn worker(
         );
     }
 
-    let total: u64 = totals.values().copied().sum();
-    manifest.categories = totals;
-    manifest.total_bytes = Some(total);
-    manifest.at = now_ms();
-    store_manifest(&paths, &manifest);
+    let total = totals.values().copied().fold(0u64, u64::saturating_add);
+    let manifest = Manifest {
+        schema: MANIFEST_SCHEMA,
+        roots: roots_key(&paths, &defs),
+        categories: totals,
+        total_bytes: Some(total),
+        at: now_ms(),
+    };
 
     let mut state = shared().lock();
     if state.generation != generation {
         return;
     }
+    if cancel.load(Ordering::Relaxed) {
+        drop(state);
+        cancelled(generation, &events);
+        return;
+    }
+    store_manifest(&paths, &manifest);
     state.running = false;
     let snapshot = &mut state.snapshot;
     snapshot.state = ScanState::Ready;
@@ -596,7 +598,7 @@ fn walk_category(
     };
     let mut totals = WalkTotals::default();
     for root in &def.roots {
-        let part = storage_usage::walk(root, &[], &control);
+        let part = storage_usage::walk(root, def.anchor.as_deref(), def.kind != CategoryKind::Tree, &control);
         totals.bytes = totals.bytes.saturating_add(part.bytes);
         totals.files = totals.files.saturating_add(part.files);
         totals.skipped = totals.skipped.saturating_add(part.skipped);
@@ -631,16 +633,20 @@ mod tests {
     #[test]
     fn manifest_roundtrip_requires_matching_roots() {
         let (_temp, paths, settings) = fixture_paths();
+        let defs = storage_usage::categories(&paths, &settings);
         let mut manifest = Manifest {
             schema: MANIFEST_SCHEMA,
-            roots: roots_key(&paths),
+            roots: roots_key(&paths, &defs),
             total_bytes: Some(42),
             at: 7,
             ..Manifest::default()
         };
         manifest.categories.insert("logs".into(), 42);
         store_manifest(&paths, &manifest);
-        let loaded = load_manifest(&paths).expect("manifest");
+        let loaded = load_manifest(&paths, &defs).expect("manifest");
+        let mut changed = defs.clone();
+        changed.iter_mut().find(|def| def.id == "logs").unwrap().roots[0].push("changed");
+        assert!(load_manifest(&paths, &changed).is_none());
         assert_eq!(loaded.total_bytes, Some(42));
         assert_eq!(loaded.categories.get("logs"), Some(&42));
 
@@ -654,20 +660,21 @@ mod tests {
         let mut broken = loaded;
         broken.schema = MANIFEST_SCHEMA + 1;
         store_manifest(&paths, &broken);
-        assert!(load_manifest(&paths).is_none());
+        assert!(load_manifest(&paths, &defs).is_none());
     }
 
     #[test]
     fn manifest_is_discarded_when_roots_change() {
-        let (_temp, paths, _settings) = fixture_paths();
+        let (_temp, paths, settings) = fixture_paths();
+        let defs = storage_usage::categories(&paths, &settings);
         let manifest = Manifest {
             schema: MANIFEST_SCHEMA,
-            roots: roots_key(&paths),
+            roots: roots_key(&paths, &defs),
             total_bytes: Some(1),
             ..Manifest::default()
         };
         store_manifest(&paths, &manifest);
         let other = Paths::with_root(paths.data_dir().join("elsewhere"));
-        assert!(load_manifest(&other).is_none());
+        assert!(load_manifest(&other, &defs).is_none());
     }
 }

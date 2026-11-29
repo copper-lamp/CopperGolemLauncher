@@ -1,16 +1,6 @@
 <script setup lang="ts">
-// 设置页（V3 骨架的第一批消费者）：左侧分类导航 + 右侧设置内容。
-//
-// 版面约定（见 docs/铜核心/界面布局.md）：
-// - 页面留白与滚动由 CoPage 统一承担，本页不再自己写 padding / overflow；
-// - 左右分栏由 CoSplitLayout 承担：分类导航作为左副栏，窄容器时自动落为上下堆叠；
-// - 分类导航吸顶，滚动右侧长内容（如 LLM 模型表）时仍能切换分类；
-// - 选中态沿用全站强调色语言（与 SideNav 一致），视觉细化不改变结构。
-//
-// 为什么先改设置页：它是「左导航 + 右内容」最纯粹的一屏，不依赖模块数据，
-// 用它验证分栏原语的吸顶、折叠与滚动归属，风险最低。
-
-import { computed, ref, watchEffect, watchPostEffect } from "vue";
+// CoPage 提供确定高度和留白，设置页的两列各自滚动，不共享滚动位置。
+import { computed, ref, watch, watchEffect, watchPostEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { SlidersHorizontal, FolderOpen, Rocket, Palette, Blocks, Info, Download, Languages, Puzzle, ShieldCheck, RefreshCw } from "@lucide/vue";
 
@@ -31,12 +21,9 @@ import CoPage from "../components/layout/CoPage.vue";
 import CoSkeleton from '../components/ui/CoSkeleton.vue';
 import {useSettings} from '../composables/useSettings';
 const {loaded}=useSettings();
-import CoSplitLayout from "../components/layout/CoSplitLayout.vue";
 import { useI18n } from "../i18n";
-import { usePlatform } from "../composables/usePlatform";
 
 const { t } = useI18n();
-const { isAndroid } = usePlatform();
 const route = useRoute();
 const router = useRouter();
 
@@ -73,6 +60,11 @@ const active = computed<TabId>(() => {
 });
 
 const body = ref<HTMLElement | null>(null);
+const contentScroll = ref<HTMLElement | null>(null);
+watch([active, childPage], () => {
+  if (contentScroll.value) contentScroll.value.scrollTop = 0;
+});
+
 const bodyWidth = ref(Infinity);
 // Android WebView 95 cannot evaluate CSS container queries. Measure the actual
 // space for controls instead of assuming it follows the phone's viewport width.
@@ -89,7 +81,6 @@ watchEffect((onCleanup) => {
 
 const nav = ref<HTMLElement | null>(null);
 watchPostEffect(() => {
-  if (!isAndroid.value) return;
   const button = nav.value?.querySelector<HTMLElement>(`[data-category="${active.value}"]`);
   if (!button || !nav.value) return;
   const scroller = nav.value;
@@ -112,107 +103,110 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
 </script>
 
 <template>
-  <CoPage>
-    <CoSplitLayout
-      :class="{ 'settings-layout--android': isAndroid }"
-      aside-position="start"
-      aside-width="var(--copper-subnav-w)"
-      aside-scroll
-    >
-      <div
-        ref="body"
-        class="settings__body"
-        :class="{
-          'settings-body--stack-controls': bodyWidth <= 720,
-          'settings-body--compact': bodyWidth <= 640,
-          'settings-body--narrow': bodyWidth <= 360,
-        }"
-      >
-        <!--
-          分类切换做一次短过渡：out-in 让旧分类先退场，避免两屏内容在切换瞬间叠加
-          出跳动的高度；时长复用视觉偏好令牌（用户关掉动画或系统要求减少动态效果时
-          令牌会被设成 0ms，过渡自然消失，不需要在这里再判一次）。
-        -->
-        <Transition name="settings-swap" mode="out-in">
-          <!-- 二级页自己负责加载（例如储存扫描），不等设置服务，避免整屏骨架拖延。 -->
-          <RouterView v-if="childPage" />
-          <div v-else :key="loaded ? active : 'loading'" class="settings__panel">
-            <CoSkeleton v-if="!loaded" variant="settings" :label="t('common.loading')" />
-            <GeneralTab v-else-if="active === 'general'" />
-            <DownloadTab v-else-if="active === 'download'" />
-            <TranslationTab v-else-if="active === 'translation'" />
-            <PrivacyTab v-else-if="active === 'privacy'" />
-            <UpdateTab v-else-if="active === 'update'" />
-            <LaunchTab v-else-if="active === 'launch'" />
-            <AppearanceTab v-else-if="active === 'appearance'" />
-            <ModulesTab v-else-if="active === 'modules'" />
-            <ComponentsTab v-else-if="active === 'components'" />
-            <AboutTab v-else />
-            <SettingsContributions :category="active" />
-          </div>
-        </Transition>
-      </div>
+  <CoPage :scroll="false">
+    <div class="settings-layout">
+      <nav ref="nav" class="settings__nav" role="tablist" aria-orientation="vertical" :aria-label="t('settings.title')">
+        <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          :data-category="tab.id"
+          type="button"
+          role="tab"
+          :aria-selected="active === tab.id"
+          :tabindex="active === tab.id ? 0 : -1"
+          @keydown="navigateTab($event,tab.id)"
+          :class="['settings__nav-item', { 'settings__nav-item--active': active === tab.id }]"
+          @click="selectTab(tab.id)"
+        >
+          <component :is="tab.icon" :size="15" class="settings__nav-icon" />
+          <span class="settings__nav-label">{{ st(tab.id) }}</span>
+        </button>
+      </nav>
 
-      <template #aside>
-        <nav ref="nav" class="settings__nav" role="tablist" aria-orientation="vertical" :aria-label="t('settings.title')">
-          <button
-            v-for="tab in tabs"
-            :key="tab.id"
-            :data-category="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="active === tab.id"
-            :tabindex="active === tab.id ? 0 : -1"
-            @keydown="navigateTab($event,tab.id)"
-            :class="['settings__nav-item', { 'settings__nav-item--active': active === tab.id }]"
-            @click="selectTab(tab.id)"
-          >
-            <component :is="tab.icon" :size="15" class="settings__nav-icon" />
-            <span class="settings__nav-label">{{ st(tab.id) }}</span>
-          </button>
-        </nav>
-      </template>
-    </CoSplitLayout>
+      <div ref="contentScroll" class="settings__content-scroll" tabindex="0" role="region" :aria-label="st(active)">
+        <div
+          ref="body"
+          class="settings__body"
+          :class="{
+            'settings-body--stack-controls': bodyWidth <= 720,
+            'settings-body--compact': bodyWidth <= 640,
+            'settings-body--narrow': bodyWidth <= 360,
+          }"
+        >
+          <!--
+            分类切换做一次短过渡：out-in 让旧分类先退场，避免两屏内容在切换瞬间叠加
+            出跳动的高度；时长复用视觉偏好令牌（用户关掉动画或系统要求减少动态效果时
+            令牌会被设成 0ms，过渡自然消失，不需要在这里再判一次）。
+          -->
+          <Transition name="settings-swap" mode="out-in">
+            <!-- 二级页自己负责加载（例如储存扫描），不等设置服务，避免整屏骨架拖延。 -->
+            <RouterView v-if="childPage" />
+            <div v-else :key="loaded ? active : 'loading'" class="settings__panel">
+              <CoSkeleton v-if="!loaded" variant="settings" :label="t('common.loading')" />
+              <GeneralTab v-else-if="active === 'general'" />
+              <DownloadTab v-else-if="active === 'download'" />
+              <TranslationTab v-else-if="active === 'translation'" />
+              <PrivacyTab v-else-if="active === 'privacy'" />
+              <UpdateTab v-else-if="active === 'update'" />
+              <LaunchTab v-else-if="active === 'launch'" />
+              <AppearanceTab v-else-if="active === 'appearance'" />
+              <ModulesTab v-else-if="active === 'modules'" />
+              <ComponentsTab v-else-if="active === 'components'" />
+              <AboutTab v-else />
+              <SettingsContributions :category="active" />
+            </div>
+          </Transition>
+        </div>
+      </div>
+    </div>
   </CoPage>
 </template>
 
 <style scoped>
-/* 手机保留原有纵向分类和 3:7 比例，只修正短视口内的滚动。 */
-.settings-layout--android :deep(.co-split__inner--start) {
-  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+.settings-layout {
+  display: grid;
+  /* Keep the vertical navigation, adjusting its share between a readable minimum and the wide-layout token. */
+  grid-template-columns: clamp(min(104px, 36%), 25%, var(--copper-subnav-w)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
 
-.settings-layout--android :deep(.co-split__inner--start .co-split__main) {
-  grid-area: 1 / 2;
-}
-
-.settings-layout--android :deep(.co-split__inner--start .co-split__aside) {
-  grid-area: 1 / 1;
-  position: sticky;
-  top: 0;
-  max-height: none;
-  overflow: visible;
-}
-
-.settings-layout--android .settings__nav {
-  flex-flow: column nowrap;
-  max-height: calc(100vh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
-  max-height: calc(100dvh - var(--copper-titlebar-h) - 2 * var(--copper-space-5));
+.settings__content-scroll,
+.settings__nav {
+  min-height: 0;
+  min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  /* Let keyboard focus outlines and surface shadows breathe without moving the columns. */
+  padding: 2px;
 }
 
-.settings-layout--android .settings__nav-item {
-  flex-shrink: 0;
-  width: 100%;
+.settings__content-scroll {
+  grid-area: 1 / 2;
 }
 
 .settings__body {
   min-width: 0;
+  width: 100%;
+  max-width: 840px;
+  margin-inline: auto;
 }
 
 .settings__panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
   min-width: 0;
+}
+
+.settings__panel > *,
+.settings__body > * {
+  width: 100%;
+  min-width: 0;
+  margin-inline: auto;
 }
 
 /* 进入：淡入 + 自下而上 6px；退出：淡出 + 上移 4px，比进入更快一档。 */
@@ -239,6 +233,7 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
 }
 
 .settings__nav {
+  grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -250,7 +245,8 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
   align-items: center;
   gap: var(--copper-space-2);
   width: 100%;
-  height: 36px;
+  min-height: 36px;
+  flex-shrink: 0;
   padding: 0 var(--copper-space-3);
   border: none;
   border-radius: var(--copper-radius-md);
@@ -286,19 +282,5 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-/* 分栏折叠后导航横排：竖排六项会在正文之前占掉一整屏高度。
- * 容器查询的参照是 CoSplitLayout 建立的内容区容器，不是窗口。 */
-@container (max-width: 760px) {
-  .settings__nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  .settings__nav-item {
-    width: auto;
-    flex: 0 0 auto;
-  }
 }
 </style>

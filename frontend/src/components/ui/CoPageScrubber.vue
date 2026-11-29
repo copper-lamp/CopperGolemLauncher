@@ -282,7 +282,7 @@ onBeforeUnmount(() => {
 }
 
 .co-ruler:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--copper-accent) 45%, transparent);
+  box-shadow: 0 0 0 2px var(--copper-accent);
 }
 
 /* 刻度：2px 宽、两端圆头；高度与颜色按「已过 / 未到」切换，过渡让尺子有呼吸感。 */
@@ -298,12 +298,12 @@ onBeforeUnmount(() => {
 
 .co-ruler__tick--passed {
   height: 20px;
-  background: color-mix(in srgb, var(--copper-text) 78%, transparent);
+  background: var(--copper-text);
 }
 
 .co-ruler__tick--future {
   height: 14px;
-  background: color-mix(in srgb, var(--copper-text) 22%, transparent);
+  background: var(--copper-text-secondary);
 }
 
 /* 当前那根：更宽更高、强调色实底。左右各让出 0.5px 抵消宽度差，不把邻居挤开。 */

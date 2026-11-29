@@ -2,7 +2,7 @@
 //!
 //! 真实对接 CurseForge API（base `https://api.curseforge.com`）。两类来源并存：
 //!
-//! - 行为包 / 材质包走 MC 基岩版（`gameId=78022`）；
+//! - 附加包 / 材质包 / 地图走 MC 基岩版（`gameId=78022`）；
 //! - 光影包走 Java 版（`gameId=432`，classId 6552），因为启动器的光影由 Arke
 //!   （Iris 系加载器）加载，Java 版光影包数量与质量远好于基岩版。
 //!
@@ -10,13 +10,12 @@
 //! `26.60`），Java 版是真正的大版本前缀（`1.21` 覆盖 `1.21.x`），所以版本列表也分两套。
 //!
 //! - API key 从设置 `content.curseforgeApiKey` 读取（缺失时返回友好错误）；
-//! - 类型 → classId 依 `/v1/categories` 实时解析并按名字匹配（参考 LeviLauncher），
-//!   解析结果缓存，命中频控友好；
+//! - 查询和项目徽标共享 `(gameId, classId)` 映射；`/v1/categories` 只用于标签，
+//!   子类别不能充当项目类型，文件后缀也不能充当项目类型；
 //! - 下载走 `/v1/mods/{id}/files` 的 `downloadUrl`，可投递到内核下载引擎。
 //!
-//! 纯解析函数与网络分离，便于单测覆盖（[`parse_mods`] 等）。
+//! 纯解析函数与网络分离，便于单测覆盖。
 
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
@@ -31,38 +30,42 @@ use super::model::{
     TYPE_BEHAVIOR_PACK, TYPE_SHADER, TYPE_TEXTURE_PACK, TYPE_WORLD,
 };
 
-/// CurseForge API 基址与 MC 基岩版 gameId（参考 LeviLauncher）。
+/// CurseForge 游戏和项目类 ID，取自 /v1/categories?gameId=…&classesOnly=true。
 const BASE_URL: &str = "https://api.curseforge.com";
-const GAME_ID: &str = "78022";
-/// CurseForge Bedrock Maps class (not the Java Worlds class).
+const BEDROCK_GAME_ID: i64 = 78022;
+const BEDROCK_ADDONS_CLASS_ID: i64 = 4984;
 const BEDROCK_MAPS_CLASS_ID: i64 = 6913;
-/// Java 版 gameId：光影包只取 Java 版资源（Arke 加载的是 Java 光影）。
-const JAVA_GAME_ID: &str = "432";
-/// Java 版「光影（Shaders）」类别 id。
-///
-/// 这个值是 CurseForge 的固定分类，不放进按名字解析的类别缓存：基岩版类别表里
-/// 同名类别是另一套 id，混用会把光影查询打到错误的分类上。
+const BEDROCK_TEXTURE_PACKS_CLASS_ID: i64 = 6929;
+const JAVA_GAME_ID: i64 = 432;
 const JAVA_SHADER_CLASS_ID: i64 = 6552;
-/// 类别 / 分类表缓存 TTL（秒）。
-const CATEGORY_CACHE_TTL_SECS: u64 = 0; // Persistent operation cache owns freshness; never re-stamp old provider values.
+
+/// 一张表同时定义请求的筛选项和项目响应的类型。Java 光影由 Arke 加载。
+const PROJECT_CLASSES: &[(&str, i64, i64)] = &[
+    (TYPE_BEHAVIOR_PACK, BEDROCK_GAME_ID, BEDROCK_ADDONS_CLASS_ID),
+    (TYPE_TEXTURE_PACK, BEDROCK_GAME_ID, BEDROCK_TEXTURE_PACKS_CLASS_ID),
+    (TYPE_WORLD, BEDROCK_GAME_ID, BEDROCK_MAPS_CLASS_ID),
+    (TYPE_SHADER, JAVA_GAME_ID, JAVA_SHADER_CLASS_ID),
+];
 /// 游戏版本列表缓存 TTL（秒）。
 const VERSIONS_CACHE_TTL_SECS: u64 = 0;
 
 /// 每请求最大条数（API 上限 50）。
 const PAGE_SIZE: usize = 40;
 
-/// 内容类型 → 类别名（用于从 categories 解析 classId）。
-fn class_name_for(ctype: &str) -> Option<&'static str> {
-    match ctype {
-        TYPE_BEHAVIOR_PACK => Some("Addons"),
-        TYPE_TEXTURE_PACK => Some("Texture Packs"),
-        _ => None,
-    }
+fn search_class(content_type: Option<&str>) -> (i64, Option<i64>) {
+    PROJECT_CLASSES
+        .iter()
+        .find(|&&(ty, _, _)| Some(ty) == content_type)
+        .map_or((BEDROCK_GAME_ID, None), |&(_, game_id, class_id)| {
+            (game_id, Some(class_id))
+        })
 }
 
-/// 光影包是否走 Java 版来源（决定 gameId / classId / 版本表）。
-fn is_java_shader(ctype: Option<&str>) -> bool {
-    ctype == Some(TYPE_SHADER)
+fn project_type(game_id: i64, class_id: i64) -> &'static str {
+    PROJECT_CLASSES
+        .iter()
+        .find(|&&(_, game, class)| (game, class) == (game_id, class_id))
+        .map_or("unknown", |&(ty, _, _)| ty)
 }
 
 /// Java 版光影子类别 → categoryId。
@@ -112,6 +115,8 @@ struct ModData {
     summary: String,
     #[serde(default)]
     download_count: i64,
+    #[serde(default)]
+    game_id: i64,
     #[serde(default)]
     class_id: i64,
     #[serde(default)]
@@ -293,35 +298,23 @@ struct MinecraftVersionEntry {
     version_string: String,
 }
 
-// ---------------------------------------------------------------- 类别缓存
+// ---------------------------------------------------------------- 基岩版标签
 
-
-struct CategoryCache {
-    id_by_name: HashMap<String, i64>,
-    type_by_id: HashMap<i64, String>,
-    fetched_at: std::time::Instant,
-}
-
-static CATEGORY_CACHE: OnceLock<Mutex<Option<CategoryCache>>> = OnceLock::new();
-
-/// 全部类别名（小写；前端用 `text-transform: capitalize` 呈现）。
-///
-/// CurseForge 侧没有独立的"标签"概念，列表的 categories 就是类别名，
-/// 所以平铺筛选栏直接用这份类别表。
-pub async fn tags(kernel: &KernelContext) -> Result<Vec<String>, KernelError> {
-    ensure_categories(kernel).await?;
-    let mut out: Vec<String> = category_cache()
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|cache| cache.id_by_name.keys().cloned().collect())
-        .unwrap_or_default();
-    out.sort();
+/// CurseForge 子类别名（小写；前端用 text-transform: capitalize 呈现）。
+pub async fn tags(
+    kernel: &KernelContext,
+    content_type: Option<&str>,
+) -> Result<Vec<String>, KernelError> {
+    let (_, class_id) = search_class(content_type);
+    let categories = bedrock_categories(kernel).await?;
+    let mut out: Vec<String> = categories
+        .iter()
+        .filter(|c| is_bedrock_tag(c, class_id))
+        .map(|c| c.name.to_lowercase())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
     Ok(out)
-}
-
-fn category_cache() -> &'static Mutex<Option<CategoryCache>> {
-    CATEGORY_CACHE.get_or_init(|| Mutex::new(None))
 }
 
 /// Java 版光影的固定标签（与 `java_shader_category_id` 的键一一对应）。
@@ -329,78 +322,32 @@ pub fn shader_tags() -> Vec<String> {
     vec!["Realistic".into(), "Fantasy".into(), "Vanilla".into()]
 }
 
-/// 类别名 → 内容类型（`class_name_for` 的反向）。
-fn content_type_by_class_name(name: &str) -> Option<&'static str> {
-    match name.to_lowercase().as_str() {
-        "addons" | "behavior packs" => Some(TYPE_BEHAVIOR_PACK),
-        "texture packs" => Some(TYPE_TEXTURE_PACK),
-        "shaders" => Some(TYPE_SHADER),
-        _ => None,
-    }
+fn is_bedrock_tag(category: &Category, class_id: Option<i64>) -> bool {
+    !category.is_class
+        && category.game_id == BEDROCK_GAME_ID
+        && category.class_id > 0
+        && class_id.is_none_or(|id| id == category.class_id)
 }
 
-/// 拉取 / 复用类别缓存。
-async fn ensure_categories(kernel: &KernelContext) -> Result<(), KernelError> {
-    if let Some(c) = category_cache().lock().unwrap().as_ref() {
-        if c.fetched_at.elapsed().as_secs() < CATEGORY_CACHE_TTL_SECS {
-            return Ok(());
-        }
-    }
-    let api_key = api_key(kernel)?;
-    let url = format!("{BASE_URL}/v1/categories?gameId={GAME_ID}");
+fn bedrock_category_id(categories: &[Category], class_id: Option<i64>, tag: &str) -> Option<i64> {
+    let tag = tag.to_lowercase();
+    categories
+        .iter()
+        .filter(|c| is_bedrock_tag(c, class_id) && c.name.to_lowercase() == tag)
+        .map(|c| c.id)
+        .min()
+}
+
+async fn bedrock_categories(kernel: &KernelContext) -> Result<Vec<Category>, KernelError> {
     let resp: CategoriesResponse = http::client()
-        .get(&url)
-        .header("x-api-key", api_key)
+        .get(format!("{BASE_URL}/v1/categories?gameId={BEDROCK_GAME_ID}"))
+        .header("x-api-key", api_key(kernel)?)
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-
-    let mut by_name = HashMap::new();
-    let mut by_id = HashMap::new();
-    for c in resp.data {
-        if let Some(ty) = content_type_by_class_name(&c.name) {
-            by_id.insert(c.id, ty.to_string());
-        }
-        by_name.insert(c.name.to_lowercase(), c.id);
-    }
-    *category_cache().lock().unwrap() = Some(CategoryCache {
-        id_by_name: by_name,
-        type_by_id: by_id,
-        fetched_at: std::time::Instant::now(),
-    });
-    Ok(())
-}
-
-/// 返回类别名 → id。
-async fn class_id_by_name(kernel: &KernelContext, name: &str) -> Result<Option<i64>, KernelError> {
-    ensure_categories(kernel).await?;
-    Ok(category_cache()
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|c| c.id_by_name.get(&name.to_lowercase()).copied()))
-}
-
-/// 返回类别 id → 内容类型。
-async fn content_type_for_class(
-    kernel: &KernelContext,
-    class_id: i64,
-) -> Result<Option<String>, KernelError> {
-    if class_id == BEDROCK_MAPS_CLASS_ID {
-        return Ok(Some(TYPE_WORLD.to_string()));
-    }
-    // Java 光影是固定 classId，不依赖（也不应该依赖）基岩版类别表。
-    if class_id == JAVA_SHADER_CLASS_ID {
-        return Ok(Some(TYPE_SHADER.to_string()));
-    }
-    ensure_categories(kernel).await?;
-    Ok(category_cache()
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|c| c.type_by_id.get(&class_id).cloned()))
+    Ok(resp.data)
 }
 
 // ---------------------------------------------------------------- API key
@@ -433,31 +380,15 @@ pub async fn list(
 ) -> Result<ContentListPage, KernelError> {
     let api_key = api_key(kernel)?;
     let page = query.page;
-    let java_shader = is_java_shader(query.content_type.as_deref());
-
-    // 类型 → classId（可选）。未指定类型则不过滤 class。
-    // 光影固定走 Java 版：gameId 换成 432，classId 固定 6552。
-    let class_id = if java_shader {
-        Some(JAVA_SHADER_CLASS_ID)
-    } else if query.content_type.as_deref() == Some(TYPE_WORLD) {
-        Some(BEDROCK_MAPS_CLASS_ID)
-    } else {
-        match query.content_type.as_deref() {
-            Some(ct) => match class_name_for(ct) {
-                Some(cls) => class_id_by_name(kernel, cls).await?,
-                None => Some(0),
-            },
-            None => Some(0),
-        }
-    };
-    let game_id = if java_shader { JAVA_GAME_ID } else { GAME_ID };
+    let (game_id, class_id) = search_class(query.content_type.as_deref());
+    let java_shader = game_id == JAVA_GAME_ID;
 
     let mut url = format!(
         "{BASE_URL}/v1/mods/search?gameId={game_id}&pageSize={PAGE_SIZE}&index={}",
         page * PAGE_SIZE as u32
     );
-    if class_id.is_some_and(|v| v > 0) {
-        url.push_str(&format!("&classId={}", class_id.unwrap_or(0)));
+    if let Some(class_id) = class_id {
+        url.push_str(&format!("&classId={class_id}"));
     }
     if let Some(s) = query.search.as_deref() {
         if !s.is_empty() {
@@ -473,7 +404,7 @@ pub async fn list(
             let category_id = if java_shader {
                 java_shader_category_id(tag)
             } else {
-                class_id_by_name(kernel, tag).await?
+                bedrock_category_id(&bedrock_categories(kernel).await?, class_id, tag)
             };
             if let Some(id) = category_id {
                 url.push_str(&format!("&categoryId={id}"));
@@ -499,17 +430,7 @@ pub async fn list(
         .await?;
 
     let total = resp.pagination.as_ref().map(|p| p.total_count.max(0) as u64).unwrap_or(0);
-    // 对未单独识别的 classId，使用查询类型或 `unknown` 兜底。
-    let content_type = match query.content_type.as_deref() {
-        Some(TYPE_SHADER) => TYPE_SHADER,
-        Some(ct) if class_name_for(ct).is_some() => ct,
-        _ => "unknown",
-    };
-    let items: Vec<ContentItem> = resp
-        .data
-        .iter()
-        .map(|m| mod_to_item(m, search_item_type(m.class_id, content_type)))
-        .collect();
+    let items = resp.data.iter().map(mod_to_item).collect();
     let has_more = resp.data.len() as u64 == PAGE_SIZE as u64
         && ((page + 1) * PAGE_SIZE as u32) < total as u32;
 
@@ -519,14 +440,6 @@ pub async fn list(
         total,
         total_pages: total.div_ceil(PAGE_SIZE as u64),
     })
-}
-
-fn search_item_type(class_id: i64, fallback: &str) -> &str {
-    if class_id == BEDROCK_MAPS_CLASS_ID {
-        TYPE_WORLD
-    } else {
-        fallback
-    }
 }
 
 /// 详情：项目信息 + 全部文件 + 游戏版本聚合。
@@ -552,16 +465,7 @@ pub async fn detail(kernel: &KernelContext, mod_id: i64) -> Result<ContentDetail
         .json()
         .await?;
 
-    let item = {
-        let ctype = if mod_resp.data.class_id > 0 {
-            content_type_for_class(kernel, mod_resp.data.class_id)
-                .await?
-                .unwrap_or_else(|| "unknown".to_string())
-        } else {
-            "unknown".to_string()
-        };
-        mod_to_item(&mod_resp.data, &ctype)
-    };
+    let item = mod_to_item(&mod_resp.data);
 
     let files: Vec<ContentFile> = files_resp.data.iter().map(file_to_model).collect();
     let game_versions = aggregate_game_versions(&files);
@@ -618,7 +522,7 @@ pub async fn game_versions(kernel: &KernelContext) -> Result<Vec<String>, Kernel
         }
     }
     let api_key = api_key(kernel)?;
-    let url = format!("{BASE_URL}/v1/games/{GAME_ID}/versions");
+    let url = format!("{BASE_URL}/v1/games/{BEDROCK_GAME_ID}/versions");
     let resp: GameVersionsResponse = http::client()
         .get(&url)
         .header("x-api-key", api_key)
@@ -744,8 +648,8 @@ fn strip_extension(name: &str) -> String {
     }
 }
 
-/// 把 CF 项目归一化为列表模型。`content_type` 为查询命中的类型。
-fn mod_to_item(m: &ModData, content_type: &str) -> ContentItem {
+/// 把 CF 项目的类归一化为市场类型。归档类型由安装流程独立识别。
+fn mod_to_item(m: &ModData) -> ContentItem {
     let categories: Vec<String> = m
         .categories
         .iter()
@@ -758,7 +662,7 @@ fn mod_to_item(m: &ModData, content_type: &str) -> ContentItem {
     ContentItem {
         id: format!("cf:{}", m.id),
         source: SOURCE_CURSEFORGE.to_string(),
-        content_type: content_type.to_string(),
+        content_type: project_type(m.game_id, m.class_id).into(),
         name: m.name.clone(),
         description: m.summary.clone(),
         author: m.authors.first().map(|a| a.name.clone()),
@@ -950,11 +854,58 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_maps_are_worlds_even_in_unfiltered_search() {
-        assert_eq!(search_item_type(6913, "unknown"), TYPE_WORLD);
-        assert_eq!(search_item_type(6929, TYPE_TEXTURE_PACK), TYPE_TEXTURE_PACK);
-        assert_eq!(class_name_for(TYPE_BEHAVIOR_PACK), Some("Addons"));
-        assert_eq!(content_type_by_class_name("Addons"), Some(TYPE_BEHAVIOR_PACK));
+    fn search_queries_use_the_verified_game_and_class_pairs() {
+        assert_eq!(search_class(Some(TYPE_BEHAVIOR_PACK)), (78022, Some(4984)));
+        assert_eq!(search_class(Some(TYPE_WORLD)), (78022, Some(6913)));
+        assert_eq!(search_class(Some(TYPE_TEXTURE_PACK)), (78022, Some(6929)));
+        assert_eq!(search_class(Some(TYPE_SHADER)), (432, Some(6552)));
+        assert_eq!(search_class(None), (78022, None));
+    }
+
+    #[test]
+    fn list_and_detail_classify_projects_independently_of_tags_and_archives() {
+        let raw = r#"{"data":[
+            {"id":1,"name":"Addon","gameId":78022,"classId":4984,
+             "categories":[{"id":4986,"name":"Maps","gameId":78022,"classId":4984}],
+             "latestFiles":[{"fileName":"addon.mcpack"}]},
+            {"id":2,"name":"Map","gameId":78022,"classId":6913,
+             "latestFiles":[{"fileName":"map-dependency.mcaddon"}]},
+            {"id":3,"name":"Textures","gameId":78022,"classId":6929},
+            {"id":4,"name":"Shader","gameId":432,"classId":6552},
+            {"id":5,"name":"Java World","gameId":432,"classId":17},
+            {"id":6,"name":"Missing class","gameId":78022},
+            {"id":7,"name":"Different game","gameId":432,"classId":6913},
+            {"id":8,"name":"Subcategory as class","gameId":78022,"classId":4986}
+        ]}"#;
+        let search: SearchResponse = serde_json::from_str(raw).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let expected = [
+            TYPE_BEHAVIOR_PACK, TYPE_WORLD, TYPE_TEXTURE_PACK, TYPE_SHADER,
+            "unknown", "unknown", "unknown", "unknown",
+        ];
+        for ((project, value), expected) in search.data.iter().zip(payload["data"].as_array().unwrap()).zip(expected) {
+            let detail: ModResponse = serde_json::from_value(serde_json::json!({"data": value})).unwrap();
+            assert_eq!(mod_to_item(project).content_type, expected);
+            assert_eq!(mod_to_item(&detail.data).content_type, expected);
+        }
+    }
+
+    #[test]
+    fn categories_distinguish_legacy_addon_tags_from_classes_with_the_same_name() {
+        let raw = r#"{"data":[
+            {"id":4986,"name":"Maps","gameId":78022,"classId":4984},
+            {"id":4987,"name":"Texture Packs","gameId":78022,"classId":4984},
+            {"id":6913,"name":"Maps","gameId":78022,"isClass":true},
+            {"id":6929,"name":"Texture Packs","gameId":78022,"isClass":true},
+            {"id":6914,"name":"Adventure","gameId":78022,"classId":6913}
+        ]}"#;
+        let resp: CategoriesResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(bedrock_category_id(&resp.data, Some(4984), "MAPS"), Some(4986));
+        assert_eq!(bedrock_category_id(&resp.data, Some(4984), "Texture Packs"), Some(4987));
+        assert_eq!(bedrock_category_id(&resp.data, Some(6913), "Maps"), None);
+        assert_eq!(bedrock_category_id(&resp.data, Some(6929), "Texture Packs"), None);
+        assert_eq!(bedrock_category_id(&resp.data, Some(6913), "Adventure"), Some(6914));
+        assert_eq!(bedrock_category_id(&resp.data, Some(4984), "Adventure"), None);
     }
 
     #[test]
@@ -1010,12 +961,13 @@ mod tests {
             name: "测试包".into(),
             summary: "desc".into(),
             download_count: 99,
-            class_id: 0,
+            game_id: BEDROCK_GAME_ID,
+            class_id: BEDROCK_ADDONS_CLASS_ID,
             categories: vec![Category {
                 id: 1,
                 name: "GUI".into(),
                 slug: "gui".into(),
-                class_id: 0,
+                class_id: BEDROCK_ADDONS_CLASS_ID,
                 is_class: false,
                 game_id: 78022,
             }],
@@ -1038,7 +990,7 @@ mod tests {
                 mod_id: 123,
             }],
         };
-        let item = mod_to_item(&m, TYPE_BEHAVIOR_PACK);
+        let item = mod_to_item(&m);
         assert_eq!(item.id, "cf:123");
         assert_eq!(item.author.as_deref(), Some("作者"));
         assert_eq!(item.latest_version, "v2");
@@ -1173,6 +1125,7 @@ mod tests {
             name: String::new(),
             summary: String::new(),
             download_count: 0,
+            game_id: 0,
             class_id: 0,
             categories: vec![],
             authors: vec![],

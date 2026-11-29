@@ -10,8 +10,8 @@
 //   本来就未知，编一个假数字不如如实呈现（详见 content-download/listStore.ts）。
 //   调用方也可以直接传权威总数，组件对两种语义一视同仁。
 //
-// 窄屏降级：`html[data-form-factor="mobile"]` 下隐藏整条页码序列，只留
-// 「上一页 / 第 X / N 页 / 下一页」——一屏 7 个页码位在手机上会把整个页脚挤成两行。
+// 面包屑形态在 `html[data-form-factor="mobile"]` 下退化为「上一页 / 第 X / N 页 / 下一页」。
+// 圆形形态直接根据容器宽度调整页码槽位，无需额外的文字按钮。
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ChevronRight } from "@lucide/vue";
@@ -37,8 +37,8 @@ const props = withDefaults(
     /** 翻页中：禁用所有跳转，但不隐藏控件（避免布局跳动）。 */
     loading?: boolean;
     /**
-     * 紧凑形态：隐藏面包屑页码序列，只保留「上一页 / 下一页」。
-     * 用于宽度有限的容器（右栏、抽屉），与移动端降级共用同一套结构。
+     * 面包屑的紧凑形态：隐藏页码序列，只保留「上一页 / 下一页」。
+     * 与移动端的面包屑降级共用同一套结构。
      */
     compact?: boolean;
     /**
@@ -207,7 +207,7 @@ function go(target: number) {
     </p>
 
     <!-- 窄屏形态：页码序列塞不下，只留前后翻页 + 当前页 -->
-    <div class="co-pager__compact">
+    <div v-if="shape === 'crumb'" class="co-pager__compact">
       <button
         class="co-pager__step"
         :disabled="!canPrev"
@@ -391,7 +391,7 @@ function go(target: number) {
     color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.co-pager__circle:hover:not(:disabled) {
+.co-pager__circle:hover:not(:disabled):not(.co-pager__circle--current) {
   background: var(--copper-surface-3);
   color: var(--copper-text);
 }

@@ -45,8 +45,8 @@
   "sortNameAsc": "名称（A→Z）",
   "sortUpdatedDesc": "最近更新",
   "badge": {
-    "behavior_pack": "mcaddon",
-    "texture_pack": "mcpack",
+    "behavior_pack": "附加包",
+    "texture_pack": "材质包",
     "world": "地图",
     "shader": "Arke",
     "ll_mod": "LeviLamina",

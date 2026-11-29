@@ -80,6 +80,8 @@ const { isMobile, isLandscape, isAndroid } = usePlatform();
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* Allow the vertical shell to size the main area above MobileNav. */
+  min-height: 0;
 }
 
 .app-content {
