@@ -14,6 +14,7 @@ use crate::registry::sandbox::ModuleSandbox;
 use crate::services::account::AccountService;
 use crate::services::database::DatabaseService;
 use crate::services::download::DownloadService;
+use crate::services::github_proxy::GithubProxyService;
 use crate::services::i18n::I18nService;
 use crate::services::llm::LlmConfigService;
 use crate::services::paths::Paths;
@@ -35,6 +36,8 @@ pub struct KernelContext {
     i18n: Arc<I18nService>,
     theme: Arc<ThemeService>,
     tips: Arc<TipsService>,
+    /// GitHub 统一加速：更新检查 / 元数据 / 文档 / LIP / 下载队列共用。
+    github_proxy: Arc<GithubProxyService>,
         download: Arc<DownloadService>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
@@ -61,6 +64,7 @@ impl KernelContext {
         i18n: Arc<I18nService>,
         theme: Arc<ThemeService>,
         tips: Arc<TipsService>,
+        github_proxy: Arc<GithubProxyService>,
         download: Arc<DownloadService>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
@@ -81,6 +85,7 @@ impl KernelContext {
             i18n,
             theme,
             tips,
+            github_proxy,
             download,
             account,
             window,
@@ -132,6 +137,11 @@ impl KernelContext {
     /// 加载提示（内核通用能力，模块经命令层取用）。
     pub fn tips(&self) -> &Arc<TipsService> {
         &self.tips
+    }
+
+    /// GitHub 统一加速服务（代理候选链 / 测速 / 地区默认）。
+    pub fn github_proxy(&self) -> &Arc<GithubProxyService> {
+        &self.github_proxy
     }
 
     pub fn download(&self) -> &Arc<DownloadService> {

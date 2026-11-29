@@ -28,20 +28,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::KernelError;
+use crate::services::github_proxy::GithubProxyService;
 
 /// lip 包引用基址（安装时下发的完整引用：`owner/repo#variant`）。
 pub const LEVILAMINA_CLIENT_PACKAGE_REF: &str = "github.com/LiteLDev/LeviLamina#client";
 
-/// 版本库镜像，按下标顺序尝试；前两个已实测可达（2026-10-04）。
-///
-/// 顺序沿用清单源的同一套经验：jsdelivr 的两个域名国内可达；github 直连被墙、代理镜像
-/// 经常 302 后不给内容，因此垫底而不是删掉——它们只是慢，不是永远不可达。
-const VERSION_DB_URLS: [&str; 4] = [
-    "https://fastly.jsdelivr.net/gh/LiteLDev/levilamina-client-version-db@main/v2/version-db.json",
-    "https://cdn.jsdelivr.net/gh/LiteLDev/levilamina-client-version-db@main/v2/version-db.json",
-    "https://github.bibk.top/LiteLDev/levilamina-client-version-db/raw/refs/heads/main/v2/version-db.json",
-    "https://raw.githubusercontent.com/LiteLDev/levilamina-client-version-db/refs/heads/main/v2/version-db.json",
-];
+/// 版本库事实源。具体走直连还是镜像由 [`GithubProxyService::candidates_for`] 决定，
+/// 这里不再维护第二套固定镜像表，避免设置里的代理开关被绕过。
+const VERSION_DB_URL: &str =
+    "https://raw.githubusercontent.com/LiteLDev/levilamina-client-version-db/refs/heads/main/v2/version-db.json";
 
 /// 一个可选加载器版本（前端下拉项）。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -61,8 +56,17 @@ pub struct LoaderCatalog {
 
 impl LoaderCatalog {
     /// 拉取加载器版本库（带 TTL 缓存；刷新失败时回退陈旧缓存）。
-    pub async fn load(cache_root:&std::path::Path) -> Result<Self, KernelError> {
-        crate::services::metadata_cache::load(cache_root,"levilamina-client-version-db/v2/windows/und/all",crate::services::metadata_cache::GAME_REFRESH,fetch).await
+    pub async fn load(
+        cache_root: &std::path::Path,
+        github_proxy: &GithubProxyService,
+    ) -> Result<Self, KernelError> {
+        crate::services::metadata_cache::load(
+            cache_root,
+            "levilamina-client-version-db/v2/windows/und/all",
+            crate::services::metadata_cache::GAME_REFRESH,
+            || fetch(github_proxy),
+        )
+        .await
     }
 
     /// 该游戏版本是否至少有一个可用加载器（列表页徽标据此显示）。
@@ -191,11 +195,11 @@ fn loader_range_matches(loader: &str, expression: &str) -> bool {
 // ---------------------------------------------------------------- 拉取与解析
 
 /// 多镜像拉取并解析版本库；全部镜像失败才返回错误。
-async fn fetch() -> Result<LoaderCatalog, KernelError> {
+async fn fetch(github_proxy: &GithubProxyService) -> Result<LoaderCatalog, KernelError> {
     let client = crate::services::http_client::client_builder(Duration::from_secs(15)).build()?;
     let mut last_err: Option<KernelError> = None;
-    for url in VERSION_DB_URLS {
-        match client.get(url).send().await {
+    for url in github_proxy.candidates_for(VERSION_DB_URL) {
+        match client.get(&url).send().await {
             Ok(response) if response.status().is_success() => match response.json::<Value>().await {
                 Ok(json) => return Ok(parse(&json)),
                 Err(error) => {

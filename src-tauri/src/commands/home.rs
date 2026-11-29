@@ -313,7 +313,7 @@ pub fn home_clients_list(
 pub async fn home_client_catalog(
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<Vec<client_catalog::ClientCatalogEntry>> {
-    client_catalog::list(&kernel.paths().data_dir())
+    client_catalog::list(&kernel.paths().data_dir(), kernel.github_proxy())
         .await
         .map_err(into_command_error)
 }
@@ -329,6 +329,7 @@ pub async fn home_client_install(
         kernel.paths(),
         kernel.db(),
         kernel.events(),
+        kernel.github_proxy(),
         &id,
         name.as_deref(),
     )

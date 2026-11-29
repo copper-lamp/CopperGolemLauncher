@@ -72,12 +72,18 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         SettingsService::new(db.clone(), events.clone(), Default::default())
             .expect("创建设置服务"),
     );
+    let github_proxy = Arc::new(crate::services::github_proxy::GithubProxyService::new(
+        settings.clone(),
+        events.clone(),
+        &paths,
+    ));
     let download = Arc::new(DownloadService::new(
         2,
         runtime.handle().clone(),
         paths.clone(),
         db.clone(),
         events.clone(),
+        github_proxy.clone(),
     ));
     let account = Arc::new(AccountService::new(
         db.clone(),
@@ -91,6 +97,7 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         paths,
         settings,
         download,
+        github_proxy,
         account,
         store_http: Arc::new(
             crate::services::http_client::client_builder(Duration::from_secs(40))

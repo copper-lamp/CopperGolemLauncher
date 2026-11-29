@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod game_prerequisites;
+pub mod github_proxy;
 pub mod system_runtime;
 pub mod database;
 pub mod download;

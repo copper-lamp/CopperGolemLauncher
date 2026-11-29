@@ -10,6 +10,7 @@ use crate::error::KernelError;
 use crate::modules::home::client::{self, ClientView};
 use crate::registry::events::EventBus;
 use crate::services::database::DatabaseService;
+use crate::services::github_proxy::GithubProxyService;
 use crate::services::paths::Paths;
 
 const LATITE_ASSET: &str = "Latite.dll";
@@ -41,27 +42,57 @@ struct Asset {
     size: u64,
 }
 
-pub async fn list(cache_root: &std::path::Path) -> Result<Vec<ClientCatalogEntry>, KernelError> {
+pub async fn list(
+    cache_root: &std::path::Path,
+    github_proxy: &GithubProxyService,
+) -> Result<Vec<ClientCatalogEntry>, KernelError> {
     crate::services::metadata_cache::load(
         cache_root,
         CACHE_KEY,
         crate::services::metadata_cache::CONTENT_REFRESH,
-        fetch_catalog,
+        || fetch_catalog(github_proxy),
     )
     .await
 }
 
-async fn fetch_catalog() -> Result<Vec<ClientCatalogEntry>, KernelError> {
+async fn fetch_catalog(
+    github_proxy: &GithubProxyService,
+) -> Result<Vec<ClientCatalogEntry>, KernelError> {
     let http = crate::services::http_client::client_builder(Duration::from_secs(15))
         .user_agent(concat!("CopperGolem/", env!("CARGO_PKG_VERSION")))
         .build()?;
-    let release: Release = http
-        .get(GITHUB_API)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let mut release: Option<Release> = None;
+    let mut last_error: Option<KernelError> = None;
+    for url in github_proxy.candidates_for(GITHUB_API) {
+        match http.get(&url).send().await {
+            Ok(response) if response.status().is_success() => {
+                match response.json::<Release>().await {
+                    Ok(value) => {
+                        release = Some(value);
+                        break;
+                    }
+                    Err(error) => {
+                        log::warn!("[home] 客户端目录解析失败 {url}: {error}");
+                        last_error = Some(error.into());
+                    }
+                }
+            }
+            Ok(response) => {
+                log::warn!("[home] 客户端目录 HTTP {} ({url})", response.status());
+                last_error = Some(KernelError::Config(format!(
+                    "客户端目录 HTTP {}",
+                    response.status()
+                )));
+            }
+            Err(error) => {
+                log::warn!("[home] 客户端目录请求失败 {url}: {error}");
+                last_error = Some(error.into());
+            }
+        }
+    }
+    let release = release.ok_or_else(|| {
+        last_error.unwrap_or_else(|| KernelError::Config("客户端目录拉取失败".into()))
+    })?;
     let asset = release
         .assets
         .iter()
@@ -98,11 +129,12 @@ pub async fn install(
     paths: &Paths,
     db: &DatabaseService,
     events: &EventBus,
+    github_proxy: &GithubProxyService,
     id: &str,
     name: Option<&str>,
 ) -> Result<ClientView, KernelError> {
     client::ensure_supported()?;
-    let entries = list(&paths.data_dir()).await?;
+    let entries = list(&paths.data_dir(), github_proxy).await?;
     let entry = entries
         .into_iter()
         .find(|entry| entry.id == id)
@@ -116,7 +148,25 @@ pub async fn install(
         .user_agent(concat!("CopperGolem/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()?;
-    let response = http.get(&entry.source_url).send().await?.error_for_status()?;
+    let mut response = None;
+    let mut last_error: Option<KernelError> = None;
+    for url in github_proxy.candidates_for(&entry.source_url) {
+        match http.get(&url).send().await {
+            Ok(candidate) if candidate.status().is_success() => {
+                response = Some(candidate);
+                break;
+            }
+            Ok(candidate) => {
+                last_error = Some(KernelError::Config(format!(
+                    "客户端资产 HTTP {}",
+                    candidate.status()
+                )));
+            }
+            Err(error) => last_error = Some(error.into()),
+        }
+    }
+    let response = response
+        .ok_or_else(|| last_error.unwrap_or_else(|| KernelError::Config("客户端资产下载失败".into())))?;
     if response.content_length().is_some_and(|length| length == 0 || length > MAX_DOWNLOAD_BYTES) {
         return Err(KernelError::Config("客户端资产体积异常".into()));
     }

@@ -3,7 +3,7 @@
 //! 这是 [cgl-libs](../../../docs/cgl-libs.md) 2.9 在内核侧的落地实现，链路为：
 //!
 //! ```text
-//! index.json       → 拉取（索引层固定三镜像）→ sha256 校验（.sha256 摘要 + 多镜像共识）→ 缓存
+//! index.json       → 拉取（按 GitHub 代理设置选路）→ sha256 校验（.sha256 摘要 + 多镜像共识）→ 缓存
 //!   → modules/_index.json → 校验 sha256 → 得到分片清单
 //!   → 按需拉取分片        → 校验 sha256 → 合并进本地缓存
 //!   → 与 ModuleRegistry::list() 的本地模块按 id 关联（由前端完成）
@@ -17,7 +17,7 @@
 //! | 索引/分片/资产三级 sha256，缺摘要即拒绝 | 2.5 规则 1 |
 //! | 防降级：`generated_at` 回退且 `repo_commit` 不同 → 拒绝并保留缓存 | 2.5 规则 3 |
 //! | `schema_version` 高于支持值 → 硬拒绝，不尽力解析 | 2.5 规则 4 / 3.1 |
-//! | 索引层固定镜像，不走用户配置的第三方镜像 | 2.6 |
+//! | 索引层经 GitHub 代理服务选路；传输可换，签名与摘要校验不放松 | 2.6 / GitHub代理.md |
 //! | 镜像连续失败 3 次 → 本次会话排到最后 | 2.6 |
 //! | `trust/anchor.json` 永不因缓存清理删除 | 2.9.2 |
 //! | 降级必须在状态里可见，不得"降级到看起来正常" | 2.9.6 |
@@ -47,6 +47,7 @@ use serde::Serialize;
 use crate::error::KernelError;
 use crate::registry::manifest::SUPPORTED_API_VERSIONS;
 use crate::services::paths::Paths;
+use crate::services::github_proxy::GithubProxyService;
 use crate::services::settings::SettingsService;
 
 use anchor::TrustAnchor;
@@ -118,7 +119,7 @@ pub struct RegistryStatusView {
     pub using_last_known_good: bool,
     /// 当前生效的通道过滤（`registry.channel`）。
     pub channel_filter: String,
-    /// 当前生效的资产层镜像偏好（`download.mirror`）。注意索引层固定走内置三段镜像。
+    /// 当前生效的资产层镜像偏好（`download.mirror`）。索引层不受它影响，走 GitHub 代理设置。
     pub mirror_preference: String,
     /// 本次会话内被降权（连续失败 >= 3）的镜像地址。
     pub demoted_mirrors: Vec<String>,
@@ -307,6 +308,8 @@ struct SessionState {
 pub struct RegistryService {
     paths: RegistryPaths,
     settings: Arc<SettingsService>,
+    /// GitHub 统一加速：索引 / 分片 / 签名文件都经候选链，验签规则不放松。
+    github_proxy: Arc<GithubProxyService>,
     signer: SignatureVerifier,
     session: Mutex<SessionState>,
     /// 最近一次索引装载结果（内存态，供 `registry_status` 与列表接口复用）。
@@ -328,10 +331,15 @@ struct LoadedIndex {
 
 impl RegistryService {
     /// 构造服务。`settings` 用于读取 `download.mirror` 与 `registry.channel`。
-    pub fn new(settings: Arc<SettingsService>, paths: &Paths) -> Self {
+    pub fn new(
+        settings: Arc<SettingsService>,
+        paths: &Paths,
+        github_proxy: Arc<GithubProxyService>,
+    ) -> Self {
         Self {
             paths: RegistryPaths::new(paths),
             settings,
+            github_proxy,
             signer: SignatureVerifier::new(),
             session: Mutex::new(SessionState::default()),
             last_index: Mutex::new(None),
@@ -432,7 +440,7 @@ impl RegistryService {
             }
         }
 
-        // 2) 网络拉取（索引层固定三镜像 + 条件请求）。
+        // 2) 网络拉取（索引层按 GitHub 代理设置选路 + 条件请求）。
         // 先把结果绑定到局部变量再 match：避免 scrutinee 的临时借用与分支内
         // 对 `meta` 的写入（304 分支刷新 fetched_at）发生借用冲突。
         let fetched = self.fetch_index_from_mirrors(&meta).await;
@@ -472,8 +480,14 @@ impl RegistryService {
                     Some(text) => self.signer.verify_index(&bytes, &text),
                     None => self.signer.verify_index(&bytes, ""),
                 };
-                if outcome.should_reject() {
-                    log::error!("registry 索引 minisign 验签失败，拒绝该数据");
+                // 索引可经第三方代理传输后，"缺签名"不能再放行：代理有能力剥离
+                // 或替换签名文件。只有真正 Verified 才接受，NotConfigured /
+                // SignatureMissing / Failed 一律拒绝（宁可不可用，不可无签名信任）。
+                if !outcome.status().is_verified() {
+                    log::error!(
+                        "registry 索引未通过 minisign 验签（{}），拒绝该数据",
+                        outcome.status().message_key()
+                    );
                     self.set_fault(Some(IndexFault::SignatureFailed));
                     return self.fallback(IndexFault::SignatureFailed).await;
                 }
@@ -581,15 +595,16 @@ impl RegistryService {
         ))
     }
 
-    /// 拉取 `index.json`：索引层固定三镜像 + 多镜像 `index.json.sha256` 共识 + 条件请求。
+    /// 拉取 `index.json`：GitHub 代理候选链 + 多镜像 `index.json.sha256` 共识 + 条件请求。
     async fn fetch_index_from_mirrors(&self, meta: &IndexMeta) -> Result<FetchIndex, IndexFault> {
         let client = self.build_client().map_err(|e| {
             log::error!("registry HTTP 客户端构建失败: {e}");
             IndexFault::NetworkUnreachable
         })?;
 
-        // 仓库最新 commit 未知时，jsdelivr 退化为 @main（仍有三条入口）。
-        let candidates = mirror::index_mirrors("main");
+        // 拉取最新索引时 commit 未知，jsdelivr 退化为 @main（仍有多条入口）。
+        // 候选链由 GitHub 代理服务生成：按测速排序的镜像 + 原始地址，jsDelivr 兜底。
+        let candidates = self.github_proxy.registry_candidates("index.json", "main");
 
         // 3a) 多镜像锚点摘要求共识（文档 2.5 规则 2：`.sha256` 提供轻量比对）。
         let mut anchor_digests = Vec::new();
@@ -717,7 +732,7 @@ impl RegistryService {
     /// 拉取 `index.json.minisig`（尽力而为；缺失时返回 `None`，由验签器如实归类）。
     async fn fetch_signature_file(&self, commit: &str) -> Option<String> {
         let client = self.build_client().ok()?;
-        for url in mirror::repo_file_mirrors("index.json.minisig", commit) {
+        for url in self.github_proxy.registry_candidates("index.json.minisig", commit) {
             if let Ok(resp) = client.get(&url).send().await {
                 if resp.status().is_success() {
                     if let Ok(text) = resp.text().await {
@@ -889,11 +904,21 @@ impl RegistryService {
 
         let client = self.build_client().map_err(|_| IndexFault::NetworkUnreachable)?;
         let demoted = |url: &str| self.is_demoted(url);
-        let order = mirror::order_candidates(&entry.urls, demoted);
+        // 索引条目里的地址可能是 GitHub 原始地址或 jsDelivr；逐条展开成代理候选链，
+        // 让元数据分片也享受统一加速。非 GitHub 地址展开结果仍是自身。
+        let mut urls: Vec<String> = Vec::new();
+        for url in &entry.urls {
+            for candidate in self.github_proxy.candidates_for(url) {
+                if !urls.contains(&candidate) {
+                    urls.push(candidate);
+                }
+            }
+        }
+        let order = mirror::order_candidates(&urls, demoted);
         let mut last_fault = IndexFault::NetworkUnreachable;
 
         for idx in order {
-            let Some(url) = entry.urls.get(idx) else {
+            let Some(url) = urls.get(idx) else {
                 continue;
             };
             match client.get(url).send().await {
@@ -996,13 +1021,15 @@ impl RegistryService {
                 continue;
             }
             let entry = index.entry_by_path(&shard.path).cloned().unwrap_or_else(|| {
-                // 索引中没有显式列出该分片：按标准 URL 模板构造候选地址（索引层固定镜像）。
+                // 索引中没有显式列出该分片：按标准 URL 模板构造候选地址（GitHub 代理链）。
                 model::RegistryEntry {
                     kind: IndexEntryKind::ModuleShard,
                     path: shard.path.clone(),
                     sha256: shard.sha256.clone(),
                     size: shard.size,
-                    urls: mirror::repo_file_mirrors(&shard.path, &index.repo_commit),
+                    urls: self
+                        .github_proxy
+                        .registry_candidates(&shard.path, &index.repo_commit),
                     cache_ttl_sec: 0,
                 }
             });

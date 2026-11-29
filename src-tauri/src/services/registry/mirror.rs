@@ -1,58 +1,18 @@
-//! 镜像层策略：索引层固定镜像、资产层按 `download.mirror` 重排、会话内失败自愈。
+//! 镜像层策略：索引层经 GitHub 代理服务选路、资产层按 `download.mirror` 重排、会话内失败自愈。
 //!
 //! 依据 [cgl-libs](../../../docs/cgl-libs.md) 2.6：
 //!
-//! - **索引层**（`index.json` 及其指向的 cgl-libs 内文件）固定走 GitHub raw + jsdelivr + gh-proxy
-//!   三段，**绝不**走用户在设置里配置的第三方镜像——索引是所有内容的信任锚，
-//!   不能被不可信第三方镜像替换。因此 [`index_mirrors`] 返回的是内置常量。
+//! - **索引层**（`index.json` 及其指向的 cgl-libs 内文件）的地址由
+//!   [`GithubProxyService::registry_candidates`](crate::services::github_proxy::GithubProxyService::registry_candidates)
+//!   生成：GitHub 代理节点、原始地址、jsDelivr。传输可以换，但索引必须通过
+//!   minisign 验签、多镜像摘要共识与分片 sha256 校验，因此第三方代理无法
+//!   在不被察觉的情况下替换内容。
 //! - **资产层**（安装包、图标）遵循 `download.mirror`：`auto` 按声明顺序；
 //!   具体镜像名则把匹配该镜像域名的地址提前（顺序调整只影响速度，不影响安全，因为有 sha256 锚定）。
 //! - **镜像自愈**：每个镜像记录"最近连续失败次数"，连续失败 3 次后在**本次会话内**排到最后；
 //!   会话结束清零、不持久化（避免长期网络环境变化后错误地永久跳过可用镜像）。
 
 use crate::services::registry::model::RegistryEntry;
-
-/// 索引层主入口文件名。客户端唯一硬编码的仓库路径。
-pub const INDEX_PATH_IN_REPO: &str = "index.json";
-
-/// 索引层固定镜像模板（三段，顺序即优先级）。
-///
-/// 与文档 2.8.4 的 CI 生成模板一致：jsdelivr 使用**固定 commit** 以利用其不可变缓存
-/// （因此运行时模板里的 `{commit}` 由索引自身声明的 `repo_commit` 填充），
-/// gh-proxy 与 raw 使用 `main` 分支以保证最新。
-pub const INDEX_MIRROR_TEMPLATES: [&str; 3] = [
-    "https://cdn.jsdelivr.net/gh/copper-lamp/cgl-libs@{commit}/{path}",
-    "https://gh-proxy.com/https://raw.githubusercontent.com/copper-lamp/cgl-libs/refs/heads/main/{path}",
-    "https://raw.githubusercontent.com/copper-lamp/cgl-libs/refs/heads/main/{path}",
-];
-
-/// 生成 `index.json` 的候选地址（索引层，固定三段，与用户设置无关）。
-///
-/// `commit` 为空时（尚未拉到索引，无法得知 commit）jsdelivr 退化为 `main`，
-/// 保证任何情况下都至少有一条可用入口。
-pub fn index_mirrors(commit: &str) -> Vec<String> {
-    let commit = if commit.trim().is_empty() { "main" } else { commit.trim() };
-    INDEX_MIRROR_TEMPLATES
-        .iter()
-        .map(|t| {
-            t.replace("{commit}", commit)
-                .replace("{path}", INDEX_PATH_IN_REPO)
-        })
-        .collect()
-}
-
-/// 生成仓库内任意文件的索引层候选地址（用于 `index.json.sha256`、分片等）。
-pub fn repo_file_mirrors(path: &str, commit: &str) -> Vec<String> {
-    let path = path.trim().trim_start_matches('/');
-    let commit = if commit.trim().is_empty() { "main" } else { commit.trim() };
-    INDEX_MIRROR_TEMPLATES
-        .iter()
-        .map(|t| {
-            t.replace("{commit}", commit)
-                .replace("{path}", path)
-        })
-        .collect()
-}
 
 /// 连续失败达到该次数后，本会话内把镜像排到最后（文档 2.6）。
 pub const MIRROR_FAILURE_THRESHOLD: u32 = 3;
@@ -185,32 +145,6 @@ mod tests {
     use super::*;
     use crate::services::registry::model::ModuleAsset;
 
-    #[test]
-    fn index_mirrors_are_fixed_and_do_not_follow_user_setting() {
-        let urls = index_mirrors("7f3c1ab9e4d2b6c8a0f5e1d3c7b9a2f4e6d8c0b1");
-        assert_eq!(urls.len(), 3, "索引层固定三段");
-        assert!(urls[0].contains("cdn.jsdelivr.net"));
-        assert!(urls[0].contains("7f3c1ab9e4d2b6c8a0f5e1d3c7b9a2f4e6d8c0b1"));
-        assert!(urls[0].ends_with("/index.json"));
-        assert!(urls[1].contains("gh-proxy.com"));
-        assert!(urls[2].starts_with("https://raw.githubusercontent.com/"));
-        // 不含任何用户可配置的第三方镜像域名。
-        for u in &urls {
-            assert!(!u.contains("gitcode"), "索引层不得走用户配置的第三方镜像");
-        }
-
-        // commit 未知时退化为 main，仍有三条入口。
-        let fallback = index_mirrors("");
-        assert_eq!(fallback.len(), 3);
-        assert!(fallback[0].ends_with("/index.json"));
-        assert!(!fallback[0].contains("{commit}"));
-
-        // 仓库内任意文件的地址生成。
-        let sha = repo_file_mirrors("/index.json.sha256", "abc123");
-        assert_eq!(sha.len(), 3);
-        assert!(sha[0].contains("abc123/index.json.sha256"));
-        assert!(sha[1].ends_with("/index.json.sha256"));
-    }
 
     #[test]
     fn mirror_failure_streak_demotes_after_three_failures() {

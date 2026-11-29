@@ -8,6 +8,7 @@ import { Eye, EyeOff } from "@lucide/vue";
 
 import SettingSection from "./SettingSection.vue";
 import SettingRow from "./SettingRow.vue";
+import GithubProxySection from "./GithubProxySection.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import CoSelect from "../../components/ui/CoSelect.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
@@ -212,7 +213,7 @@ onMounted(loadLlmModels);
 
     </SettingSection>
 
-
+    <GithubProxySection />
 
     <SettingSection title-key="settings.general.llm">
       <div class="general-tab__llm">

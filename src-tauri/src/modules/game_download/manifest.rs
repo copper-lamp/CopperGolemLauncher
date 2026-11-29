@@ -19,17 +19,10 @@ use crate::modules::content_download::loader_catalog;
 
 use super::installer::Ctx;
 
-/// 版本库镜像源，按下标顺序依次尝试，前面可达即成功。
-/// 已实测（2026-09-06）可达：fastly.jsdelivr、gh-proxy.com、cdn.jsdelivr、ghproxy.cn。
-/// 不可达（勿排前）：github 直连（被墙）、gitcode（raw 域名已失效）、github.bibk.top（404）。
-const MANIFEST_URLS: [&str; 6] = [
-    "https://fastly.jsdelivr.net/gh/LiteLDev/minecraft-windows-gdk-version-db@main/historical_versions.json",
-    "https://gh-proxy.com/https://raw.githubusercontent.com/LiteLDev/minecraft-windows-gdk-version-db/refs/heads/main/historical_versions.json",
-    "https://cdn.jsdelivr.net/gh/LiteLDev/minecraft-windows-gdk-version-db@main/historical_versions.json",
-    "https://ghproxy.cn/https://raw.githubusercontent.com/LiteLDev/minecraft-windows-gdk-version-db/refs/heads/main/historical_versions.json",
-    "https://raw.githubusercontent.com/LiteLDev/minecraft-windows-gdk-version-db/refs/heads/main/historical_versions.json",
-    "https://raw.gitcode.com/dreamguxiang/minecraft-windows-gdk-version-db/raw/main/historical_versions.json",
-];
+/// 版本清单事实源。镜像顺序统一由 [`crate::services::github_proxy::GithubProxyService`]
+/// 生成，这里不再维护第二套固定镜像表。
+const MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/LiteLDev/minecraft-windows-gdk-version-db/refs/heads/main/historical_versions.json";
 
 /// 版本类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -235,20 +228,13 @@ pub async fn load_manifest(ctx: &Ctx, _refresh: bool) -> Result<HistoricalVersio
     ).await
 }
 
-/// 网络拉取清单（多镜像，内置换序）。
+/// 网络拉取清单（候选链由 GitHub 代理服务按设置生成）。
 pub async fn fetch_manifest(ctx: &Ctx) -> Result<HistoricalVersions, KernelError> {
-    // 统一按内置 order 顺序尝试，镜像间自动 fallback。
-    let _mirror = ctx
-        .settings
-        .get_or("download.mirror", "auto".to_string());
-    let order: Vec<usize> = (0..MANIFEST_URLS.len()).collect();
-
     let client = crate::services::http_client::client_builder(Duration::from_secs(15)).build()?;
 
     let mut last_err: Option<KernelError> = None;
-    for idx in order {
-        let url = MANIFEST_URLS.get(idx).copied().unwrap_or("");
-        match client.get(url).send().await {
+    for url in ctx.github_proxy.candidates_for(MANIFEST_URL) {
+        match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let bytes = match resp.bytes().await {
                     Ok(b) => b,

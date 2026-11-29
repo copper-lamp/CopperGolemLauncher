@@ -403,6 +403,39 @@ fn borrowed_java_vm() -> Result<JavaVM, String> {
     unsafe { JavaVM::from_raw(reference.get_java_vm_pointer()) }
         .map_err(|e| format!("重建 JavaVM 句柄失败: {e}"))
 }
+
+/// 读取 Android 系统的国家/地区代码（ISO 3166-1 alpha-2）。
+///
+/// 只用于首次启动决定 GitHub 代理默认开关；读不到时返回 `None`，
+/// 由调用方保持默认关闭并在下次启动重试，不伪造猜测值。
+#[cfg(target_os = "android")]
+pub(crate) fn android_locale_region() -> Option<String> {
+    let vm = borrowed_java_vm().ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    // 这里必须直接传类名：jni 只为 JNIString 类名实现了 `Desc<JClass>`。
+    let locale = env
+        .call_static_method(
+            "java/util/Locale",
+            "getDefault",
+            "()Ljava/util/Locale;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    let country = env
+        .call_method(locale, "getCountry", "()Ljava/lang/String;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    if country.is_null() {
+        return None;
+    }
+    let country = String::from(env.get_string(&JString::from(country)).ok()?);
+    let country = country.trim().to_ascii_uppercase();
+    (country.len() == 2).then_some(country)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

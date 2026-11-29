@@ -29,6 +29,12 @@ use manifest::PackageFile;
 use remote::RemoteClient;
 use source::PackageSource;
 
+/// 把一个完整的 GitHub URL 展开为候选地址（首选在前）。
+///
+/// LIP 引擎不直接依赖内核服务：由调用方注入内核的 GitHub 代理策略，
+/// 这样引擎在测试与离线场景仍可走直连。
+pub type UrlResolver = std::sync::Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
 pub const FORMAT: u32 = 4;
 
 /// 目标运行环境：side 与 .NET RID。
@@ -392,7 +398,17 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(environment: Environment, cache_dir: PathBuf) -> Result<Self, LipError> {
-        let remote = RemoteClient::new(cache_dir, default_mirrors())?;
+        let remote = RemoteClient::new(cache_dir, None)?;
+        Ok(Self { environment, remote })
+    }
+
+    /// 带 GitHub 代理策略的构造器：git smart-HTTP 与资产下载都按候选链取源。
+    pub fn new_with_proxy(
+        environment: Environment,
+        cache_dir: PathBuf,
+        proxy: UrlResolver,
+    ) -> Result<Self, LipError> {
+        let remote = RemoteClient::new(cache_dir, Some(proxy))?;
         Ok(Self { environment, remote })
     }
 
@@ -469,14 +485,6 @@ impl Engine {
 
 fn parse_sources(packages: &[String]) -> Result<Vec<PackageSource>, LipError> {
     packages.iter().map(|package| PackageSource::parse(package)).collect()
-}
-
-fn default_mirrors() -> Vec<String> {
-    let mut mirrors = Vec::new();
-    if let Ok(value) = std::env::var("COPPER_LIP_MIRROR") {
-        mirrors.extend(value.split(',').map(|item| item.trim().trim_end_matches('/').to_string()).filter(|item| !item.is_empty()));
-    }
-    mirrors
 }
 
 #[cfg(windows)]

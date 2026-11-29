@@ -31,6 +31,7 @@ use serde_json::Value;
 use crate::error::KernelError;
 use crate::registry::events::EventBus;
 use crate::services::database::DatabaseService;
+use crate::services::github_proxy::GithubProxyService;
 use crate::services::paths::Paths;
 
 /// 持久化历史保留的终态记录条数上限（超出按创建时间淘汰最旧的）。
@@ -52,6 +53,8 @@ const HISTORY_RESET_STATUSES: &str = "'done', 'failed', 'cancelled'";
 pub struct DownloadService {
     manager: DownloadManager,
     db: Arc<DatabaseService>,
+    /// GitHub 加速：投递时把地址展开成镜像候选链，引擎按重试次数轮换。
+    github_proxy: Arc<GithubProxyService>,
 }
 
 impl DownloadService {
@@ -62,6 +65,7 @@ impl DownloadService {
         paths: Arc<Paths>,
         db: Arc<DatabaseService>,
         events: Arc<EventBus>,
+        github_proxy: Arc<GithubProxyService>,
     ) -> Self {
         // 引擎自建 reqwest 客户端，且编译时关闭了 reqwest 默认特性（不读环境变量代理），
         // 必须显式注入内核解析出的代理，否则 http:// CDN 下载在需要代理的网络下会失败。
@@ -96,7 +100,11 @@ impl DownloadService {
             events.publish(name, serde_json::to_value(&snapshot).unwrap_or(Value::Null));
         });
         let _ = paths;
-        Self { manager, db }
+        Self {
+            manager,
+            db,
+            github_proxy,
+        }
     }
 
     /// 投递下载任务。`dest` 会按需创建父目录。
@@ -109,9 +117,18 @@ impl DownloadService {
         &self,
         url: &str,
         dest: &std::path::Path,
-        options: DownloadOptions,
+        mut options: DownloadOptions,
     ) -> Result<u64, KernelError> {
-        let id = self.manager.enqueue(url, dest, options.clone())?;
+        // 所有 GitHub 下载都在这里收敛：主地址取候选链首个，其余作为备用，
+        // 由引擎在重试时轮换。非 GitHub 地址候选链只有原始地址，行为不变。
+        let mut candidates = self.github_proxy.candidates_for(url);
+        let primary = if candidates.is_empty() {
+            url.to_string()
+        } else {
+            candidates.remove(0)
+        };
+        options.alternate_urls = candidates;
+        let id = self.manager.enqueue(&primary, dest, options.clone())?;
         // 事件监听器已插入该行（Created 事件在 enqueue 内同步发出）；
         // 此处只补 options 列，不覆盖监听器写下的状态。
         self.write_options(id, &options)?;
@@ -802,6 +819,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer x".into())],
             filename: Some("pkg.msixvc".into()),
             existing_policy: copper_downloader::error::ExistingFilePolicy::SkipIfValid,
+            alternate_urls: vec!["https://mirror.example/pkg.msixvc".into()],
         };
         insert_row(&db, 1, "failed", Some(&options), 100);
 
@@ -814,6 +832,7 @@ mod tests {
         assert_eq!(back.headers, options.headers);
         assert_eq!(back.filename, options.filename);
         assert_eq!(back.existing_policy, options.existing_policy);
+        assert_eq!(back.alternate_urls, options.alternate_urls);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -336,7 +336,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
 
     let item = package_to_item(pkg);
     // A failed/absent catalog leaves targets unknown; never infer MCBE from package semver.
-    let catalog = match super::loader_catalog::LoaderCatalog::load(_kernel.paths().cache_dir()).await {
+    let catalog = match super::loader_catalog::LoaderCatalog::load(_kernel.paths().cache_dir(), _kernel.github_proxy()).await {
         Ok(catalog) => catalog,
         Err(error) => {
             log::warn!("[content-download] LIP target game catalog unavailable: {error}");
@@ -417,14 +417,12 @@ pub async fn readme(
     let Some(url) = infer_project_url(key) else {
         return Ok(None);
     };
-    fetch_github_readme(&url, locale).await.map(Some).ok_or_else(||KernelError::Module("readme_unavailable".into()))
+    fetch_github_readme(&url, locale, _kernel.github_proxy()).await.map(Some).ok_or_else(||KernelError::Module("readme_unavailable".into()))
 }
 
 // ---------------------------------------------------------------- readme 抓取
 
-/// GitHub 加速镜像（与 LeviLauncher 一致），优先使用以提高国内可达性。
-const README_PROXY_PREFIX: &str = "https://github.bibk.top";
-/// 直连回退主机（镜像不可用时使用）。
+/// 直连主机；镜像候选由内核的 GitHub 代理服务生成。
 const README_DIRECT_HOST: &str = "https://raw.githubusercontent.com";
 /// 默认分支尝试顺序。
 const README_BRANCHES: &[&str] = &["main", "master"];
@@ -567,27 +565,26 @@ pub fn parse_github_repo(url: &str) -> Option<(String, String)> {
     Some((owner, repo))
 }
 
-/// 抓取 GitHub readme 原文：镜像优先、直连回退；按分支与语言候选顺序尝试。
+/// 抓取 GitHub readme 原文：候选链由代理服务给出（关闭代理时只有直连）。
 ///
 /// 任一候选返回非空正文即命中；全部未命中（或无 GitHub 仓库）返回 None。
-/// 每个主机独立预算，镜像整体失败后仍会切直连重试同一批候选。
-pub async fn fetch_github_readme(repo_url: &str, locale: &str) -> Option<String> {
+/// 每个原始 URL 候选独立预算，避免镜像整体失败后把直连也耗光。
+pub async fn fetch_github_readme(
+    repo_url: &str,
+    locale: &str,
+    github_proxy: &crate::services::github_proxy::GithubProxyService,
+) -> Option<String> {
     let (owner, repo) = parse_github_repo(repo_url)?;
     let files = readme_filename_candidates(locale);
-    for host in [README_PROXY_PREFIX, README_DIRECT_HOST] {
-        let proxied = host == README_PROXY_PREFIX;
+    'probe: for branch in README_BRANCHES {
         let mut requests = 0usize;
-        'probe: for branch in README_BRANCHES {
-            for file in &files {
-                if requests >= README_MAX_REQUESTS_PER_HOST {
-                    break 'probe;
-                }
-                requests += 1;
-                let url = if proxied {
-                    format!("{host}/{owner}/{repo}/raw/refs/heads/{branch}/{file}")
-                } else {
-                    format!("{host}/{owner}/{repo}/{branch}/{file}")
-                };
+        for file in &files {
+            if requests >= README_MAX_REQUESTS_PER_HOST {
+                break 'probe;
+            }
+            requests += 1;
+            let canonical = format!("{README_DIRECT_HOST}/{owner}/{repo}/{branch}/{file}");
+            for url in github_proxy.candidates_for(&canonical) {
                 if let Some(text) = fetch_text(&url).await {
                     log::info!("[content-download] readme 命中 {url}");
                     return Some(text);

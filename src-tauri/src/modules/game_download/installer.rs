@@ -75,6 +75,7 @@ pub struct Ctx {
     pub paths: Arc<Paths>,
     pub settings: Arc<SettingsService>,
     pub download: Arc<DownloadService>,
+    pub github_proxy: Arc<crate::services::github_proxy::GithubProxyService>,
     pub account: Arc<AccountService>,
     /// 商店授权专用客户端：不跟随重定向（与 LeviLauncher 的 `CheckRedirect` 一致），
     /// 避免票据被转发到非目标主机。
@@ -92,6 +93,7 @@ impl Ctx {
             paths: kernel.paths().clone(),
             settings: kernel.settings().clone(),
             download: kernel.download().clone(),
+            github_proxy: kernel.github_proxy().clone(),
             account: kernel.account().clone(),
             store_http: Arc::new(
                 crate::services::http_client::client_builder(std::time::Duration::from_secs(40))
@@ -1497,7 +1499,7 @@ pub async fn loader_options(kernel: &KernelContext, version_id: &str) -> Result<
             loaders: Vec::new(),
         });
     }
-    let catalog = loader_catalog::LoaderCatalog::load(kernel.paths().cache_dir()).await?;
+    let catalog = loader_catalog::LoaderCatalog::load(kernel.paths().cache_dir(), kernel.github_proxy()).await?;
     Ok(LoaderOptions {
         lip_available,
         loaders: catalog.options_for(&meta_bridge::game_version_of(version_id)),
@@ -2069,9 +2071,10 @@ async fn install_loader(
     loader: &str,
     progress: &mut InstallProgress,
 ) -> Result<(), KernelError> {
-    let engine = lip::Engine::new(
+    let engine = lip::Engine::new_with_proxy(
         Environment::current(),
         ctx.paths.cache_dir().join("lip"),
+        ctx.github_proxy.resolver(),
     )
     .map_err(|error| KernelError::Module(format!("初始化内置 LIP 失败：{error}")))?;
     let handle = progress.loader_handle();

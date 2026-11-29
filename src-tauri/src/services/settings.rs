@@ -71,6 +71,14 @@ impl SettingsService {
             .and_then(|d| serde_json::from_value(d.clone()).ok())
     }
 
+    /// 键是否已存在（含默认值）。
+    ///
+    /// 用于区分「从未写过」与「写过但值为 false」：`get` 无法表达这两者的差别，
+    /// 例如首次启动按地区写默认值只能执行一次。
+    pub fn contains(&self, key: &str) -> bool {
+        self.cache.read().contains_key(key) || self.defaults.contains_key(key)
+    }
+
     /// 读取，带默认值兜底。
     pub fn get_or<T: DeserializeOwned + Clone>(&self, key: &str, default: T) -> T {
         self.get::<T>(key).unwrap_or(default)
@@ -162,10 +170,23 @@ pub fn defaults() -> HashMap<String, Value> {
     m.insert("appearance.animations".into(), Value::Bool(true));
     m.insert("performance.render".into(), Value::String("balanced".into()));
     // 下载：资产层镜像偏好（auto / github / jsdelivr / ghproxy / gitcode）。
-    // 只影响**资产层**（安装包、图标）的地址排序；索引层固定走内置三段镜像，
-    // 不消费本设置——索引是所有内容的信任锚，不能被用户配置的第三方镜像替换
-    // （见 docs/cgl-libs.md 2.6）。
+    // 只影响资产层（安装包、图标）的地址排序；GitHub 流量的统一加速由
+    // github.proxy.* 控制，索引层同样经该代理服务（签名校验不放松）。
     m.insert("download.mirror".into(), Value::String("auto".into()));
+    // GitHub 统一代理。默认关闭；中国大陆首次启动由 GithubProxyService
+    // 按系统地区写入一次 true，之后完全尊重用户的选择。
+    m.insert("github.proxy.enabled".into(), Value::Bool(false));
+    m.insert("github.proxy.mode".into(), Value::String("auto".into()));
+    m.insert(
+        "github.proxy.selected".into(),
+        Value::String("gh-proxy.com".into()),
+    );
+    m.insert("github.proxy.custom".into(), Value::Array(Vec::new()));
+    m.insert("github.proxy.region".into(), Value::String(String::new()));
+    m.insert(
+        "github.proxy.region_source".into(),
+        Value::String(String::new()),
+    );
     // 下载：同时下载数（1~5）。运行期可即时调整，见 `commands::download`。
     m.insert("download.concurrency".into(), Value::Number(3.into()));
     // 下载：下载页「最近下载」展示条目上限（0 = 不显示）。

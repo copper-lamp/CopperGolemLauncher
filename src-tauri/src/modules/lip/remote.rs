@@ -15,7 +15,7 @@ use super::archive::ArchiveView;
 use super::git::{GitClient, GitRefEntry};
 use super::manifest::{self, PackageFile};
 use super::source::{GitRef, PackageSource, Source};
-use super::{Cancel, Environment, LipError};
+use super::{Cancel, Environment, LipError, UrlResolver};
 
 const USER_AGENT: &str = "CopperGolem-LIP/1.0 (+https://github.com/CopperGolem)";
 const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -23,11 +23,6 @@ const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// 下载流两段数据之间的最长静默，超过即判定该源卡死、换下一个。
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// 内置的 GitHub 加速镜像（按 URL 前缀拼接，形如 `https://gh-proxy.com/https://github.com/...`）。
-const BUILTIN_URL_MIRRORS: [&str; 3] = ["https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/"];
-/// 内置的 GitHub 加速镜像（按主机替换，形如 `https://github.bibk.top/owner/repo/...`）。
-const BUILTIN_PATH_MIRRORS: [&str; 1] = ["https://github.bibk.top/"];
 
 /// 下载进度回调：已下载字节与响应声明的总字节（服务端不给长度时为 None）。
 ///
@@ -50,11 +45,12 @@ pub struct RemoteClient {
     http: reqwest::Client,
     git: GitClient,
     cache_dir: PathBuf,
-    mirrors: Vec<String>,
+    /// GitHub 候选地址解析器；`None` 表示直连（测试与离线场景）。
+    proxy: Option<UrlResolver>,
 }
 
 impl RemoteClient {
-    pub fn new(cache_dir: PathBuf, mirrors: Vec<String>) -> Result<Self, LipError> {
+    pub fn new(cache_dir: PathBuf, proxy: Option<UrlResolver>) -> Result<Self, LipError> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
@@ -62,8 +58,11 @@ impl RemoteClient {
             .redirect(reqwest::redirect::Policy::limited(8))
             .build()
             .map_err(|error| LipError::Network(error.to_string()))?;
-        let git = GitClient::new(http.clone());
-        Ok(Self { http, git, cache_dir, mirrors })
+        let git = match &proxy {
+            Some(resolver) => GitClient::new(http.clone()).with_proxy(resolver.clone()),
+            None => GitClient::new(http.clone()),
+        };
+        Ok(Self { http, git, cache_dir, proxy })
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -207,35 +206,18 @@ impl RemoteClient {
         Err(LipError::Network(format!("all download sources failed: {last_error}")))
     }
 
-    /// 把一个 GitHub 资产地址展开成候选列表：原始地址在前，镜像在后。
+    /// 把一个 GitHub 资产地址展开成候选列表。
     ///
-    /// 只改写 github.com 上的地址；其它主机（自建分发、CDN）保持原样，避免把无关的
-    /// 请求也送进第三方代理。镜像按「内置 + `COPPER_LIP_MIRROR` 自定义」拼接，自定义
-    /// 里写 `{url}` 表示按模板替换，否则当作前缀直接拼接。
+    /// 顺序与内核一致：代理候选在前，原始地址最后兜底。解析器只改写 GitHub 主机，
+    /// 自建分发与 CDN 保持原样，避免把无关请求也送进第三方代理。
     fn asset_candidates(&self, url: &str) -> Vec<String> {
-        let mut candidates = vec![url.to_string()];
-        let Some(rest) = url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("http://github.com/")) else {
-            return candidates;
-        };
-        let mut push = |candidate: String| {
-            if !candidate.is_empty() && !candidates.contains(&candidate) {
-                candidates.push(candidate);
-            }
-        };
-        for mirror in &self.mirrors {
-            if mirror.contains("{url}") {
-                push(mirror.replace("{url}", url));
-            } else {
-                push(format!("{}{url}", if mirror.ends_with('/') { mirror.clone() } else { format!("{mirror}/") }));
+        if let Some(resolver) = &self.proxy {
+            let candidates = resolver(url);
+            if !candidates.is_empty() {
+                return candidates;
             }
         }
-        for prefix in BUILTIN_URL_MIRRORS {
-            push(format!("{prefix}{url}"));
-        }
-        for prefix in BUILTIN_PATH_MIRRORS {
-            push(format!("{prefix}{rest}"));
-        }
-        candidates
+        vec![url.to_string()]
     }
 
     async fn download_one(&self, url: &str, dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>) -> Result<(), LipError> {

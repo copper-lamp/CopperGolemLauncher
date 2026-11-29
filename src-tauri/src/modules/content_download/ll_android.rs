@@ -321,17 +321,32 @@ fn valid_sha256(digest: &str) -> bool {
 
 /// 对目录中有 SHA-256 的标准 GitHub Release 直链，优先尝试官方资产 API。
 /// 返回长期有效的资产端点，由下载队列每次请求时跟随 GitHub 重定向。
-pub(super) async fn github_asset_api(file: &ContentFile) -> Option<String> {
+pub(super) async fn github_asset_api(
+    file: &ContentFile,
+    github_proxy: &crate::services::github_proxy::GithubProxyService,
+) -> Option<String> {
     let expected = file.sha256.as_deref()?;
     let direct = reqwest::Url::parse(&file.download_url).ok()?;
-    let release = github_release_api(&direct)?;
-    let metadata: Value = super::http::client()
-        .get(release)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await.ok()?
-        .error_for_status().ok()?
-        .json().await.ok()?;
+    let release = github_release_api(&direct)?.to_string();
+    let mut metadata: Option<Value> = None;
+    for url in github_proxy.candidates_for(&release) {
+        let Ok(response) = super::http::client()
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        if let Ok(value) = response.json::<Value>().await {
+            metadata = Some(value);
+            break;
+        }
+    }
+    let metadata = metadata?;
     let asset_id = github_release_asset_id(&metadata, &direct, expected)?;
     let mut asset_url = github_release_api(&direct)?;
     asset_url.path_segments_mut().ok()?.pop().pop().push("assets").push(&asset_id.to_string());

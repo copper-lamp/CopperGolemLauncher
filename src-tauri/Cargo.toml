@@ -37,6 +37,7 @@ serde_json = "1"
 thiserror = "2"
 log = "0.4"
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
@@ -77,6 +78,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    # GetUserGeoID / GetGeoInfoW：GitHub 代理的中国大陆默认开关（services/github_proxy.rs）
+    "Win32_Globalization",
     "Win32_System_Threading",
     "Win32_System_IO",
     "Win32_System_Memory",

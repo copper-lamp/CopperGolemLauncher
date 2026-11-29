@@ -199,7 +199,7 @@ impl HomeModule {
         if meta.is_uwp() { return Err(KernelError::InvalidArgument("uwp_loader_unsupported".into())); }
         if compatibility::is_bound(&dir) { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); }
         if launch::is_process_running_at_path(&launch::game_exe_path(&dir)) { return Err(KernelError::InvalidArgument("game_running".into())); }
-        let catalog = loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir()).await?;
+        let catalog = loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir(), kernel.github_proxy()).await?;
         Ok(catalog.options_for(&meta.game_version))
     }
 
@@ -213,12 +213,16 @@ impl HomeModule {
         if launch::is_process_running_at_path(&launch::game_exe_path(&dir)) { return Err(KernelError::InvalidArgument("game_running".into())); }
         let selected = version.trim();
         if selected.is_empty() { return Err(KernelError::InvalidArgument("loader_version_required".into())); }
-        let catalog = loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir()).await?;
+        let catalog = loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir(), kernel.github_proxy()).await?;
         if !catalog.options_for(&meta.game_version).iter().any(|option| option.version == selected) {
             return Err(KernelError::InvalidArgument("loader_version_incompatible".into()));
         }
-        let engine = crate::modules::lip::Engine::new(crate::modules::lip::Environment::current(), kernel.paths().cache_dir().join("lip"))
-            .map_err(|e| KernelError::InvalidArgument(format!("LIP: {}", e)))?;
+        let engine = crate::modules::lip::Engine::new_with_proxy(
+            crate::modules::lip::Environment::current(),
+            kernel.paths().cache_dir().join("lip"),
+            kernel.github_proxy().resolver(),
+        )
+        .map_err(|e| KernelError::InvalidArgument(format!("LIP: {}", e)))?;
         let sink = crate::modules::lip::Sink::new({
             let events = kernel.events().clone();
             let instance = name.to_owned();

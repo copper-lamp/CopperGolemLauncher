@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod game_dependencies;
+pub mod github_proxy;
 pub mod content_download;
 pub mod download;
 pub mod game_download;

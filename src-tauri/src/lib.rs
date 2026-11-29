@@ -174,6 +174,7 @@ use registry::sandbox::ModuleSandbox;
 use services::account::AccountService;
 use services::database::{CORE_MIGRATIONS, DatabaseService};
 use services::download::DownloadService;
+use services::github_proxy::GithubProxyService;
 use services::i18n::I18nService;
 use services::llm::LlmConfigService;
 use services::paths::Paths;
@@ -248,6 +249,14 @@ pub fn run() {
                 SettingsService::new(db.clone(), events.clone(), settings_defaults())
                     .map_err(|e| KernelError::startup("装载设置服务", e))?,
             );
+            // GitHub 统一加速：所有 GitHub 流量的候选链、测速与地区默认都由它决定。
+            let github_proxy = Arc::new(GithubProxyService::new(
+                settings.clone(),
+                events.clone(),
+                &paths,
+            ));
+            // 只在首次启动按地区写默认值；用户改过之后不再覆盖。
+            github_proxy.initialize_region_default();
             let i18n = Arc::new(
                 I18nService::new(settings.clone())
                     .map_err(|e| KernelError::startup("装载 i18n 服务", e))?,
@@ -261,6 +270,7 @@ pub fn run() {
                 paths.clone(),
                 db.clone(),
                 events.clone(),
+                github_proxy.clone(),
             ));
             let account =
                 Arc::new(AccountService::new(
@@ -283,6 +293,7 @@ pub fn run() {
                 download.clone(),
                 paths.clone(),
                 events.clone(),
+                github_proxy.clone(),
             ));
 
             // 主窗口句柄登记：WAM 交互式授权需要真实窗口作为界面归属目标。
@@ -313,7 +324,11 @@ pub fn run() {
             // 意图注册表接入沙箱：附加模块声明 / 发起意图需持有 `intents` 权限。
             intents.bind_sandbox(sandbox.clone());
             // 元数据客户端：cgl-libs 索引 / 分片的拉取、三级 sha256 校验与防降级。
-            let registry = Arc::new(RegistryService::new(settings.clone(), &paths));
+            let registry = Arc::new(RegistryService::new(
+                settings.clone(),
+                &paths,
+                github_proxy.clone(),
+            ));
 
             let kernel = KernelContext::new(
                 runtime,
@@ -324,6 +339,7 @@ pub fn run() {
                 i18n,
                 theme,
                 tips,
+                github_proxy,
                 download,
                 account,
                 window,
@@ -456,6 +472,14 @@ pub fn run() {
             commands::theme::theme_set_accent,
             commands::tips::tips_next,
             commands::tips::tips_keys,
+            commands::github_proxy::github_proxy_snapshot,
+            commands::github_proxy::github_proxy_set_enabled,
+            commands::github_proxy::github_proxy_set_mode,
+            commands::github_proxy::github_proxy_set_selected,
+            commands::github_proxy::github_proxy_add_custom,
+            commands::github_proxy::github_proxy_remove_custom,
+            commands::github_proxy::github_proxy_probe,
+            commands::github_proxy::github_proxy_cancel_probe,
             commands::download::download_enqueue,
             commands::download::download_tasks,
             commands::download::download_task,

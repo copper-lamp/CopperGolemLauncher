@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use openssl::hash::{hash, MessageDigest};
 
-use super::{Cancel, LipError};
+use super::{Cancel, LipError, UrlResolver};
 
 /// 与官方客户端一致的 User-Agent，部分 git 服务端会按 UA 决定是否启用 v2。
 const USER_AGENT: &str = "git/2.0 (CopperGolem-LIP)";
@@ -68,6 +68,8 @@ pub struct GitClient {
     http: reqwest::Client,
     remotes: Mutex<HashMap<String, RemoteInfo>>,
     trees: Mutex<HashMap<String, std::sync::Arc<TreeCache>>>,
+    /// GitHub 候选地址解析器；`None` 表示直连（测试与离线场景）。
+    proxy: Option<UrlResolver>,
 }
 
 pub fn repo_key(owner: &str, repo: &str) -> String {
@@ -76,7 +78,18 @@ pub fn repo_key(owner: &str, repo: &str) -> String {
 
 impl GitClient {
     pub fn new(http: reqwest::Client) -> Self {
-        Self { http, remotes: Mutex::new(HashMap::new()), trees: Mutex::new(HashMap::new()) }
+        Self {
+            http,
+            remotes: Mutex::new(HashMap::new()),
+            trees: Mutex::new(HashMap::new()),
+            proxy: None,
+        }
+    }
+
+    /// 注入 GitHub 代理策略：discover 时按候选链依次尝试并记住命中的端点。
+    pub fn with_proxy(mut self, proxy: UrlResolver) -> Self {
+        self.proxy = Some(proxy);
+        self
     }
 
     /// 列出仓库里以给定前缀开头的引用。前缀为空表示全部引用。
@@ -176,15 +189,63 @@ impl GitClient {
             }
         }
         cancel.check()?;
-        let url = format!("{key}/info/refs?service=git-upload-pack");
-        let response = tokio::time::timeout(DISCOVER_TIMEOUT, self.http.get(&url).header("Git-Protocol", GIT_PROTOCOL).header("User-Agent", USER_AGENT).send())
-            .await
-            .map_err(|_| LipError::Network(format!("{owner}/{repo}: 连接 git 服务端超时")))?
-            .map_err(|error| LipError::Network(format!("{owner}/{repo}: {error}")))?;
-        if !response.status().is_success() {
-            return Err(LipError::Network(format!("{owner}/{repo}: HTTP {}", response.status())));
+        // 候选顺序完全由内核代理策略决定（代理在前、原始地址最后兜底）。
+        // 只有未注入策略的离线/测试场景才直接使用原始地址。
+        let mut bases: Vec<String> = Vec::new();
+        if let Some(resolver) = &self.proxy {
+            for candidate in resolver(&key) {
+                if !candidate.is_empty() && !bases.contains(&candidate) {
+                    bases.push(candidate);
+                }
+            }
         }
-        let payload = response.bytes().await.map_err(|error| LipError::Network(error.to_string()))?;
+        if bases.is_empty() {
+            bases.push(key.clone());
+        }
+        let mut discovered: Option<(String, Vec<u8>)> = None;
+        let mut last_error: Option<LipError> = None;
+        for base in bases {
+            let base = base.trim_end_matches('/').to_string();
+            let url = format!("{base}/info/refs?service=git-upload-pack");
+            let response = match tokio::time::timeout(
+                DISCOVER_TIMEOUT,
+                self.http
+                    .get(&url)
+                    .header("Git-Protocol", GIT_PROTOCOL)
+                    .header("User-Agent", USER_AGENT)
+                    .send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    last_error = Some(LipError::Network(format!("{owner}/{repo}: {error}")));
+                    continue;
+                }
+                Err(_) => {
+                    last_error = Some(LipError::Network(format!("{owner}/{repo}: 连接 git 服务端超时")));
+                    continue;
+                }
+            };
+            if !response.status().is_success() {
+                last_error = Some(LipError::Network(format!(
+                    "{owner}/{repo}: HTTP {}",
+                    response.status()
+                )));
+                continue;
+            }
+            match response.bytes().await {
+                Ok(payload) => {
+                    discovered = Some((base, payload.to_vec()));
+                    break;
+                }
+                Err(error) => last_error = Some(LipError::Network(error.to_string())),
+            }
+        }
+        let Some((endpoint, payload)) = discovered else {
+            return Err(last_error
+                .unwrap_or_else(|| LipError::Network(format!("{owner}/{repo}: 无法连接 git 服务端"))));
+        };
         let mut reader = PktLineReader::new(&payload);
         let mut line = reader.read()?;
         if let PktLine::Data(text) = line {
@@ -235,7 +296,7 @@ impl GitClient {
             return Err(LipError::Network(format!("{owner}/{repo}: 仓库使用非 SHA-1 的对象格式")));
         }
         let info = RemoteInfo {
-            endpoint: key,
+            endpoint,
             supports_filter: fetch_features.iter().any(|feature| feature == "filter"),
             supports_shallow: fetch_features.iter().any(|feature| feature == "shallow"),
         };

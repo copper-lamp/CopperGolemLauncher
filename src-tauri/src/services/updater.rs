@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::error::KernelError;
 use crate::registry::events::EventBus;
 use crate::services::download::DownloadService;
+use crate::services::github_proxy::{GithubProxyService, GithubUrlKind};
 use crate::services::paths::Paths;
 use crate::services::registry::model::Platform;
 use crate::services::settings::SettingsService;
@@ -201,6 +202,8 @@ pub struct UpdaterService {
     download: Arc<DownloadService>,
     paths: Arc<Paths>,
     events: Arc<EventBus>,
+    /// GitHub 统一加速：更新检查与校验文件都经候选链。
+    github_proxy: Arc<GithubProxyService>,
     client: Client,
     current_version: String,
     status: Arc<Mutex<UpdateStatus>>,
@@ -213,6 +216,7 @@ impl UpdaterService {
         download: Arc<DownloadService>,
         paths: Arc<Paths>,
         events: Arc<EventBus>,
+        github_proxy: Arc<GithubProxyService>,
     ) -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(20))
@@ -225,6 +229,7 @@ impl UpdaterService {
             download,
             paths,
             events,
+            github_proxy,
             client,
             current_version: current.clone(),
             status: Arc::new(Mutex::new(UpdateStatus::idle(&current))),
@@ -349,29 +354,44 @@ impl UpdaterService {
         let channel = self.settings.get_or("update.channel", "stable".to_string());
 
         let url = format!("{GITHUB_API}/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}");
-        let response = self
-            .client
-            .get(&url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .send()
-            .await
-            .map_err(|e| format!("连接 GitHub 失败：{e}"))?;
-
-        let status_code = response.status().as_u16();
-        if status_code == 403 || status_code == 429 {
-            return Err(format!(
-                "GitHub 接口受限（HTTP {status_code}）：未认证请求每小时仅 60 次，请稍后再试"
-            ));
+        // 按候选链逐个尝试：自动模式下最快节点在前，最后是原始地址。
+        let mut payload: Option<Value> = None;
+        let mut last_error = String::from("连接 GitHub 失败：没有可用地址");
+        for candidate in self.github_proxy.candidates(&url, GithubUrlKind::Api) {
+            let response = match self
+                .client
+                .get(&candidate)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = format!("连接 GitHub 失败：{error}");
+                    continue;
+                }
+            };
+            let status_code = response.status().as_u16();
+            if status_code == 403 || status_code == 429 {
+                last_error = format!(
+                    "GitHub 接口受限（HTTP {status_code}）：未认证请求每小时仅 60 次，请稍后再试"
+                );
+                continue;
+            }
+            if status_code >= 400 {
+                last_error = format!("GitHub 接口返回 HTTP {status_code}");
+                continue;
+            }
+            match response.json().await {
+                Ok(value) => {
+                    payload = Some(value);
+                    break;
+                }
+                Err(error) => last_error = format!("解析 GitHub 响应失败：{error}"),
+            }
         }
-        if status_code >= 400 {
-            return Err(format!("GitHub 接口返回 HTTP {status_code}"));
-        }
-
-        let payload: Value = response
-            .json()
-            .await
-            .map_err(|e| format!("解析 GitHub 响应失败：{e}"))?;
+        let payload = payload.ok_or(last_error)?;
         let releases = release::collect_releases(&payload);
         let allow_prerelease = release::channel_allows_prerelease(&channel);
         let Some(info) =
@@ -592,15 +612,26 @@ impl UpdaterService {
             );
             return Ok(None);
         };
-        let text = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| KernelError::Updater(format!("读取校验文件失败：{e}")))?
-            .text()
-            .await
-            .map_err(|e| KernelError::Updater(format!("读取校验文件失败：{e}")))?;
+        let mut text = None;
+        let mut last_error = String::from("读取校验文件失败：没有可用地址");
+        for candidate in self.github_proxy.candidates_for(url) {
+            match self.client.get(&candidate).send().await {
+                Ok(response) if response.status().is_success() => {
+                    match response.text().await {
+                        Ok(body) => {
+                            text = Some(body);
+                            break;
+                        }
+                        Err(error) => last_error = format!("读取校验文件失败：{error}"),
+                    }
+                }
+                Ok(response) => {
+                    last_error = format!("读取校验文件失败：HTTP {}", response.status())
+                }
+                Err(error) => last_error = format!("读取校验文件失败：{error}"),
+            }
+        }
+        let text = text.ok_or_else(|| KernelError::Updater(last_error))?;
         let digest = text
             .split_whitespace()
             .next()

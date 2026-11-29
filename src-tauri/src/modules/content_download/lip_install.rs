@@ -280,7 +280,11 @@ pub async fn install(
     };
 
     let cache = kernel.paths().cache_dir().join("lip");
-    let engine = match lip::Engine::new(Environment::current(), cache) {
+    let engine = match lip::Engine::new_with_proxy(
+        Environment::current(),
+        cache,
+        kernel.github_proxy().resolver(),
+    ) {
         Ok(engine) => engine,
         Err(error) => return LipInstallOutcome::lip_failure("", ERR_LIP_PACKAGE_INSTALL_FAILED, error),
     };

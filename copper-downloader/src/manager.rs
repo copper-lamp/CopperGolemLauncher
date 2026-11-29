@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,9 @@ pub struct DownloadOptions {
     pub filename: Option<String>,
     /// 目标已存在时的处理策略。
     pub existing_policy: ExistingFilePolicy,
+    /// 备用地址（镜像候选链）。首次用任务 url，之后每次重试轮换到下一个，
+    /// 用于某个镜像临时故障时自动换路。旧任务没有该字段，默认为空。
+    pub alternate_urls: Vec<String>,
 }
 
 impl Default for DownloadOptions {
@@ -63,6 +66,7 @@ impl Default for DownloadOptions {
             headers: Vec::new(),
             filename: None,
             existing_policy: ExistingFilePolicy::Overwrite,
+            alternate_urls: Vec::new(),
         }
     }
 }
@@ -90,6 +94,9 @@ struct TaskState {
     speed_bytes_per_sec: AtomicU64,
     error: Mutex<Option<String>>,
     retry_count: AtomicU32,
+    /// 下一次下载尝试从候选链的哪个入口开始。传输失败与整包校验失败都会前移，
+    /// 避免某个镜像持续返回旧内容时永远重试同一个地址。
+    candidate_index: AtomicUsize,
     created_at_ms: u64,
     pause_requested: AtomicBool,
     cancel_token: Mutex<CancellationToken>,
@@ -128,6 +135,7 @@ impl TaskState {
             speed_bytes_per_sec: AtomicU64::new(0),
             error: Mutex::new(None),
             retry_count: AtomicU32::new(0),
+            candidate_index: AtomicUsize::new(0),
             created_at_ms,
             pause_requested: AtomicBool::new(false),
             cancel_token: Mutex::new(CancellationToken::new()),
@@ -791,8 +799,31 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
 
     let attempts = state.options.max_retries;
     let mut attempt = 0u32;
+    // 候选链：任务 url 在前，备用镜像在后。每次重试换一个入口，
+    // 避免第一条路被墙/挂掉后所有重试都撞同一堵墙。
+    let mut candidates = Vec::with_capacity(1 + state.options.alternate_urls.len());
+    candidates.push(state.url.clone());
+    for url in &state.options.alternate_urls {
+        if !candidates.iter().any(|existing| existing == url) {
+            candidates.push(url.clone());
+        }
+    }
+    // 记录上一次尝试的候选下标。换到不同入口时必须丢弃已下载的 .part：
+    // 断点续传的 Range 只对同一份内容有效，而不同镜像可能缓存了不同版本。
+    // 同一入口的连续重试仍保留断点能力。
+    let mut last_candidate: Option<usize> = None;
+    // 从上次失败停下的入口继续；新任务是 0。手动重试、整包校验失败重试都会
+    // 从这里开始轮换，不会因为重开 run_task 又回到同一条坏镜像。
+    let mut index = state.candidate_index.load(Ordering::Relaxed) % candidates.len();
     let outcome = loop {
-        match download_once(&inner.client, &state, inner.as_ref()).await {
+        let current = index;
+        if last_candidate.is_some_and(|previous| previous != current) {
+            let _ = tokio::fs::remove_file(&state.part_path).await;
+            state.downloaded_bytes.store(0, Ordering::Relaxed);
+        }
+        last_candidate = Some(current);
+        let url = &candidates[current];
+        match download_once(&inner.client, url, &state, inner.as_ref()).await {
             Ok(total) => {
                 state.total_bytes.store(total, Ordering::Relaxed);
                 break Ok(());
@@ -805,6 +836,9 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
                 }
                 attempt += 1;
                 state.retry_count.store(attempt, Ordering::Relaxed);
+                // 下一个入口。候选链最后是直连，轮完一圈再从头开始。
+                index = (current + 1) % candidates.len();
+                state.candidate_index.store(index, Ordering::Relaxed);
                 state.set_error(format!("{e}（第 {attempt} 次重试）"));
                 inner.emit_status(&state);
                 let delay = Duration::from_millis(
@@ -856,6 +890,11 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
                             let _ = tokio::fs::remove_file(&state.part_path).await;
                             state.downloaded_bytes.store(0, Ordering::Relaxed);
                             state.retry_count.store(retried + 1, Ordering::Relaxed);
+                            // 校验失败也可能意味着镜像缓存了旧包：换下一个入口，
+                            // 否则递归重跑仍会命中同一份坏内容。
+                            let next = (state.candidate_index.load(Ordering::Relaxed) + 1)
+                                % candidates.len();
+                            state.candidate_index.store(next, Ordering::Relaxed);
                             state.set_error(format!("{err}（第 {} 次重试）", retried + 1));
                             inner.emit_status(&state);
                             let delay = Duration::from_millis(
@@ -929,6 +968,7 @@ async fn wait_pause(state: &TaskState) {
 /// 返回响应提供的总字节数（0 表示未知）。
 async fn download_once(
     client: &reqwest::Client,
+    url: &str,
     state: &TaskState,
     inner: &ManagerInner,
 ) -> Result<u64, DownloadError> {
@@ -941,7 +981,7 @@ async fn download_once(
         0
     };
 
-    let mut builder = client.get(&state.url);
+    let mut builder = client.get(url);
     if start > 0 {
         builder =
             builder.header(RANGE, HeaderValue::from_str(&format!("bytes={start}-")).unwrap());

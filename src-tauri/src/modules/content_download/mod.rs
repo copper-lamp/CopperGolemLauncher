@@ -341,7 +341,7 @@ impl ContentDownloadModule {
             // 目录条目的 `homepage_url` 即发布仓库，复用 lip 的抓取器。
             let repo_url = Self::detail_uncached(kernel, id).await?.repo_url;
             match repo_url {
-                Some(url) => lip::fetch_github_readme(&url, locale).await.map(Some).ok_or_else(||KernelError::Module("readme_unavailable".into())),
+                Some(url) => lip::fetch_github_readme(&url, locale, kernel.github_proxy()).await.map(Some).ok_or_else(||KernelError::Module("readme_unavailable".into())),
                 None => Ok(None),
             }
         } else {
@@ -708,7 +708,7 @@ async fn enqueue_ll_android(
     };
     let target = native_mod_target(kernel, &mod_id, &file, version)?;
     let staging = native_mod_staging_path(kernel, &file.filename);
-    let api_url = ll_android::github_asset_api(&file).await;
+    let api_url = ll_android::github_asset_api(&file, kernel.github_proxy()).await;
     let mut opts = DownloadOptions {
         filename: file.filename.clone().into(),
         resume: true,
