@@ -85,7 +85,9 @@ pub enum UpdateKind {
     Nsis,
     /// Linux AppImage：原子改名替换自身。
     AppImage,
-    /// 产物形态无法自动安装（deb / dmg / apk 等），需用户手动。
+    /// Android APK：交给系统安装器安装，保留应用数据，内核不做原地替换。
+    Apk,
+    /// 产物形态无法自动安装（deb / dmg 等），需用户手动。
     Manual,
 }
 
@@ -105,6 +107,11 @@ impl UpdateKind {
         }
         if platform_key.starts_with("linux") && lower.ends_with(".appimage") {
             return Self::AppImage;
+        }
+        // Android：APK 由系统 PackageInstaller 安装（覆盖安装保留数据），
+        // 内核不做文件替换，见移动端 install()。
+        if platform_key.starts_with("android") && lower.ends_with(".apk") {
+            return Self::Apk;
         }
         Self::Manual
     }
@@ -800,6 +807,9 @@ impl UpdaterService {
             UpdateKind::Portable => install_impl::portable(&self.paths, &asset, &current_exe),
             UpdateKind::Nsis => install_impl::nsis(&asset, &current_exe),
             UpdateKind::AppImage => install_impl::appimage(&asset, &current_exe),
+            UpdateKind::Apk => Err(KernelError::Updater(
+                "当前平台无法安装 Android 安装包".into(),
+            )),
             UpdateKind::Manual => Err(KernelError::Updater(
                 "该版本为手动安装包，请到发行页下载后自行安装".into(),
             )),
@@ -807,13 +817,41 @@ impl UpdaterService {
     }
 }
 
-/// 移动端：更新由应用商店负责，不存在自替换通道，显式报错。
+/// 移动端安装。
+///
+/// Android 没有「原地替换自身」的通道：包必须由系统 PackageInstaller 安装，
+/// 并由用户在系统界面确认。内核负责的是把已校验的包交给系统：经 FileProvider
+/// 生成 content URI 并授予临时读权限（见 platform::android::install_apk 与
+/// Kotlin CopperApkInstaller）。
+///
+/// 调用后本进程不退出：用户在系统界面确认安装时我们的 Activity 退到后台，
+/// 安装完成点「打开」会拉起新版本；点「完成」则停留在旧进程，下次启动即是新版。
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl UpdaterService {
     pub fn install(&self) -> Result<(), KernelError> {
-        Err(KernelError::Updater(
-            "移动端更新由应用商店分发，内核不支持原地替换".into(),
-        ))
+        #[cfg(target_os = "android")]
+        {
+            let info = {
+                let st = self.status.lock();
+                if st.phase != UpdatePhase::Downloaded {
+                    return Err(KernelError::Updater("更新包尚未下载完成".into()));
+                }
+                st.latest
+                    .clone()
+                    .ok_or_else(|| KernelError::Updater("当前没有可安装的新版本".into()))?
+            };
+            let asset = self.asset_path(&info);
+            if !asset.exists() {
+                return Err(KernelError::Updater("更新包不存在，请重新下载".into()));
+            }
+            return crate::platform::android::install_apk(&asset);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Err(KernelError::Updater(
+                "移动端更新由应用商店分发，内核不支持原地替换".into(),
+            ))
+        }
     }
 }
 
@@ -850,6 +888,15 @@ mod tests {
                 Some(&Platform::LinuxX86_64)
             ),
             UpdateKind::Manual
+        );
+        // Android 的 APK 是**可自动安装**形态：下载完交给系统安装器覆盖安装。
+        // 误判成 Manual 会让安卓端连更新包都下不下来（历史缺陷）。
+        assert_eq!(
+            UpdateKind::from_asset_name(
+                "CopperGolem-v0.0.6-android-arm64-debug.apk",
+                Some(&Platform::AndroidArm64)
+            ),
+            UpdateKind::Apk
         );
     }
 

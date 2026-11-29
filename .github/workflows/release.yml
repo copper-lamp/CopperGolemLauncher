@@ -92,13 +92,11 @@ jobs:
   # 与桌面版共用同一个 Release：两个 job 用同一个 tagName，谁先到谁建，
   # 后到的把文件追加进去；`gh release upload --clobber` 保证重跑不冲突。
   #
-  # 暂时禁用（2026-11-01）：CI 的 `tauri android build` 长期在「打包 Android APK」
-  # 失败（build 与 release 两个工作流都一样），根因尚未定位；Android 目前也不作为
-  # 正式支持平台。为保证每次发版的结论干净（Windows 成功即成功），先把该 job 关掉。
-  # 恢复方式：删掉下面的 `if: false`，并先确认本机 `build-apk.cmd` 能出包。
+  # 2026-11-29 恢复：本机 `build-apk.cmd` 已能稳定出包（universal/debug），安装包改用
+  # 仓库内固定的 `src-tauri/gen/android/app/copper-debug.keystore` 签名，CI 与本地同签名，
+  # 覆盖安装与客户端自更新才装得上；签名校验见下面的「校验 APK 签名」步骤。
   android:
     name: Android APK
-    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -169,19 +167,37 @@ jobs:
         run: npx tauri android build --apk --debug --target aarch64 --features vendored-openssl
 
       - name: 收集 APK
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -e
           shopt -s nullglob
-          files=(src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk)
+          # Tauri 的产物目录随打包方式变化：单 ABI 目标出在 apk/arm64/debug，通用包
+          # 出在 apk/universal/debug。两处都找，arm64 优先，避免只认一种目录导致漏包。
+          files=(
+            src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
+          )
           if [ ${#files[@]} -eq 0 ]; then
             echo "未找到 APK，列出产物目录以便排查："
             find src-tauri/gen/android/app/build/outputs -type f || true
             exit 1
           fi
           mkdir -p dist
-          # 可读文件名，下载后一眼能看出是什么
-          cp "${files[0]}" "dist/CopperGolem-${GITHUB_REF_NAME}-android-arm64-debug.apk"
+          # 可读文件名，下载后一眼能看出是什么；自更新按这个后缀识别 APK 资产。
+          cp "${files[0]}" "dist/CopperGolem-${TAG_NAME}-android-arm64-debug.apk"
           ls -l dist
+
+      - name: 校验 APK 签名
+        id: verify_apk
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        # 只拷出半截的 APK 也能通过体积/哈希相似度检查，必须以验签作为出包成功的判据：
+        # 本地曾出现被中断的构建留下 329MB 包、.so 一致但 v2 完整性校验失败的情况。
+        run: |
+          set -e
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs dist/*.apk
+          echo "apk_verified=true" >> "$GITHUB_OUTPUT"
 
       - name: 创建 Release
         env:

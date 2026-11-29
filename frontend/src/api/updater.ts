@@ -18,7 +18,7 @@ export type UpdatePhase =
 export type UpdateErrorKind = "network" | "no_asset" | "download";
 
 /** 更新包形态：决定安装走哪条替换路径。 */
-export type UpdateKind = "portable" | "nsis" | "appimage" | "manual";
+export type UpdateKind = "portable" | "nsis" | "appimage" | "apk" | "manual";
 
 /** 新版本信息。 */
 export interface UpdateInfo {
@@ -77,7 +77,17 @@ export function updaterInstall(): Promise<void> {
   return call<void>("updater_install");
 }
 
-/** 该形态能否自动安装（`manual` 需用户自行下载安装）。 */
+/**
+ * 该形态能否自动进入安装流程（`manual` 只能引导用户去发行页）。
+ *
+ * `apk` 也算可安装：安卓不能自替换，但内核能把包交给系统安装器
+ * （见后端 UpdaterService::install 的移动端实现），用户只需在系统界面确认。
+ */
 export function isAutoInstallable(kind: UpdateKind | undefined): boolean {
-  return kind === "portable" || kind === "nsis" || kind === "appimage";
+  return (
+    kind === "portable" ||
+    kind === "nsis" ||
+    kind === "appimage" ||
+    kind === "apk"
+  );
 }

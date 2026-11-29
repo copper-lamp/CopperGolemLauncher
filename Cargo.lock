@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "copper-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "async-trait",
  "base64 0.21.7",

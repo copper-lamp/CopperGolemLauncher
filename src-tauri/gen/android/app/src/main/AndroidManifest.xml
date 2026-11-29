@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 自更新：下载完 APK 后交给系统 PackageInstaller 覆盖安装（见 CopperApkInstaller）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Minecraft Bedrock 渲染所需，缺任一项在部分设备上会被系统拒绝启动游戏。 -->
     <uses-feature android:glEsVersion="0x20000" android:required="true" />

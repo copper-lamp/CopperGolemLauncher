@@ -373,6 +373,44 @@ fn take_json<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_slice::<T>(&raw).ok())
 }
 
+/// 把已下载的 APK 交给系统安装器（覆盖安装，保留应用数据）。
+///
+/// 这是移动端唯一可行的更新通道：内核不能替换自身 APK，只能把文件交给
+/// PackageInstaller。真正的 content URI 由 Kotlin 侧的 FileProvider 生成
+/// （见 CopperApkInstaller），Rust 只传文件路径，避免两边各拼一次 authority。
+///
+/// 前置条件：调用方必须已确认文件存在且位于 cache 目录（FileProvider 的
+/// file_paths.xml 里声明了 cache-path），否则 getsUriForFile 会抛异常。
+#[cfg(target_os = "android")]
+pub fn install_apk(path: &std::path::Path) -> Result<(), KernelError> {
+    let vm = ANDROID_VM
+        .get()
+        .ok_or_else(|| KernelError::Updater("Android Java 虚拟机尚未就绪".into()))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|error| KernelError::Updater(format!("连接 Android 运行时失败: {error}")))?;
+    let value = env
+        .new_string(path.to_string_lossy().as_ref())
+        .map_err(|error| KernelError::Updater(format!("创建安装路径失败: {error}")))?;
+    // 这里必须直接传类名：jni 只为「可转成 JNIString 的类名」和 `&GlobalRef` 实现了
+    // `Desc<JClass>`，先 find_class 拿到 JClass 再传反而不满足 call_static_method 的约束。
+    let result = env
+        .call_static_method(
+            "com/copperlamp/coppergolem/CopperApkInstaller",
+            "install",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&value)],
+        )
+        .map_err(|error| KernelError::Updater(format!("请求系统安装器失败: {error}")))?;
+    let opened = result.z().map_err(|error| KernelError::Updater(format!("安装结果无效: {error}")))?;
+    if !opened {
+        return Err(KernelError::Updater(
+            "系统没有接受这次安装请求，请确认已允许安装未知来源应用".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

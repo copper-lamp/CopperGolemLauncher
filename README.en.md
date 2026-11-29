@@ -7,7 +7,7 @@
   <p>A modern, modular launcher for Minecraft Bedrock — bringing versions, accounts, and game content together in one clean, fast entry point.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.0.4--pre-4c8bf5?style=flat-square" alt="release v0.0.4 pre-release">
+    <img src="https://img.shields.io/badge/release-0.0.6--pre-4c8bf5?style=flat-square" alt="release v0.0.6 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License"></a>
   </p>
@@ -64,10 +64,11 @@ CopperGolem follows semantic versioning. Current release status:
 
 | Platform | Version | Status |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock | `0.0.4` | Pre-release (closed beta, NSIS installer) |
+| Windows x64 · Minecraft Bedrock | `0.0.6` | Pre-release (closed beta, NSIS installer) |
+| Android arm64 · Minecraft Bedrock | `0.0.6` | Pre-release (closed-beta APK attached to the release, debug-signed) |
 
 > [!NOTE]
-> Android is still being adapted and ships no installer in this release; the CI APK job is disabled for now (see the `release` workflow comment for how to re-enable it).
+> Android is still being adapted; this release ships a closed-beta APK attached to the release. It is signed with a debug keystore committed in the repo so later builds can overwrite it, and the first install requires allowing installs from unknown sources. The CI APK job is enabled again (see the `release` workflow).
 
 
 > [!NOTE]
@@ -107,7 +108,7 @@ Always get builds from this repository's [Releases](https://github.com/copper-la
 ## Known Limitations
 
 - The project is in early development; the interface and capabilities are actively changing and do not represent the final form. Pre-release builds may introduce incompatible changes.
-- The desktop build supports Windows x64 Bedrock only; Android is still being adapted and ships no artifact in this release (the CI APK job is disabled); Linux has CI build artifacts but its launch path is not adapted yet; no macOS builds.
+- The desktop build supports Windows x64 Bedrock only; Android is still being adapted and ships only a closed-beta APK (debug-signed, requires allowing unknown sources, game launch path still has unverified branches); Linux has CI build artifacts but its launch path is not adapted yet; no macOS builds.
 - External modules support local `.cglm` import and approved-source installation, followed by a restart. Install trusted code only. The independent Pack Workshop is not bundled; its publishing/scanning pipeline and tool licensing are not claimed complete by this launcher release.
 - End-to-end install verification with real Windows Store accounts is limited, so diagnosing abnormal account states still relies on user logs.
 - Compatibility may need to be re-verified after Minecraft or system updates.

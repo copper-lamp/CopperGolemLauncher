@@ -52,5 +52,9 @@ class CopperCoreApplication : Application() {
         }
 
         SecretStoreBridge.initialize(this)
+
+        // 更新通道：系统安装器需要 Application 上下文（内核在 Rust 工作线程触发，
+        // 拿不到 Activity），见 CopperApkInstaller。
+        CopperApkInstaller.attach(this)
     }
 }

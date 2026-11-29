@@ -24,9 +24,21 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // 固定 debug 签名：CI 与本地共用仓库内的 copper-debug.keystore。
+    // 不固定的后果是每次 CI runner 用随机生成的 debug key 重新签名，
+    // 覆盖安装会报 INSTALL_FAILED_UPDATE_INCOMPATIBLE，自动更新永远装不上。
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("copper-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
+            signingConfig = signingConfigs.getByName("debug")
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

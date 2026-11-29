@@ -65,6 +65,14 @@ const available = computed(() => phase.value === "available");
 /** 需要人工下载安装（`manual` 形态）。 */
 const manualOnly = computed(() => latest.value != null && !autoInstallable.value);
 
+/** Android 的更新包：安装 = 交给系统安装器覆盖安装，不是重启自替换。 */
+const isApk = computed(() => latest.value?.kind === "apk");
+
+/** 已就绪说明：APK 要讲清「打开系统安装界面、数据保留」，不然用户不敢点。 */
+const readyBody = computed(() =>
+  isApk.value ? t("update.ready_body_apk") : t("update.ready_body"),
+);
+
 /** 进度比例：总量未知时 null → 不确定态。 */
 const progressRatio = computed(() => progress.value?.ratio ?? null);
 
@@ -141,7 +149,9 @@ async function onCancel() {
 const confirming = ref(false);
 
 async function onInstall() {
-  if (!confirming.value) {
+  // APK 后面还有系统安装器这道确认，再要一次二次点击只是徒增摩擦；
+  // 桌面自替换没有别的确认环节，仍然保留两次点击防误触。
+  if (!confirming.value && !isApk.value) {
     confirming.value = true;
     return;
   }
@@ -222,7 +232,7 @@ async function openReleasePage() {
           <template v-else-if="downloaded">
             <CoProgress :value="1" tone="success" />
             <p class="update-dialog__hint update-dialog__hint--ready">
-              {{ t("update.ready_body") }}
+              {{ readyBody }}
               <span v-if="latest?.sha256" class="update-dialog__checksum">
                 {{ t("update.checksum_ok") }}
               </span>
@@ -288,7 +298,7 @@ async function openReleasePage() {
               >
                 <LoaderCircle v-if="busy" class="update-dialog__spin" :size="14" />
                 <RefreshCw v-else :size="14" />
-                <span>{{ confirming ? t("update.confirm_restart") : t("update.restart_now") }}</span>
+                <span>{{ confirming ? t("update.confirm_restart") : isApk ? t("update.install_apk") : t("update.restart_now") }}</span>
               </CoButton>
             </template>
 

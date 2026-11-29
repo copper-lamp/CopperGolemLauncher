@@ -199,6 +199,11 @@ async function install(): Promise<void> {
   busy.value = true;
   try {
     await updaterInstall();
+    // Android 的「安装」是打开系统安装器：进程不退出，必须给出可见反馈，
+    // 否则用户会以为按钮没反应而重复点。
+    if (latest.value?.kind === "apk") {
+      showToast(useI18n().t("update.installer_opened"), "info", 5000);
+    }
   } catch (e) {
     // 安装失败是唯一会让应用停在旧版本却看不出原因的路径，必须弹出来。
     showToast(describeError(e), "error", 6000);
