@@ -27,7 +27,7 @@ import {
   Play,
   Settings2,
 } from "@lucide/vue";
-import { ReorderGroup, ReorderItem } from "motion-v";
+import { ReorderGroup, ReorderItem, useDragControls } from "motion-v";
 
 import { useI18n } from "../../i18n";
 import { useSettings } from "../../composables/useSettings";
@@ -224,6 +224,111 @@ function toggleMenu(entry: DashboardEntry) {
 let dragGuardUntil = 0;
 let layoutTimer = 0;
 
+// ---------------------------------------------------------------- 长按拖拽
+
+/**
+ * 长按 350ms 才进入拖拽；短按仍然是展开/收起。
+ *
+ * ReorderItem 的 dragListener 默认会在 pointerdown 时立刻启动拖拽，指针稍微一动
+ * 卡片就被拎起来，单击手感很差。这里关掉内置监听，改为长按计时结束后通过
+ * dragControls.start 显式启动；每张卡使用独立的控制器，避免一个控制器同时拖动
+ * 整个列表。
+ */
+const LONG_PRESS_MS = 350;
+const LONG_PRESS_TOLERANCE = 8;
+
+const dragControlsById = new Map<string, ReturnType<typeof useDragControls>>();
+const holdingId = ref<string | null>(null);
+
+let pressTimer = 0;
+let pressEntryId: string | null = null;
+let pressPointerId = -1;
+let pressStartX = 0;
+let pressStartY = 0;
+let pressEvent: PointerEvent | null = null;
+let longPressTriggered = false;
+/** 长按或拖拽结束后，浏览器补发的 click 不能改变展开状态。 */
+let suppressClickUntil = 0;
+
+function dragControlsFor(id: string) {
+  let controls = dragControlsById.get(id);
+  if (!controls) {
+    controls = useDragControls();
+    dragControlsById.set(id, controls);
+  }
+  return controls;
+}
+
+function clearPressTimer() {
+  window.clearTimeout(pressTimer);
+  pressTimer = 0;
+}
+
+function releasePressListeners() {
+  window.removeEventListener("pointermove", onPressMove);
+  window.removeEventListener("pointerup", onPressEnd);
+  window.removeEventListener("pointercancel", onPressEnd);
+}
+
+/** 长按计时期间先划动就按滚动/普通点击处理，不进入拖拽。 */
+function onPressMove(event: PointerEvent) {
+  if (event.pointerId !== pressPointerId || longPressTriggered) return;
+  const moved = Math.hypot(event.clientX - pressStartX, event.clientY - pressStartY);
+  if (moved <= LONG_PRESS_TOLERANCE) return;
+  clearPressTimer();
+  releasePressListeners();
+  pressEvent = null;
+  pressEntryId = null;
+  pressPointerId = -1;
+}
+
+function onPressEnd(event: PointerEvent) {
+  if (event.pointerId !== pressPointerId) return;
+  clearPressTimer();
+  releasePressListeners();
+  if (longPressTriggered) {
+    // 长按本身不是点击：松手后的 click 不能切换展开状态。
+    suppressClickUntil = performance.now() + 500;
+  }
+  holdingId.value = null;
+  pressEvent = null;
+  pressEntryId = null;
+  pressPointerId = -1;
+}
+
+function onCardPointerDown(entry: DashboardEntry, event: PointerEvent) {
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  const target = event.target as HTMLElement | null;
+  // 按钮、菜单、输入控件保留原生交互，不启动长按。
+  if (target?.closest("button, a, input, textarea, select, [role='button'], [data-no-drag]")) return;
+  // 展开卡内部是操作区，暂不参与拖拽；折叠卡可以长按拖动。
+  if (expandedId.value === entry.id) return;
+
+  clearPressTimer();
+  releasePressListeners();
+
+  pressEntryId = entry.id;
+  pressPointerId = event.pointerId;
+  pressStartX = event.clientX;
+  pressStartY = event.clientY;
+  pressEvent = event;
+  longPressTriggered = false;
+
+  // 用 window 监听移动/松手：指针移出卡片、移出窗口也能正确收尾。
+  window.addEventListener("pointermove", onPressMove, { passive: true });
+  window.addEventListener("pointerup", onPressEnd);
+  window.addEventListener("pointercancel", onPressEnd);
+
+  pressTimer = window.setTimeout(() => {
+    pressTimer = 0;
+    if (!pressEvent || pressEntryId !== entry.id) return;
+    longPressTriggered = true;
+    holdingId.value = entry.id;
+    suppressClickUntil = performance.now() + 1200;
+    dragControlsFor(entry.id).start(pressEvent, { snapToCursor: true });
+  }, LONG_PRESS_MS);
+}
+
 /**
  * 只在拖拽期间打开 Framer 的 layout 动画。
  *
@@ -243,14 +348,18 @@ const itemLayout = computed<true | undefined>(() =>
 );
 
 function startDrag() {
-  dragGuardUntil = performance.now() + 240;
+  holdingId.value = null;
+  dragGuardUntil = performance.now() + 500;
+  suppressClickUntil = performance.now() + 500;
   menuFor.value = null;
   window.clearTimeout(layoutTimer);
   layingOut.value = true;
 }
 
 function endDrag() {
-  dragGuardUntil = performance.now() + 240;
+  dragGuardUntil = performance.now() + 500;
+  suppressClickUntil = performance.now() + 500;
+  holdingId.value = null;
   menuFor.value = null;
   window.clearTimeout(layoutTimer);
   // 换位回弹是弹簧，留够落位时间再关掉 layout。
@@ -260,7 +369,7 @@ function endDrag() {
 }
 
 function toggleEntry(entry: DashboardEntry) {
-  if (performance.now() < dragGuardUntil) return;
+  if (performance.now() < dragGuardUntil || performance.now() < suppressClickUntil) return;
   menuFor.value = null;
   expandedId.value = expandedId.value === entry.id ? null : entry.id;
 }
@@ -324,6 +433,15 @@ onUnmounted(() => {
   resizeObserver = null;
   window.clearTimeout(flashTimer);
   window.clearTimeout(layoutTimer);
+
+  // 长按计时器与 window 监听不随组件卸载自动消失，必须显式收尾。
+  clearPressTimer();
+  releasePressListeners();
+  pressEvent = null;
+  pressEntryId = null;
+  pressPointerId = -1;
+  holdingId.value = null;
+  dragControlsById.clear();
 });
 </script>
 
@@ -347,14 +465,19 @@ onUnmounted(() => {
           :class="{
             'world--open': expandedId === entry.id,
             'world--flash': flashingId === entry.id,
+            'world--holding': holdingId === entry.id,
             'world--static': !motionEnabled,
           }"
           :value="entry.id"
           :drag="expandedId !== entry.id"
+          :drag-listener="false"
+          :drag-controls="dragControlsFor(entry.id)"
           :layout="itemLayout"
           :aria-expanded="expandedId === entry.id"
           :while-drag="{ scale: 1.015 }"
           :transition="{ layout: { type: 'spring', stiffness: 320, damping: 25, mass: 0.8 } }"
+          @pointerdown="onCardPointerDown(entry, $event)"
+          @contextmenu.prevent
           @drag-start="startDrag"
           @drag-end="endDrag"
           @click="toggleEntry(entry)"
@@ -518,10 +641,21 @@ onUnmounted(() => {
   background: var(--copper-hover);
 }
 
-/* 焦点环用内阴影而不是描边：项目统一「无描边」的分层方式。 */
+/* 焦点环用外扩阴影，不用 inset：内阴影会被误读成卡片自带的描边/凹陷。 */
 .world:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--copper-accent) 68%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--copper-accent) 68%, transparent);
+}
+
+/* 长按已触发、还没开始移动：给一点按住反馈，提示可以拖了。 */
+.world--holding {
+  background: var(--copper-hover);
+  cursor: grabbing;
+}
+
+.world--holding .world__grip {
+  color: var(--copper-accent);
+  opacity: 1;
 }
 
 .world--open {

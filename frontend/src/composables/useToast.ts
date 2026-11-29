@@ -16,7 +16,12 @@ export interface ToastAction {
 export interface ToastItem {
   id: number;
   kind: ToastKind;
+  /** 标题。需要副标题时用换行分隔，宿主会把后续行渲染成说明文字。 */
   message: string;
+  /** 自动消失时长：宿主用它驱动底部进度条，必须与定时器保持一致。 */
+  durationMs: number;
+  /** 创建时刻（毫秒）。堆叠后重新成为前台时，进度条据此接着走。 */
+  createdAt: number;
   /** 带操作按钮时，点击条身不再关闭（避免误触丢掉入口）。 */
   action?: ToastAction;
 }
@@ -33,9 +38,16 @@ export function showToast(message: string, kind: ToastKind = "info", durationMs 
   const id = nextId++;
   const report = kind === 'error' ? reportForMessage(message) : undefined;
   const locale = useLocaleRef().value;
-  state.items.push({ id, kind, message: report ? errtipText(locale, report.rule) : message,
-    action: report ? { label: errtipText(locale, 'detail'), onClick: () => { activeErrorReport.value = report; } } : undefined });
-  setTimeout(() => dismissToast(id), report ? Math.max(durationMs, 10_000) : durationMs);
+  const effectiveDuration = report ? Math.max(durationMs, 10_000) : durationMs;
+  state.items.push({
+    id,
+    kind,
+    message: report ? errtipText(locale, report.rule) : message,
+    durationMs: effectiveDuration,
+    createdAt: Date.now(),
+    action: report ? { label: errtipText(locale, 'detail'), onClick: () => { activeErrorReport.value = report; } } : undefined,
+  });
+  setTimeout(() => dismissToast(id), effectiveDuration);
 }
 
 export interface ActionToastOptions {
@@ -53,7 +65,7 @@ export interface ActionToastOptions {
 export function showActionToast(message: string, options: ActionToastOptions = {}) {
   const { kind = "info", durationMs = 10_000, action } = options;
   const id = nextId++;
-  state.items.push({ id, kind, message, action });
+  state.items.push({ id, kind, message, durationMs, createdAt: Date.now(), action });
   setTimeout(() => dismissToast(id), durationMs);
 }
 

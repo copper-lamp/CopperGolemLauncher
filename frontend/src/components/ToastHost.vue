@@ -1,32 +1,72 @@
 <script setup lang="ts">
 // Toast 宿主：渲染全局轻提示（顶部居中，自动消失）。
-// 视觉与进出场走 motion-v：弹性上浮入场、平滑收场，堆叠重排由 layout 动画接管。
+//
+// 视觉对齐参考稿：最新一条是前台卡片，更早的提示收在它后面，只露出堆叠边缘；
+// 前台卡片依次是标题、可选说明、操作按钮、关闭按钮，底部用进度条表示剩余时间。
+// 动效由 motion-v 负责，堆叠位移和透明度走 CSS 过渡。
 
 import { computed } from "vue";
 import { AnimatePresence, motion } from "motion-v";
-import { useToast } from "../composables/useToast";
+import { X } from "@lucide/vue";
+import { useToast, type ToastItem } from "../composables/useToast";
 import { motionEnabled } from "../composables/useVisualPreferences";
-import { CheckCircle2, AlertTriangle, Info } from "@lucide/vue";
+import { useI18n } from "../i18n";
 
 const { items, dismiss } = useToast();
+const { t } = useI18n();
+
+/** 后面最多露出的堆叠层数；再多也只是重复的边，没有信息量。 */
+const MAX_STACK_DEPTH = 4;
+
+/** 最后加入的一条是前台卡片。 */
+const frontId = computed<number | null>(() => (items.length ? items[items.length - 1].id : null));
+
+function isFront(item: ToastItem): boolean {
+  return item.id === frontId.value;
+}
+
+/** 越靠前的提示深度越大；深度只用于错位和缩放。 */
+function depthFor(index: number): number {
+  return Math.min(Math.max(items.length - 1 - index, 0), MAX_STACK_DEPTH);
+}
+
+/** 消息第一行是标题，其余行是说明。 */
+function titleOf(item: ToastItem): string {
+  return item.message.split(/\r?\n/, 1)[0] ?? "";
+}
+
+function descriptionOf(item: ToastItem): string {
+  const index = item.message.search(/\r?\n/);
+  return index >= 0 ? item.message.slice(index + 1).trim() : "";
+}
 
 /** 执行操作按钮：先移除提示再执行，避免回调失败时提示还挂在屏幕上。 */
-function runAction(item: { id: number; action?: { onClick: () => void } }) {
+function runAction(item: ToastItem) {
   const action = item.action;
   if (!action) return;
   dismiss(item.id);
   action.onClick();
 }
 
-function iconFor(kind: string) {
-  switch (kind) {
-    case "success":
-      return { icon: CheckCircle2, cls: "is-success" };
-    case "error":
-      return { icon: AlertTriangle, cls: "is-error" };
-    default:
-      return { icon: Info, cls: "is-info" };
-  }
+/** 点击条身关闭：带操作入口的提示不响应条身点击，避免误触丢掉入口。 */
+function onCardClick(item: ToastItem) {
+  if (!isFront(item) || item.action) return;
+  dismiss(item.id);
+}
+
+/**
+ * 进度条按「创建时刻 + 总时长」定位。
+ *
+ * 提示可能先作为堆叠层等待，成为前台时已经过去一部分时间；用负的 animation-delay
+ * 让它从正确的剩余位置开始，而不是重新走一遍满格。
+ */
+function progressStyle(item: ToastItem): Record<string, string> {
+  const duration = Math.max(item.durationMs, 1);
+  const elapsed = Math.min(Math.max(Date.now() - item.createdAt, 0), duration);
+  return {
+    "--toast-duration": `${duration}ms`,
+    "--toast-elapsed": `${elapsed}ms`,
+  };
 }
 
 const enterTransition = computed(() =>
@@ -40,7 +80,9 @@ const exitTransition = computed(() =>
 );
 
 const enterState = computed(() =>
-  motionEnabled.value ? { opacity: 0, y: -16, scale: 0.94, filter: "blur(6px)" } : { opacity: 1 },
+  motionEnabled.value
+    ? { opacity: 0, y: -18, scale: 0.96, filter: "blur(4px)" }
+    : { opacity: 1 },
 );
 
 const restState = computed(() => ({
@@ -53,38 +95,65 @@ const restState = computed(() => ({
 
 const exitState = computed(() =>
   motionEnabled.value
-    ? { opacity: 0, y: -8, scale: 0.96, filter: "blur(4px)", transition: exitTransition.value }
+    ? { opacity: 0, y: -10, scale: 0.96, filter: "blur(3px)", transition: exitTransition.value }
     : { opacity: 0, transition: { duration: 0 } },
 );
 </script>
 
 <template>
   <Teleport to="body">
-    <div class="toast-host">
+    <div class="toast-host" :class="{ 'toast-host--reduced': !motionEnabled }">
       <AnimatePresence :initial="motionEnabled">
         <motion.div
-          v-for="item in items"
+          v-for="(item, index) in items"
           :key="item.id"
-          class="toast"
-          :class="['toast--' + item.kind, { 'toast--action': item.action }]"
-          :layout="motionEnabled"
+          class="toast-slot"
+          :style="{ zIndex: index + 1 }"
           :initial="enterState"
           :animate="restState"
           :exit="exitState"
-          @click="!item.action && dismiss(item.id)"
         >
-          <span class="toast__badge">
-            <component :is="iconFor(item.kind).icon" :size="15" class="toast__icon" />
-          </span>
-          <span class="toast__msg">{{ item.message }}</span>
-          <!-- 带操作入口的提示：条身点击不再关闭，否则用户点一下就把入口丢了。 -->
-          <button
-            v-if="item.action"
-            class="toast__action"
-            @click.stop="runAction(item)"
+          <div
+            class="toast"
+            :class="[
+              'toast--' + item.kind,
+              { 'toast--front': isFront(item), 'toast--action': item.action },
+            ]"
+            :style="{ '--depth': depthFor(index) }"
+            :aria-hidden="!isFront(item)"
+            :inert="!isFront(item)"
+            @click="onCardClick(item)"
           >
-            {{ item.action.label }}
-          </button>
+            <div class="toast__main">
+              <div class="toast__text">
+                <p class="toast__title">{{ titleOf(item) }}</p>
+                <p v-if="descriptionOf(item)" class="toast__description">
+                  {{ descriptionOf(item) }}
+                </p>
+              </div>
+              <div class="toast__side">
+                <button
+                  v-if="item.action"
+                  class="toast__action"
+                  type="button"
+                  @click.stop="runAction(item)"
+                >
+                  {{ item.action.label }}
+                </button>
+                <button
+                  class="toast__close"
+                  type="button"
+                  :aria-label="t('common.close')"
+                  @click.stop="dismiss(item.id)"
+                >
+                  <X :size="15" />
+                </button>
+              </div>
+            </div>
+            <div v-if="isFront(item)" class="toast__progress" aria-hidden="true">
+              <span class="toast__progress-fill" :style="progressStyle(item)" />
+            </div>
+          </div>
         </motion.div>
       </AnimatePresence>
     </div>
@@ -96,94 +165,116 @@ const exitState = computed(() =>
   position: fixed;
   top: 52px;
   left: 50%;
+  width: min(440px, calc(100vw - 32px));
   transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--copper-space-2);
   z-index: 1000;
   pointer-events: none;
 }
 
+/* 每个提示占同一块位置，靠 --depth 往左上错位；只有前台卡片可交互。 */
+.toast-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+
 .toast {
-  display: flex;
-  align-items: center;
-  gap: var(--copper-space-3);
-  max-width: 440px;
-  padding: 9px var(--copper-space-4) 9px 10px;
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--copper-surface-3) 88%, var(--copper-surface)) 0%,
-      var(--copper-surface) 100%
-    );
+  position: relative;
+  width: 100%;
+  min-height: 74px;
+  padding: 14px 14px 16px 16px;
   border: 0;
   border-radius: var(--copper-radius-card);
+  background: var(--copper-surface);
   box-shadow: var(--copper-shadow-raised);
   color: var(--copper-text);
-  font-size: var(--copper-font-size-sm);
-  line-height: 1.45;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
+  transform-origin: 50% 100%;
+  transform: translateY(calc(var(--depth) * -10px)) scale(calc(1 - var(--depth) * 0.04));
+  opacity: calc(1 - var(--depth) * 0.07);
+  transition:
+    transform 260ms var(--copper-easing),
+    opacity 220ms var(--copper-easing);
   will-change: transform, opacity;
 }
 
-.toast:hover {
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--copper-surface-3) 96%, var(--copper-surface)) 0%,
-      color-mix(in srgb, var(--copper-surface) 92%, var(--copper-surface-2)) 100%
-    );
+.toast--front {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
-/* 带操作按钮时条身不可点（避免与按钮抢点击），光标退化为默认。 */
-.toast--action {
+.toast--front.toast--action {
   cursor: default;
 }
 
-/* 图标徽章：用提示语义色做微色阶底，代替描边区分状态。 */
-.toast__badge {
-  flex-shrink: 0;
-  display: inline-flex;
+.toast-host--reduced .toast {
+  transition: none;
+}
+
+.toast__main {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--copper-radius-full);
-  background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent);
+  gap: var(--copper-space-3);
+  transition: opacity 140ms var(--copper-easing);
 }
 
-.toast--success .toast__badge {
-  background: color-mix(in srgb, var(--copper-success) 16%, transparent);
-  color: var(--copper-success);
+/* 堆叠层只露卡片边缘，不重复展示正文。 */
+.toast:not(.toast--front) .toast__main {
+  opacity: 0;
 }
 
-.toast--error .toast__badge {
-  background: color-mix(in srgb, var(--copper-danger) 16%, transparent);
-  color: var(--copper-danger);
-}
-
-.toast__icon {
-  display: block;
-}
-
-.toast__msg {
+.toast__text {
+  display: flex;
+  flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.toast__action {
+.toast__title {
+  margin: 0;
+  font-size: var(--copper-font-size-lg);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.toast__description {
+  margin: 0;
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-md);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.toast__side {
+  display: flex;
   flex-shrink: 0;
-  padding: 0 var(--copper-space-3);
-  height: 26px;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 操作按钮：微色阶底代替描边，和参考稿的浅灰按钮保持同一层级关系。 */
+.toast__action {
+  height: 30px;
+  padding: 0 12px;
   border: 0;
-  border-radius: var(--copper-radius-full);
-  background: color-mix(in srgb, var(--copper-accent) 18%, transparent);
-  color: var(--copper-accent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--copper-text) 7%, transparent);
+  box-shadow: var(--copper-shadow-subtle);
+  color: var(--copper-text);
   font-family: inherit;
-  font-size: var(--copper-font-size-xs);
+  font-size: var(--copper-font-size-sm);
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -192,10 +283,74 @@ const exitState = computed(() =>
 }
 
 .toast__action:hover {
-  background: color-mix(in srgb, var(--copper-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--copper-text) 12%, transparent);
 }
 
 .toast__action:active {
   transform: scale(0.96);
+}
+
+.toast__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--copper-radius-full);
+  background: transparent;
+  color: var(--copper-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--copper-duration-fast) var(--copper-easing),
+    color var(--copper-duration-fast) var(--copper-easing),
+    transform var(--copper-duration-fast) var(--copper-easing);
+}
+
+.toast__close:hover {
+  background: var(--copper-hover);
+  color: var(--copper-text);
+}
+
+.toast__close:active {
+  transform: scale(0.92);
+}
+
+.toast__action:focus-visible,
+.toast__close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--copper-accent) 68%, transparent);
+  outline-offset: 2px;
+}
+
+.toast__progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 0 0 var(--copper-radius-card) var(--copper-radius-card);
+  background: color-mix(in srgb, var(--copper-text) 8%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.toast__progress-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: color-mix(in srgb, var(--copper-text) 52%, transparent);
+  transform-origin: left center;
+  animation: toast-progress var(--toast-duration) linear forwards;
+  animation-delay: calc(-1 * var(--toast-elapsed));
+}
+
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 </style>
