@@ -12,11 +12,20 @@ export type ModuleState = "stopped" | "running" | "failed";
 /** 模块来源（G2：`is_builtin` 恒为 `true` 的替代标记）。 */
 export type ModuleSource = "builtin" | "installed" | string;
 
+export interface NativeInstallView {
+  digest: string;
+  approval_id: string;
+  version: string;
+  source: string;
+  capabilities: string[];
+}
+
 /** 模块信息（供设置页"模块"Tab 展示）。 */
 export interface ModuleInfo {
   /** 模块 id，与 cgl-libs 条目 `id` 逐字相同，用于关联远端元数据。 */
   id: string;
   enabled: boolean;
+  native_install?: NativeInstallView;
   /** 是否为内核内置模块；旧内核恒为 `true`。 */
   is_builtin: boolean;
   state: ModuleState;
@@ -40,8 +49,8 @@ export function modulesList(): Promise<ModuleInfo[]> {
 }
 
 /** 切换模块启用状态（下次启动生效）。 */
-export function modulesSetEnabled(id: string, enabled: boolean): Promise<void> {
-  return call<void>("modules_set_enabled", { id, enabled });
+export function modulesSetEnabled(id: string, enabled: boolean, install?: NativeInstallView): Promise<void> {
+  return call<void>("modules_set_enabled", { id, enabled, nativeDigest: install?.digest, nativeApprovalId: install?.approval_id }, { timeoutMs: 120_000 });
 }
 
 export interface ModuleInstallOutcome { id: string; version: string; restart_required: boolean; package_sha256?: string; }

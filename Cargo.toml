@@ -3,8 +3,10 @@ members = [
     "src-tauri",
     "copper-downloader",
     "copper-module-abi",
+    "copper-native-module-protocol",
     "native/hook",
     "fixtures/abi-fixture-echo",
+    "fixtures/native-module-sample",
 ]
 resolver = "2"
 

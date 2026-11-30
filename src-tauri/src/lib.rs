@@ -387,6 +387,8 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
             app.manage(imports);
+            app.manage(registry::native_backend::NativeBackends::default());
+            app.manage(registry::native_grants::NativeGrants::new(kernel.paths().data_dir().join("host")));
             app.manage(kernel);
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
             let app_for_addons = app.handle().clone();
@@ -502,6 +504,17 @@ pub fn run() {
             commands::modules::modules_import_local,
             commands::modules::modules_frontends,
             commands::modules::module_frontend_capability,
+            commands::native_backend::module_native_activate,
+            commands::native_backend::module_native_call,
+            commands::native_backend::module_native_cancel,
+            commands::native_backend::module_native_deactivate,
+            commands::native_grants::native_select_scope,
+            commands::native_grants::native_list_workspaces,
+            commands::native_grants::native_revoke_scope,
+            commands::native_grants::native_open_browser,
+            commands::native_grants::native_credential_status,
+            commands::native_grants::native_set_credential,
+            commands::native_grants::native_delete_credential,
             commands::modules::module_invoke,
             commands::intents::intents_request,
             commands::intents::intents_declared,
@@ -600,6 +613,9 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(native) = app.try_state::<registry::native_backend::NativeBackends>() {
+                    native.shutdown();
+                }
                 if let Some(kernel) = app.try_state::<KernelContext>() {
                     kernel.modules().shutdown(kernel.inner());
                 }

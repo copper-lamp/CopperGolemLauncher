@@ -1,5 +1,10 @@
 import { useLocaleRef } from '../i18n';
 const en = {
+  nativeCapabilities: 'Native host capabilities', nativeNone: 'No native host capabilities declared',
+  nativeRisk: 'Once enabled, the native backend runs with your operating-system user privileges. Host capabilities do not restrict what native code can do directly. A checksum verifies the package bytes, not its publisher.',
+  nativeDisabled: 'This package is installed disabled. Review and enable it separately in Settings → Modules.',
+  nativeReplacement: 'The new version is installed disabled. The previous version and its data are kept until the new version passes activation.',
+  nativeSuccess: 'Native module installed disabled',
   upgrade: 'Upgrade', downgrade: 'Downgrade', reinstall: 'Reinstall same version', versionUnknown: 'Version order could not be determined; review both versions.',
   open: 'Import file', title: 'Confirm import', filename: 'Source file', version: 'Package version', installed: 'Installed version',
   instance: 'Target instance', choose: 'Choose an instance', noInstances: 'No instances are installed. Create an instance before importing this content.',
@@ -15,6 +20,11 @@ const en = {
   drop: 'Drop files to inspect and confirm import', failed: 'Import failed. The ticket remains available for retry until it expires.',
 };
 const zh: Record<keyof typeof en, string> = {
+  nativeCapabilities: '原生宿主能力', nativeNone: '未声明原生宿主能力',
+  nativeRisk: '启用后，原生后端将以你当前操作系统用户的权限运行。宿主能力无法限制原生代码直接执行的操作。校验和验证的是包内容，并不验证发布者。',
+  nativeDisabled: '此模块安装后保持禁用。请在「设置 → 模块」中复核并单独启用。',
+  nativeReplacement: '新版本安装后保持禁用，在新版本通过激活验证之前会保留旧版本和用户数据。',
+  nativeSuccess: '原生模块已安装，尚未启用',
   upgrade: '升级', downgrade: '降级', reinstall: '重新安装相同版本', versionUnknown: '无法确定版本先后，请检查两侧版本。',
   open: '导入文件', title: '确认导入', filename: '来源文件', version: '包版本', installed: '已安装版本',
   instance: '目标实例', choose: '请选择实例', noInstances: '尚未安装实例，请先创建实例再导入此内容。', retryInstances: '重新读取实例',

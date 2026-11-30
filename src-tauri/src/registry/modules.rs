@@ -135,6 +135,8 @@ pub struct ModuleInfo {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) native_install: Option<super::native_install::NativeInstallView>,
     /// 是否因越权被沙箱强制停用（仅附加模块可能为真）。
     pub suspended: bool,
 }
@@ -447,6 +449,7 @@ impl ModuleRegistry {
                 state,
                 error,
                 error_code: retired.then_some(NODE_BACKEND_REMOVED),
+                native_install: super::native_install::install_view(kernel, name),
                 suspended: kernel.sandbox().is_suspended(name),
             });
         }
@@ -518,6 +521,13 @@ impl ModuleRegistry {
         self.errors.write().insert(id.to_string(), error);
     }
 
+    pub(crate) fn mark_native_stopped(&self, id: &str) {
+        let _lifecycle = self.lifecycle.lock();
+        if self.addon_manifests.read().get(id).is_some_and(|manifest| manifest.is_native()) {
+            self.states.write().insert(id.to_owned(), ModuleState::Stopped);
+        }
+    }
+
     /// 模块信息列表（按注册顺序）。
     pub fn list(&self, kernel: &KernelContext) -> Vec<ModuleInfo> {
         let modules = self.modules.read().clone();
@@ -543,6 +553,7 @@ impl ModuleRegistry {
                     state: self.states.read().get(id).copied().unwrap_or(ModuleState::Stopped),
                     error: self.errors.read().get(id).cloned(),
                     error_code: None,
+                    native_install: (!origin.is_builtin()).then(|| super::native_install::install_view(kernel, id)).flatten(),
                     suspended: kernel.sandbox().is_suspended(id),
                 }
             })

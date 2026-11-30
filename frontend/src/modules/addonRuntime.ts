@@ -8,7 +8,7 @@ import { call } from "../api/core";
 import { registerAddonI18n, translateAddon, useLocaleRef } from "../i18n";
 import { registerSettings, type SettingsContribution } from "../services/settings-registry";
 import { createAddonScope, type AddonScope } from "./addonScope";
-import { activateSdkAddon } from "./addonSdkAdapter";
+import { activateSdkAddon, prepareNativeCapabilities } from "./addonSdkAdapter";
 import { createAddonRouteRefresh } from "./addonRouteRefresh";
 import { registerModule, unregisterModule } from "./registry";
 
@@ -21,6 +21,8 @@ export interface AddonFrontendDescriptor {
   /** From real manifest subscribe/publish declarations, dot-to-hyphen mapped. */
   frontend_events: string[];
   sdk_version: number | null;
+  /** Present only for installed v4 addons with a native backend. */
+  nativeBackend?: boolean;
 }
 
 /** 模块提交的登记内容（模块 id 由宿主绑定，模块无权声明）。 */
@@ -71,6 +73,7 @@ export function loadAddonFrontends(router: Router, devModuleId?: string): Promis
 
 function sameDescriptor(a: AddonFrontendDescriptor, b: AddonFrontendDescriptor): boolean {
   return a.namespace === b.namespace && a.entry_url === b.entry_url && a.sdk_version === b.sdk_version
+    && (a.nativeBackend === true) === (b.nativeBackend === true)
     && JSON.stringify(a.style_urls) === JSON.stringify(b.style_urls)
     && JSON.stringify(a.frontend_events) === JSON.stringify(b.frontend_events);
 }
@@ -99,9 +102,11 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
           if (descriptor.sdk_version === 1) {
             const module = await import(/* @vite-ignore */ entry.href);
             if (!scope.active) continue;
+            const native = descriptor.nativeBackend === true ? await prepareNativeCapabilities(id, scope) : undefined;
+            if (!scope.active) continue;
             injectStyles(descriptor, scope);
-            activateSdkAddon(router, descriptor, module, scope, onRoutesChanged);
-          } else if (descriptor.sdk_version === null) {
+            activateSdkAddon(router, descriptor, module, scope, onRoutesChanged, native);
+          } else if (descriptor.sdk_version === null && descriptor.nativeBackend !== true) {
             const execution = (legacyExecutions.get(entry.href) ?? 0) + 1;
             legacyExecutions.set(entry.href, execution);
             if (execution > 1) entry.searchParams.set("copper_activation", String(execution));

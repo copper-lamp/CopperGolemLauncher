@@ -1,0 +1,9 @@
+[package]
+name = "copper-native-module-sample"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+copper-native-module-protocol = { path = "../../copper-native-module-protocol" }
+serde_json = "1"

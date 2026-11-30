@@ -1,6 +1,7 @@
 import { effectScope, readonly } from "vue";
 import { Puzzle } from "@lucide/vue";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import type { Router } from "vue-router";
 import { call } from "../api/core";
 import { homeVersionsList, type VersionView } from "../api/home";
@@ -10,7 +11,7 @@ import { registerAddonSettingsSection } from "../services/settings-registry";
 import { themeState } from "../theme";
 import type { AddonFrontendDescriptor } from "./addonRuntime";
 import type { AddonScope } from "./addonScope";
-import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1 } from "./hostSdkV1";
+import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1, ModuleBackendErrorV1, NativeCredentialStatusV1, NativeScopeV1 } from "./hostSdkV1";
 import { registerAddonNav } from "./registry";
 
 const titlebarTarget = "#copper-titlebar-actions";
@@ -28,12 +29,155 @@ function toPublicInstance(version: VersionView): LauncherInstanceV1 {
   };
 }
 
+const NATIVE_DEFAULT_TIMEOUT_MS = 15_000;
+const NATIVE_MAX_TIMEOUT_MS = 60_000;
+const NATIVE_BRIDGE_GRACE_MS = 10_000;
+
+function backendError(code: string, message: string): ModuleBackendErrorV1 {
+  return Object.assign(new Error(message), { name: "ModuleBackendError", code });
+}
+
+async function nativeInvoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  if (!hasIpcBridge()) throw backendError("native_transport_unavailable", "The native host bridge is unavailable");
+  try {
+    // The native endpoints use {code,message}, not the shared CommandError envelope.
+    return await invoke<T>(command, args);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && "message" in error
+        && typeof error.code === "string" && typeof error.message === "string") {
+      throw backendError(error.code, error.message);
+    }
+    throw backendError("native_transport_failed", "The native host command failed");
+  }
+}
+
+function newRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // getRandomValues is also available in WebViews without a secure origin.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+type NativeCapabilities = Required<Pick<CopperCapabilitiesV1, "moduleBackend" | "nativeAccess">>;
+
+function publicScope({ handle, kind, lifetime, workspaceId }: NativeScopeV1): NativeScopeV1 {
+  return { handle, kind, lifetime, ...(workspaceId === undefined ? {} : { workspaceId }) };
+}
+
+/** Mint a frontend activation, not a process. The first authorized backend call starts it. */
+export async function prepareNativeCapabilities(moduleId: string, scope: AddonScope): Promise<NativeCapabilities> {
+  const inactive = () => backendError("inactive", "This module frontend activation is no longer active");
+  const release = (activation: string) => {
+    void nativeInvoke("module_native_deactivate", { activation }).catch((error: ModuleBackendErrorV1) => {
+      console.warn("[addons] native activation cleanup failed", moduleId, error.code);
+    });
+  };
+  const activation = await new Promise<string>((resolve, reject) => {
+    let abandoned = false;
+    const abandon = (error: ModuleBackendErrorV1) => { abandoned = true; reject(error); };
+    const timer = setTimeout(() => abandon(backendError("native_transport_timeout", "The native host did not issue an activation")), NATIVE_BRIDGE_GRACE_MS);
+    const dispose = scope.own(() => {
+      clearTimeout(timer);
+      abandon(inactive());
+    });
+    const settle = () => { if (scope.active) dispose(); };
+    void nativeInvoke<string>("module_native_activate", { moduleId }).then(token => {
+      if (typeof token !== "string" || token.length === 0) {
+        reject(backendError("native_transport_failed", "The native host returned an invalid activation"));
+      } else if (abandoned || !scope.active) {
+        release(token);
+      } else {
+        resolve(token);
+      }
+      settle();
+    }, error => { reject(error); settle(); });
+  });
+  if (!scope.active) { release(activation); throw inactive(); }
+  scope.own(() => release(activation));
+
+  const grant = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+    if (!scope.active) throw inactive();
+    return new Promise<T>((resolve, reject) => {
+      // Interactive OS prompts can legitimately stay open. Revoke the SDK's
+      // pending promise on disposal without trying to close the system dialog.
+      let disposed = false;
+      const detach = scope.own(() => { disposed = true; reject(inactive()); });
+      const finish = (settle: () => void) => { if (!disposed) { settle(); detach(); } };
+      void nativeInvoke<T>(command, { ...args, activation }).then(
+        value => finish(() => resolve(value)), error => finish(() => reject(error)),
+      );
+    });
+  };
+  const credential = async (command: string, key: string): Promise<NativeCredentialStatusV1> => {
+    const { configured } = await grant<NativeCredentialStatusV1>(command, { key });
+    return { configured };
+  };
+  const moduleBackend: NativeCapabilities["moduleBackend"] = {
+    async call(method, params, options = {}) {
+      if (!scope.active) throw inactive();
+      const { signal, timeoutMs } = options;
+      const cancelled = () => backendError("cancelled", "The native call was cancelled");
+      if (signal?.aborted) throw cancelled();
+      if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > NATIVE_MAX_TIMEOUT_MS)) {
+        throw backendError("invalid_request", "timeoutMs must be an integer from 1 to 60000");
+      }
+      const requestId = newRequestId();
+      const request = { activation, requestId };
+      return new Promise<AddonJson>((resolve, reject) => {
+        let settled = false;
+        const finish = (complete: () => void) => {
+          if (settled) return;
+          settled = true;
+          detach();
+          complete();
+        };
+        const cancel = () => { void nativeInvoke("module_native_cancel", request).catch(() => { /* best effort */ }); };
+        const abort = () => finish(() => { cancel(); reject(cancelled()); });
+        // The kernel owns the requested deadline. This later timer only covers
+        // a stalled bridge and never masks an ordinary host timeout/error.
+        const timer = setTimeout(() => finish(() => {
+          cancel();
+          reject(backendError("native_transport_timeout", "The native host did not answer the call"));
+        }), (timeoutMs ?? NATIVE_DEFAULT_TIMEOUT_MS) + NATIVE_BRIDGE_GRACE_MS);
+        const detach = scope.own(() => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+          if (!settled) {
+            settled = true;
+            reject(inactive());
+          }
+        });
+        signal?.addEventListener("abort", abort, { once: true });
+        void nativeInvoke<AddonJson>("module_native_call", {
+          ...request, method, params, ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        }).then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
+      });
+    },
+  };
+  return {
+    moduleBackend,
+    nativeAccess: {
+      selectScope: async (kind, lifetime) => publicScope(await grant<NativeScopeV1>("native_select_scope", { kind, lifetime })),
+      listWorkspaces: async () => (await grant<NativeScopeV1[]>("native_list_workspaces")).map(publicScope),
+      revokeScope: async handle => { await grant("native_revoke_scope", { handle }); },
+      openBrowser: async url => { await grant("native_open_browser", { url }); },
+      credentialStatus: key => credential("native_credential_status", key),
+      setCredential: key => credential("native_set_credential", key),
+      deleteCredential: key => credential("native_delete_credential", key),
+    },
+  };
+}
+
 export function activateSdkAddon(
   router: Router,
   descriptor: AddonFrontendDescriptor,
   entry: unknown,
   scope: AddonScope,
   onRoutesChanged: () => void,
+  native?: NativeCapabilities,
 ): void {
   const activate = (entry as { activate?: ActivateAddonV1 } | undefined)?.activate;
   if (typeof activate !== "function") throw new Error("SDK v1 entry must export named activate(host)");
@@ -52,6 +196,7 @@ export function activateSdkAddon(
   const requestCapability = <T>(capability: "storage.get" | "storage.set" | "intent.request", params: Record<string, AddonJson>) =>
     call<T>("module_frontend_capability", { moduleId: id, capability, params });
   const capabilities: CopperCapabilitiesV1 = {
+    ...native,
     launcher: { listInstances: () => current(async () => (await homeVersionsList()).map(toPublicInstance)) },
     storage: {
       get: (key) => current(async () => (await requestCapability<{ value: AddonJson }>("storage.get", { key })).value),

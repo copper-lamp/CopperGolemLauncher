@@ -418,6 +418,11 @@
       "trust_local": "Choose and install a local .cglm? It is not registry reviewed; its SHA-256 identifies bytes, not publisher trust. Backend code has your user privileges and frontend code shares the host WebView. Install only trusted packages. Restart is required.",
       "uninstall_confirm": "Permanently uninstall {name}? Module files will be removed.",
       "uninstall_running": "Disable this module and restart before uninstalling.",
+      "native_enable_confirm": "Enable {name} {version}?\n\nSource: {source}\nNative host capabilities: {capabilities}\n\nThe backend runs with your operating-system user privileges. Host capabilities do not restrict what native code can do directly. Only enable packages you trust.",
+      "native_local_source": "Local file (publisher not verified)",
+      "native_no_capabilities": "None declared",
+      "native_label": "Native backend",
+      "native_approval_needed": "Native backend: explicit approval required",
       "restart_required": "Module changes are saved. Restart the launcher to apply them.",
       "working": "Working; please wait. Installation does not hot-load code."
     },

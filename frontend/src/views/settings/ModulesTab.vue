@@ -58,6 +58,7 @@ const {
 const expandedPermissions = ref<Record<string, boolean>>({});
 /** 本地启用状态覆盖（开关点击后的即时反馈）。 */
 const enabledOverride = ref<Record<string, boolean>>({});
+watch(installedRows, () => { enabledOverride.value = {}; });
 
 const M = "settings.modules";
 const actionId = ref<string | null>(null);
@@ -76,8 +77,12 @@ async function runInstall(row?: ModuleRowView) {
   } catch (error) { actionError.value = String(error); showToast(String(error), "error"); }
   finally { actionId.value = null; }
 }
+function uninstallBlocked(row: ModuleRowView): boolean {
+  return row.local?.state === "running" && !row.local.native_install;
+}
+
 async function uninstall(row: ModuleRowView) {
-  if (busy.value || row.builtin || row.local?.state === "running") return;
+  if (busy.value || row.builtin || uninstallBlocked(row)) return;
   if (!window.confirm(t(M + ".uninstall_confirm", { name: row.displayName }))) return;
   actionId.value = row.id; actionError.value = "";
   try { await modulesUninstall(row.id); await refresh(); }
@@ -124,16 +129,27 @@ function canToggle(row: ModuleRowView): boolean {
 
 async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
   const local = row.local;
-  if (!local) return;
+  if (!local || busy.value) return;
+  const install = local.native_install;
+  if (enabled && install && !window.confirm(t(M + ".native_enable_confirm", {
+    name: row.displayName,
+    version: install.version,
+    source: install.source === "local" ? t(M + ".native_local_source") : install.source,
+    capabilities: install.capabilities.join(", ") || t(M + ".native_no_capabilities"),
+  }))) return;
   const previous = isEnabled(row);
-  enabledOverride.value = { ...enabledOverride.value, [row.id]: enabled };
+  actionId.value = row.id;
+  actionError.value = "";
   try {
-    await modulesSetEnabled(local.id, enabled);
+    await modulesSetEnabled(local.id, enabled, enabled ? install : undefined);
+    enabledOverride.value = { ...enabledOverride.value, [row.id]: enabled };
     restartRequired.value = true;
   } catch (e) {
-    // 失败回滚，避免 UI 与内核状态不一致。
     enabledOverride.value = { ...enabledOverride.value, [row.id]: previous };
+    actionError.value = String(e);
     showToast(String(e), "error");
+  } finally {
+    actionId.value = null;
   }
 }
 
@@ -372,6 +388,11 @@ const availableEmptyText = computed(() =>
               </span>
             </div>
 
+            <div v-if="row.local?.native_install" class="modules-tab__local-only">
+              <ShieldAlert :size="13" />
+              <span>{{ t(M + (isEnabled(row) ? '.native_label' : '.native_approval_needed')) }}</span>
+            </div>
+
             <ul v-if="reasonsOf(row).length > 0" class="modules-tab__reasons">
               <li v-for="(reason, idx) in reasonsOf(row)" :key="idx">{{ reason }}</li>
             </ul>
@@ -426,7 +447,7 @@ const availableEmptyText = computed(() =>
           </div>
 
           <div class="modules-tab__control">
-            <CoButton v-if="!row.builtin" size="sm" :disabled="busy || row.local?.state === 'running'" :title="row.local?.state === 'running' ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
+            <CoButton v-if="!row.builtin" size="sm" :disabled="busy || uninstallBlocked(row)" :title="uninstallBlocked(row) ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
             <CoSwitch
               :model-value="isEnabled(row)"
               :disabled="!canToggle(row)"

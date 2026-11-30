@@ -1,0 +1,521 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Copper Golem .cglm v4 module manifest",
+  "description": "Root module.json for a v4 frontend SDK module, optionally with a native backend. schema_version, api_version, frontend.sdk_version and backend.ipc_version are independent identifiers.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "i18n_namespace",
+    "display_name",
+    "description",
+    "author",
+    "license",
+    "version",
+    "platforms",
+    "launcher",
+    "api_version",
+    "frontend"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "4"
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)+(?![\\s\\S])",
+      "description": "The final segment must equal i18n_namespace; checked by the host."
+    },
+    "i18n_namespace": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,31}(?![\\s\\S])"
+    },
+    "display_name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "description": {
+      "type": "string"
+    },
+    "author": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "license": {
+      "type": "string"
+    },
+    "version": {
+      "$ref": "#/$defs/semver"
+    },
+    "platforms": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "windows-x86_64",
+          "windows-aarch64",
+          "android-arm64",
+          "linux-x86_64"
+        ]
+      }
+    },
+    "launcher": {
+      "type": "object",
+      "required": [
+        "min"
+      ],
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/semver",
+          "description": "Earliest supported host; must be at least 0.0.6 and no later than max, when supplied. Host checks using semantic version precedence.",
+          "examples": [
+            "0.0.6"
+          ]
+        },
+        "max": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/semver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "api_version": {
+      "const": 1
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "ipc_version",
+        "entrypoints",
+        "methods"
+      ],
+      "properties": {
+        "kind": {
+          "const": "native"
+        },
+        "ipc_version": {
+          "const": 1
+        },
+        "entrypoints": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "windows-x86_64": {
+              "type": "string",
+              "maxLength": 240,
+              "pattern": "^(?!.*(?:^|/)(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:[./]|$))backend/(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*(?!\\.exe(?![\\s\\S]))[A-Za-z0-9._-]+\\.exe(?![\\s\\S])",
+              "description": "Exact ZIP path to a non-DLL Windows x86-64 PE32+ executable."
+            },
+            "windows-aarch64": {
+              "type": "string",
+              "maxLength": 240,
+              "pattern": "^(?!.*(?:^|/)(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:[./]|$))backend/(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*(?!\\.exe(?![\\s\\S]))[A-Za-z0-9._-]+\\.exe(?![\\s\\S])",
+              "description": "Exact ZIP path to a non-DLL Windows ARM64 PE32+ executable."
+            },
+            "linux-x86_64": {
+              "type": "string",
+              "maxLength": 240,
+              "pattern": "^(?!.*(?:^|/)(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:[./]|$))backend/(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*(?:[A-Za-z0-9_-]+|[A-Za-z0-9_-][A-Za-z0-9._-]*\\.elf)(?![\\s\\S])",
+              "description": "Exact ZIP path to an executable Linux x86-64 ELF64 file (including PIE), with no extension or .elf."
+            }
+          },
+          "description": "Must contain exactly the declared platforms. Paths are case-exact, relative to the archive root, and under backend/."
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*(?![\\s\\S])"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": {
+            "enum": [
+              "filesystem:select",
+              "browser:open",
+              "credentials:manage"
+            ]
+          }
+        }
+      },
+      "description": "Omit for frontend-only packages; explicit null is not allowed. Android ARM64 is frontend-only and cannot be included in a native package."
+    },
+    "frontend": {
+      "type": "object",
+      "required": [
+        "dist",
+        "register",
+        "sdk_version"
+      ],
+      "properties": {
+        "dist": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Source distribution directory used by packagers."
+        },
+        "register": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:[./]|$))(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]/)*(?!\\.(?:js|mjs)(?![\\s\\S]))[A-Za-z0-9._-]+\\.(?:js|mjs)(?![\\s\\S])",
+          "description": "Exact registration script path relative to frontend/ in the package."
+        },
+        "sdk_version": {
+          "const": 1
+        }
+      }
+    },
+    "runtime": false,
+    "i18n": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "permissions": {
+      "$ref": "#/$defs/stringList"
+    },
+    "events": {
+      "type": "object",
+      "properties": {
+        "subscribe": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "anyOf": [
+              {
+                "const": "*"
+              },
+              {
+                "$ref": "#/$defs/eventPattern"
+              }
+            ]
+          }
+        },
+        "publish": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/eventPattern"
+          }
+        }
+      }
+    },
+    "intents": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/dottedName"
+      }
+    },
+    "icon": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "keywords": {
+      "$ref": "#/$defs/stringList"
+    },
+    "homepage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "donation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "changelog": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "dottedName": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)*(?![\\s\\S])"
+    },
+    "eventPattern": {
+      "type": "string",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/dottedName"
+        },
+        {
+          "maxLength": 130,
+          "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.\\*(?![\\s\\S])"
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "4",
+      "id": "copper-lamp.native-demo",
+      "i18n_namespace": "native-demo",
+      "display_name": "Native demo",
+      "description": "Native backend sample manifest.",
+      "author": {
+        "name": "copper-lamp"
+      },
+      "license": "MIT",
+      "version": "0.1.0",
+      "platforms": [
+        "windows-x86_64"
+      ],
+      "launcher": {
+        "min": "0.0.6",
+        "max": null
+      },
+      "api_version": 1,
+      "backend": {
+        "kind": "native",
+        "ipc_version": 1,
+        "entrypoints": {
+          "windows-x86_64": "backend/native-demo.exe"
+        },
+        "methods": [
+          "demo.echo"
+        ],
+        "capabilities": []
+      },
+      "frontend": {
+        "dist": "frontend/dist",
+        "register": "register.js",
+        "sdk_version": 1
+      }
+    },
+    {
+      "schema_version": "4",
+      "id": "copper-lamp.frontend-demo",
+      "i18n_namespace": "frontend-demo",
+      "display_name": "Frontend demo",
+      "description": "Frontend-only v4 sample manifest.",
+      "author": {
+        "name": "copper-lamp"
+      },
+      "license": "MIT",
+      "version": "0.1.0",
+      "platforms": [
+        "windows-x86_64",
+        "windows-aarch64",
+        "android-arm64",
+        "linux-x86_64"
+      ],
+      "launcher": {
+        "min": "0.0.6",
+        "max": null
+      },
+      "api_version": 1,
+      "frontend": {
+        "dist": "frontend/dist",
+        "register": "register.js",
+        "sdk_version": 1
+      }
+    }
+  ],
+  "$comment": "Native archive example: module.json, manifest.sha256, frontend/register.js, backend/native-demo.exe, LICENSE. Omit backend/ for frontend-only packages. Both manifests are at the ZIP root. manifest.sha256 is UTF-8, one 64-digit hexadecimal SHA-256, two ASCII spaces, and the exact forward-slash relative path per line (LF or CRLF). List every file, including module.json, except manifest.sha256 itself; do not list directories. ZIP entry paths must be canonical UTF-8 and at most 240 bytes; links and duplicate/case-conflicting paths (including parent directories) are rejected. Maximums: 10,000 entries, 16 MiB central directory, 1 MiB module.json, 4 MiB manifest.sha256, 512 MiB per file, and 1 GiB total uncompressed. SHA-256 verifies integrity, not publisher identity.",
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "backend"
+        ]
+      },
+      "then": {
+        "properties": {
+          "platforms": {
+            "not": {
+              "contains": {
+                "const": "android-arm64"
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "platforms": {
+                  "contains": {
+                    "const": "windows-x86_64"
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "required": [
+                        "windows-x86_64"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "not": {
+                        "required": [
+                          "windows-x86_64"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "platforms": {
+                  "contains": {
+                    "const": "windows-aarch64"
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "required": [
+                        "windows-aarch64"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "not": {
+                        "required": [
+                          "windows-aarch64"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "platforms": {
+                  "contains": {
+                    "const": "linux-x86_64"
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "required": [
+                        "linux-x86_64"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "backend": {
+                  "properties": {
+                    "entrypoints": {
+                      "not": {
+                        "required": [
+                          "linux-x86_64"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -41,7 +41,7 @@ const versionChange = computed(() => {
   const comparison = compareImportVersions(value.version, value.installedVersion);
   return text(comparison === null ? 'versionUnknown' : comparison > 0 ? 'upgrade' : comparison < 0 ? 'downgrade' : 'reinstall');
 });
-const replacementRequired = computed(() => modulePackage.value ? !!current.value?.installedVersion : conflict.value);
+const replacementRequired = computed(() => modulePackage.value ? !!current.value?.installedVersion || conflict.value : conflict.value);
 const allowed = computed(() => !!current.value && !unsupportedPackage.value && !busy.value && !loading.value && (modulePackage.value || instances.value.some(item => item.name === instance.value)) && (!replacementRequired.value || replace.value) && (!modulePackage.value || current.value?.publisherVerified || acknowledge.value));
 let previousFocus: HTMLElement | null = null;
 let disposed = false;
@@ -80,9 +80,9 @@ async function commit() {
   if (!current.value || !allowed.value) return;
   busy.value = true; errorText.value = '';
   try {
-    const ticket = current.value.ticket;
+    const { ticket, nativeBackend } = current.value;
     await importsCommit(ticket, modulePackage.value ? null : instance.value, replace.value, acknowledge.value);
-    retireImport(ticket); showToast(text('success'), 'success');
+    retireImport(ticket); showToast(text(nativeBackend ? 'nativeSuccess' : 'success'), 'success');
   } catch (error) {
     errorText.value = String(error);
     if (isKernelApiError(error) && error.kind === 'conflict') { conflict.value = true; replace.value = false; }
@@ -139,7 +139,13 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
         <p v-if="unsupportedPackage" class="import-error" role="alert">{{ text('llomdNeedsWorkspace') }}</p>
         <template v-if="modulePackage">
           <h4>{{ text('permissions') }}</h4><ul v-if="current.permissions.length"><li v-for="permission in current.permissions" :key="permission">{{ permission }}</li></ul><p v-else>{{ text('noPermissions') }}</p>
-          <div v-if="!current.publisherVerified" class="import-warning"><strong><ShieldAlert :size="18" />{{ text('unsigned') }}</strong><p>{{ text('risk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
+          <template v-if="current.nativeBackend">
+            <h4>{{ text('nativeCapabilities') }}</h4>
+            <ul v-if="current.nativeCapabilities?.length"><li v-for="capability in current.nativeCapabilities" :key="capability">{{ capability }}</li></ul>
+            <p v-else>{{ text('nativeNone') }}</p>
+            <p>{{ text('nativeDisabled') }}</p>
+          </template>
+          <div v-if="!current.publisherVerified" class="import-warning"><strong><ShieldAlert :size="18" />{{ text('unsigned') }}</strong><p>{{ text(current.nativeBackend ? 'nativeRisk' : 'risk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
           <details v-if="current.sha256"><summary>{{ text('hash') }}</summary><code>{{ current.sha256 }}</code></details>
         </template>
         <template v-else>
@@ -147,7 +153,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
           <p v-if="loading" role="status">{{ text('loading') }}</p><p v-else-if="!instances.length">{{ text('noInstances') }} <button :disabled="busy" @click="loadInstances">{{ text('retryInstances') }}</button></p>
           <p v-if="current.kind === 'world'">{{ text('worldCopy') }}</p>
         </template>
-        <div v-if="replacementRequired" class="import-warning"><strong v-if="modulePackage">{{ versionChange }}</strong><p>{{ text(modulePackage ? 'replacement' : 'conflict') }}</p><label><input v-model="replace" type="checkbox" :disabled="busy" />{{ text('replace') }}</label></div>
+        <div v-if="replacementRequired" class="import-warning"><strong v-if="modulePackage">{{ versionChange }}</strong><p>{{ text(modulePackage ? 'replacement' : 'conflict') }}</p><p v-if="current.nativeBackend">{{ text('nativeReplacement') }}</p><label><input v-model="replace" type="checkbox" :disabled="busy" />{{ text('replace') }}</label></div>
         <div v-if="errorText" class="import-error" role="alert"><p>{{ text('failed') }}</p><p>{{ errorText }}</p></div>
         <footer><span v-if="importQueue.length > 1">{{ text('next') }}: {{ importQueue.length - 1 }}</span><button :disabled="busy" @click="cancel">{{ text('cancel') }}</button><button class="import-primary" :disabled="!allowed" @click="commit"><Upload :size="16" />{{ text(busy ? 'working' : 'commit') }}</button></footer>
       </section>

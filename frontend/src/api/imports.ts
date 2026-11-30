@@ -12,6 +12,8 @@ export interface ImportPreview {
   publisherVerified: boolean;
   installedVersion: string | null;
   sha256: string;
+  nativeBackend?: boolean;
+  nativeCapabilities?: string[];
 }
 export const importsPick = () => call<ImportPreview[]>('imports_pick', undefined, { timeoutMs: 180_000 });
 export const importsPending = () => call<ImportPreview[]>('imports_pending', undefined, { timeoutMs: 180_000 });

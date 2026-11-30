@@ -561,6 +561,7 @@ dependencies = [
  "copper-core-hook",
  "copper-downloader",
  "copper-module-abi",
+ "copper-native-module-protocol",
  "ed25519-dalek",
  "embed-resource",
  "flate2",
@@ -635,6 +636,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "copper-native-module-protocol"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "copper-native-module-sample"
+version = "0.1.0"
+dependencies = [
+ "copper-native-module-protocol",
+ "serde_json",
 ]
 
 [[package]]

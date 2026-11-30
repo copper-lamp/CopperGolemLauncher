@@ -418,6 +418,11 @@
       "trust_local": "选择并安装本地 .cglm？本地包未经索引审核，SHA-256 仅标识字节而非发布者可信性。后端代码拥有当前用户权限，前端共享宿主 WebView。请仅安装信任的包，安装后需重启。",
       "uninstall_confirm": "确认永久卸载「{name}」？模块文件将被删除。",
       "uninstall_running": "请先禁用此模块并重启，再执行卸载。",
+      "native_enable_confirm": "启用 {name} {version}？\n\n来源：{source}\n原生宿主能力：{capabilities}\n\n原生后端以当前操作系统用户的权限运行。宿主能力无法限制原生代码直接执行的操作。请仅启用你信任的模块。",
+      "native_local_source": "本地文件（发布者未验证）",
+      "native_no_capabilities": "未声明",
+      "native_label": "原生后端",
+      "native_approval_needed": "原生后端：需要明确批准",
       "restart_required": "模块变更已保存，请重启启动器后生效。",
       "working": "正在处理，请稍候；安装不会热加载代码。"
     },

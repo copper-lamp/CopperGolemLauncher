@@ -35,6 +35,50 @@ export interface StorageV1 {
   set(key: string, value: AddonJson): Promise<void>;
 }
 
+/** Native-call rejections expose a machine-readable code; message is for diagnostics. */
+export interface ModuleBackendErrorV1 extends Error {
+  readonly code: string;
+}
+
+export interface ModuleBackendV1 {
+  /**
+   * Available only to installed native addons on a compatible host. The host
+   * checks the method against this addon's manifest. Abort and timeout do not
+   * guarantee that an already dispatched operation was rolled back.
+   */
+  call(method: string, params: AddonJson, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<AddonJson>;
+}
+
+export type NativeScopeKindV1 = "file" | "directory";
+export type NativeScopeLifetimeV1 = "once" | "workspace";
+
+export interface NativeScopeV1 {
+  readonly handle: string;
+  readonly kind: NativeScopeKindV1;
+  readonly lifetime: NativeScopeLifetimeV1;
+  /** Stable identifier for a workspace. Use its current handle, not this ID, for access or revocation. */
+  readonly workspaceId?: string;
+}
+
+export interface NativeCredentialStatusV1 {
+  readonly configured: boolean;
+}
+
+/** Each operation requires the corresponding manifest capability. Rejections expose a stable code. */
+export interface NativeAccessV1 {
+  /** Persistent workspace grants are available for directories only. */
+  selectScope(kind: "directory", lifetime: NativeScopeLifetimeV1): Promise<NativeScopeV1>;
+  selectScope(kind: NativeScopeKindV1, lifetime: "once"): Promise<NativeScopeV1>;
+  listWorkspaces(): Promise<NativeScopeV1[]>;
+  revokeScope(handle: string): Promise<void>;
+  openBrowser(url: string): Promise<void>;
+  /** Credential keys are 1–64 lowercase ASCII letters, digits, or the characters -_.. */
+  credentialStatus(key: string): Promise<NativeCredentialStatusV1>;
+  /** Opens the system prompt. The frontend neither supplies nor receives the secret. */
+  setCredential(key: string): Promise<NativeCredentialStatusV1>;
+  deleteCredential(key: string): Promise<NativeCredentialStatusV1>;
+}
+
 export interface AddonEventsV1 {
   "version-installed": { name: string };
   "version-removed": { name: string };
@@ -43,6 +87,8 @@ export interface AddonEventsV1 {
 
 export interface CopperCapabilitiesV1 {
   launcher: LauncherV1;
+  moduleBackend?: ModuleBackendV1;
+  nativeAccess?: NativeAccessV1;
   storage: StorageV1;
   events: { on<K extends keyof AddonEventsV1>(event: K, handler: (payload: AddonEventsV1[K]) => void): Cleanup };
   intents: { request(intent: "instances.list"): Promise<LauncherInstanceV1[]> };

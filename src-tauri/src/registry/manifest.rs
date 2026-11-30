@@ -27,7 +27,18 @@ pub const SCHEMA_VERSION_V1: &str = "1";
 pub const SCHEMA_VERSION_V2: &str = "2";
 /// 清单格式版本 v3：仅前端模块。
 pub const SCHEMA_VERSION_V3: &str = "3";
-pub const SUPPORTED_SCHEMA_VERSIONS: &[&str] = &[SCHEMA_VERSION_V1, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3];
+/// 清单格式版本 v4：前端 SDK 与由宿主管理的原生子进程。
+pub const SCHEMA_VERSION_V4: &str = "4";
+pub const SUPPORTED_SCHEMA_VERSIONS: &[&str] = &[
+    SCHEMA_VERSION_V1, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4,
+];
+
+pub const NATIVE_IPC_VERSION_V1: u32 = 1;
+/// First native-capable core. Keep fixed when the core advances to newer versions.
+pub const NATIVE_MIN_LAUNCHER: &str = "0.0.6";
+pub const NATIVE_CAPABILITIES: &[&str] = &["filesystem:select", "browser:open", "credentials:manage"];
+const MAX_NATIVE_METHODS: usize = 256;
+const MAX_NATIVE_ENTRYPOINT_LEN: usize = 240;
 pub const API_VERSION_V1: u32 = 1;
 pub const API_VERSION_V2: u32 = 2;
 pub const SUPPORTED_API_VERSIONS: &[u32] = &[API_VERSION_V1, API_VERSION_V2];
@@ -49,9 +60,48 @@ pub const SUPPORTED_PLATFORMS: &[&str] = &[
     "linux-x86_64",
 ];
 
-/// 模块清单（`module.json` 的唯一内核侧表达）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ModuleManifest {
+// Share the fields between the public view and the wire view while preserving the
+// DLL-facing Rust field. Both backend kinds use the same JSON key.
+macro_rules! module_manifest {
+    ($($(#[$meta:meta])* $vis:vis $name:ident: $ty:ty,)*) => {
+        /// 模块清单（`module.json` 的唯一内核侧表达）。
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(from = "ModuleManifestWire", into = "ModuleManifestWire")]
+        pub struct ModuleManifest {
+            $($vis $name: $ty,)*
+            /// DLL backend for v1/v2. Use native_backend() for v4.
+            pub backend: Option<BackendSpec>,
+            native: Option<NativeBackendManifest>,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct ModuleManifestWire {
+            $($(#[$meta])* $name: $ty,)*
+            #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+            backend: Option<BackendWire>,
+        }
+
+        impl From<ModuleManifest> for ModuleManifestWire {
+            fn from(manifest: ModuleManifest) -> Self {
+                let backend = manifest.native.map(BackendWire::Native).or_else(|| manifest.backend.map(BackendWire::Dll));
+                Self { $($name: manifest.$name,)* backend }
+            }
+        }
+
+        impl From<ModuleManifestWire> for ModuleManifest {
+            fn from(wire: ModuleManifestWire) -> Self {
+                let (backend, native) = match wire.backend {
+                    Some(BackendWire::Dll(spec)) => (Some(spec), None),
+                    Some(BackendWire::Native(spec)) => (None, Some(spec)),
+                    None => (None, None),
+                };
+                Self { $($name: wire.$name,)* backend, native }
+            }
+        }
+    }
+}
+
+module_manifest! {
     pub schema_version: String,
     /// 全局唯一模块标识（两段式 `author.module`）。
     pub id: String,
@@ -73,9 +123,6 @@ pub struct ModuleManifest {
     pub launcher: LauncherRange,
     /// 模块 API 版本。
     pub api_version: u32,
-    /// 后端产物只允许出现在旧版 DLL 清单中。
-    #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
-    pub backend: Option<BackendSpec>,
     pub frontend: FrontendSpec,
     /// 只识别已退役的运行时声明，永不解释或启动其内容。
     #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
@@ -176,6 +223,138 @@ pub struct BackendSpec {
     pub artifact_glob: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum BackendWire {
+    Native(NativeBackendManifest),
+    Dll(BackendSpec),
+}
+
+/// v4-only backend declaration. The launcher, not the module, chooses a target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeBackendManifest {
+    kind: NativeKind,
+    pub ipc_version: u32,
+    entrypoints: NativeEntrypoints,
+    pub methods: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum NativeKind {
+    #[serde(rename = "native")]
+    Native,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeEntrypoints {
+    #[serde(rename = "windows-x86_64", default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    windows_x86_64: Option<String>,
+    #[serde(rename = "windows-aarch64", default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    windows_aarch64: Option<String>,
+    #[serde(rename = "linux-x86_64", default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    linux_x86_64: Option<String>,
+}
+
+impl NativeBackendManifest {
+    /// Exact ZIP member name for the current build target, if declared.
+    pub fn entrypoint(&self) -> Option<&str> {
+        self.entrypoint_for(model::Platform::current()?.as_str())
+    }
+
+    /// Exact ZIP member name and install-relative path for a named platform.
+    pub fn entrypoint_for(&self, platform: &str) -> Option<&str> {
+        match platform {
+            "windows-x86_64" => self.entrypoints.windows_x86_64.as_deref(),
+            "windows-aarch64" => self.entrypoints.windows_aarch64.as_deref(),
+            "linux-x86_64" => self.entrypoints.linux_x86_64.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn entrypoint_path(&self, platform: &str) -> Result<PathBuf, KernelError> {
+        let raw = self.entrypoint_for(platform).ok_or_else(|| {
+            KernelError::Module(format!("backend.entrypoints 缺少 {platform}"))
+        })?;
+        if raw.len() <= MAX_NATIVE_ENTRYPOINT_LEN && raw.starts_with("backend/") {
+            if let Some(path) = portable_path(raw) {
+                let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                let extension = path.extension().and_then(|ext| ext.to_str());
+                let valid_extension = match platform {
+                    "windows-x86_64" | "windows-aarch64" => extension == Some("exe"),
+                    "linux-x86_64" => {
+                        !filename.starts_with('.') && matches!(extension, None | Some("elf"))
+                    }
+                    _ => false,
+                };
+                if valid_extension {
+                    return Ok(path);
+                }
+            }
+        }
+        Err(KernelError::Module(format!(
+            "backend.entrypoints.{platform} 必须是 backend/ 下的规范平台入口: {raw:?}"
+        )))
+    }
+
+    fn validate(&self, platforms: &[String]) -> Result<(), KernelError> {
+        if self.ipc_version != NATIVE_IPC_VERSION_V1 {
+            return Err(KernelError::Module("backend.ipc_version 必须为 1".into()));
+        }
+        if platforms.iter().any(|platform| platform == "android-arm64") {
+            return Err(KernelError::Module("Android v4 模块目前只支持纯前端，不能声明原生 backend".into()));
+        }
+        for &platform in SUPPORTED_PLATFORMS {
+            let declared = platforms.iter().any(|value| value == platform);
+            if self.entrypoint_for(platform).is_some() != declared {
+                return Err(KernelError::Module(format!("backend.entrypoints 与 platforms 不匹配: {platform}")));
+            }
+            if declared {
+                self.entrypoint_path(platform)?;
+            }
+        }
+        if self.methods.is_empty() || self.methods.len() > MAX_NATIVE_METHODS {
+            return Err(KernelError::Module(format!("backend.methods 必须声明 1 至 {MAX_NATIVE_METHODS} 项")));
+        }
+        for method in &self.methods {
+            if !is_native_method(method) {
+                return Err(KernelError::Module(format!("backend.methods 含非法方法名 {method:?}")));
+            }
+        }
+        if let Some(duplicate) = first_duplicate(&self.methods) {
+            return Err(KernelError::Module(format!("backend.methods 含重复方法名 {duplicate:?}")));
+        }
+        for capability in &self.capabilities {
+            if !NATIVE_CAPABILITIES.contains(&capability.as_str()) {
+                return Err(KernelError::Module(format!("backend.capabilities 含未知能力 {capability:?}")));
+            }
+        }
+        if let Some(duplicate) = first_duplicate(&self.capabilities) {
+            return Err(KernelError::Module(format!("backend.capabilities 含重复能力 {duplicate:?}")));
+        }
+        Ok(())
+    }
+}
+
+fn is_native_method(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_DOTTED_NAME_LEN && name.split('.').all(|segment| {
+        !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
+}
+
+fn portable_path(raw: &str) -> Option<PathBuf> {
+    crate::registry::package::safe_relative_path(raw).filter(|_| {
+        raw.split('/').all(|part| {
+            !part.is_empty() && part != "." && part.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+            })
+        })
+    })
+}
+
 /// 前端产物声明。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrontendSpec {
@@ -218,7 +397,23 @@ impl BackendSpec {
 
 impl ModuleManifest {
     pub fn is_frontend_only(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION_V3
+        self.uses_frontend_sdk() && !self.is_native()
+    }
+
+    pub fn is_v4(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION_V4
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.native_backend().is_some()
+    }
+
+    pub fn uses_frontend_sdk(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION_V3 || self.is_v4()
+    }
+
+    pub fn native_backend(&self) -> Option<&NativeBackendManifest> {
+        self.native.as_ref().filter(|_| self.is_v4())
     }
 
     pub fn is_retired_node(&self) -> bool {
@@ -229,12 +424,8 @@ impl ModuleManifest {
     /// The packed entry is a URL-safe path relative to frontend/.
     pub fn frontend_entry(&self) -> Result<PathBuf, KernelError> {
         let raw = &self.frontend.register;
-        let relative = crate::registry::package::safe_relative_path(raw).filter(|path| {
-            raw.split('/').all(|part| {
-                !part.is_empty() && part != "." && part.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
-                })
-            }) && matches!(path.extension().and_then(|s| s.to_str()), Some("js" | "mjs"))
+        let relative = portable_path(raw).filter(|path| {
+            matches!(path.extension().and_then(|extension| extension.to_str()), Some("js" | "mjs"))
         });
         relative.ok_or_else(|| KernelError::Module(format!(
             "frontend.register 必须是前端目录内的 JavaScript 相对路径，实际为 {raw:?}"
@@ -246,9 +437,11 @@ impl ModuleManifest {
         crate::registry::frontend::resolve_asset(dir, &entry).ok_or_else(|| {
             KernelError::Module(format!("缺少模块前端入口或路径越界: {}", entry.display()))
         })?;
-        for name in ["backend", "runtime"] {
-            if std::fs::symlink_metadata(dir.join(name)).is_ok() {
-                return Err(KernelError::Module(format!("纯前端模块不能包含 {name}/ 目录或文件")));
+        if self.is_frontend_only() {
+            for name in ["backend", "runtime"] {
+                if std::fs::symlink_metadata(dir.join(name)).is_ok() {
+                    return Err(KernelError::Module(format!("纯前端模块不能包含 {name}/ 目录或文件")));
+                }
             }
         }
         Ok(())
@@ -280,7 +473,7 @@ impl ModuleManifest {
         if self.is_retired_node() {
             return Err(KernelError::Module(NODE_MIGRATION_MESSAGE.into()));
         }
-        if self.runtime.as_ref().is_some_and(|runtime| self.is_frontend_only() || !runtime.is_null()) {
+        if self.runtime.as_ref().is_some_and(|runtime| self.uses_frontend_sdk() || !runtime.is_null()) {
             return Err(KernelError::Module("模块清单不能声明 runtime".into()));
         }
         if !SUPPORTED_SCHEMA_VERSIONS.contains(&self.schema_version.as_str()) {
@@ -358,20 +551,38 @@ impl ModuleManifest {
             }
         }
 
-        if self.is_frontend_only() {
+        if self.native.is_some() && !self.is_v4() {
+            return Err(KernelError::Module("原生 backend 只允许在 schema_version 4 中声明".into()));
+        }
+        if self.uses_frontend_sdk() {
             if self.api_version != API_VERSION_V1 {
-                return Err(KernelError::Module("schema_version 3 的 api_version 必须为 1".into()));
+                return Err(KernelError::Module(format!("schema_version {} 的 api_version 必须为 1", self.schema_version)));
             }
             if self.backend.is_some() {
-                return Err(KernelError::Module("schema_version 3 不能声明 backend".into()));
+                return Err(KernelError::Module(format!("schema_version {} 不能声明 DLL backend", self.schema_version)));
             }
             if self.frontend.sdk_version != Some(FRONTEND_SDK_VERSION_V1) {
-                return Err(KernelError::Module("schema_version 3 的 frontend.sdk_version 必须为 1".into()));
+                return Err(KernelError::Module(format!("schema_version {} 的 frontend.sdk_version 必须为 1", self.schema_version)));
             }
             if self.frontend.dist.trim().is_empty() {
                 return Err(KernelError::Module("frontend.dist 不能为空".into()));
             }
             self.frontend_entry()?;
+            if self.is_v4() {
+                if let Some(duplicate) = first_duplicate(&self.platforms) {
+                    return Err(KernelError::Module(format!("platforms 含重复平台 {duplicate:?}")));
+                }
+                if let Some(backend) = self.native_backend() {
+                    backend.validate(&self.platforms)?;
+                }
+                if semver::Version::parse(&self.launcher.min).is_err()
+                    || self.launcher.max.as_ref().is_some_and(|max| semver::Version::parse(max).is_err())
+                    || !model::is_valid_launcher_range(&self.launcher.min, self.launcher.max.as_deref())
+                    || model::launcher_range_covers(&self.launcher.min, NATIVE_MIN_LAUNCHER, None) != Some(true)
+                {
+                    return Err(KernelError::Module(format!("schema_version 4 的 launcher 兼容区间无效，min 不得低于 {NATIVE_MIN_LAUNCHER}")));
+                }
+            }
         } else {
             let backend = self.backend.as_ref().ok_or_else(|| {
                 KernelError::Module("旧版 DLL 模块清单必须声明 backend".into())
@@ -434,7 +645,7 @@ impl ModuleManifest {
                 self.platforms.iter().any(|p| p == current)
             }
             // 平台无法识别时不据此拒绝（交由动态库加载阶段的扩展名匹配兜底）。
-            None => true,
+            None => !self.is_v4(),
         }
     }
 
@@ -563,7 +774,7 @@ mod tests {
 
         // schema_version 只接受受支持集合内的取值：未知版本必须拒绝（v2 本身已受支持）。
         let mut m = base.clone();
-        m.schema_version = "4".into();
+        m.schema_version = "5".into();
         assert!(m.validate().is_err(), "未知 schema_version 必须拒绝");
 
         let mut m = base.clone();
@@ -740,6 +951,124 @@ mod tests {
         let raw = serde_json::to_vec(&raw).unwrap();
         assert!(ModuleManifest::parse(&raw).unwrap().is_retired_node());
         assert!(ModuleManifest::parse_and_validate(&raw).unwrap_err().friendly().contains(NODE_MIGRATION_MESSAGE));
+    }
+
+    fn v4_schema() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap()
+    }
+
+    #[test]
+    fn native_schema_example_round_trips_without_changing_the_dll_api() {
+        let schema = v4_schema();
+        let mut raw = schema["examples"][0].clone();
+        let m = ModuleManifest::parse_and_validate(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(m.is_native() && m.uses_frontend_sdk() && !m.is_frontend_only());
+        assert!(m.backend.is_none());
+        let native = m.native_backend().unwrap();
+        assert_eq!(native.entrypoint_for("windows-x86_64"), Some("backend/native-demo.exe"));
+        assert_eq!(native.entrypoint().is_some(), cfg!(all(windows, target_arch = "x86_64")));
+        assert_eq!(native.methods, ["demo.echo"]);
+        assert_eq!(native.ipc_version, 1);
+        assert!(native.capabilities.is_empty());
+        assert!(m.accepts_launcher(NATIVE_MIN_LAUNCHER));
+        assert!(!m.accepts_launcher("0.0.5"));
+        assert_eq!(m.supports_current_platform(), cfg!(all(windows, target_arch = "x86_64")));
+        assert_eq!(serde_json::to_value(&m).unwrap()["backend"], raw["backend"]);
+        assert_eq!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&m).unwrap()).unwrap(), m);
+        raw["backend"].as_object_mut().unwrap().remove("capabilities");
+        assert_eq!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&raw).unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn v4_allows_frontend_only_and_exact_desktop_native_platform_sets() {
+        use serde_json::json;
+        let schema = v4_schema();
+        let frontend = ModuleManifest::parse_and_validate(&serde_json::to_vec(&schema["examples"][1]).unwrap()).unwrap();
+        assert!(frontend.is_v4() && frontend.is_frontend_only() && frontend.uses_frontend_sdk());
+        assert!(!frontend.is_native());
+        assert!(frontend.native_backend().is_none());
+        assert!(serde_json::to_value(frontend).unwrap().get("backend").is_none());
+
+        let mut mixed = schema["examples"][0].clone();
+        mixed["platforms"] = json!(["windows-x86_64", "windows-aarch64", "linux-x86_64"]);
+        mixed["backend"]["entrypoints"] = json!({
+            "windows-x86_64": "backend/demo-x64.exe",
+            "windows-aarch64": "backend/demo-arm64.exe",
+            "linux-x86_64": "backend/demo-linux.elf"
+        });
+        let parse = |raw: &serde_json::Value| ModuleManifest::parse_and_validate(&serde_json::to_vec(raw).unwrap());
+        let parsed = parse(&mixed).unwrap();
+        let native = parsed.native_backend().unwrap();
+        assert_eq!(native.entrypoint_for("windows-aarch64"), Some("backend/demo-arm64.exe"));
+        assert_eq!(native.entrypoint_for("linux-x86_64"), Some("backend/demo-linux.elf"));
+        assert!(native.entrypoint_for("android-arm64").is_none());
+        match model::Platform::current() {
+            Some(platform) => assert_eq!(native.entrypoint(), native.entrypoint_for(platform.as_str())),
+            None => assert!(native.entrypoint().is_none()),
+        }
+        let mut invalid = mixed.clone();
+        invalid["platforms"] = json!(["windows-x86_64", "windows-aarch64", "linux-x86_64", "android-arm64"]);
+        assert!(parse(&invalid).unwrap_err().friendly().contains("Android"));
+        let mut invalid = mixed.clone();
+        invalid["platforms"] = json!(["windows-x86_64"]);
+        assert!(parse(&invalid).is_err());
+        let mut invalid = mixed.clone();
+        invalid["backend"]["entrypoints"].as_object_mut().unwrap().remove("windows-aarch64");
+        assert!(parse(&invalid).is_err());
+        for path in ["backend/demo-linux.so", "backend/demo-linux.exe", "backend/.hidden", "backend/demo-linux.ELF"] {
+            let mut invalid = mixed.clone();
+            invalid["backend"]["entrypoints"]["linux-x86_64"] = json!(path);
+            assert!(parse(&invalid).is_err(), "{path}");
+        }
+        mixed["backend"]["entrypoints"]["linux-x86_64"] = json!("backend/demo-linux");
+        assert!(parse(&mixed).is_ok());
+    }
+
+    #[test]
+    fn native_manifest_rejects_unsupported_contracts_and_unsafe_entrypoints() {
+        use serde_json::json;
+        let schema = v4_schema();
+        let sample = &schema["examples"][0];
+        for (pointer, value) in [
+            ("/schema_version", json!("3")),
+            ("/api_version", json!(2)),
+            ("/frontend/sdk_version", json!(2)),
+            ("/platforms", json!(["windows-aarch64"])),
+            ("/platforms", json!(["windows-x86_64", "windows-x86_64"])),
+            ("/launcher/min", json!("0.0.5")),
+            ("/launcher/min", json!("0.0.6-alpha")),
+            ("/launcher/min", json!("not-a-version")),
+            ("/launcher/max", json!("0.0.5")),
+            ("/backend", json!(null)),
+            ("/backend", json!({"crate":"old", "entry":"e", "artifact_glob":"old.dll"})),
+            ("/backend/kind", json!("dll")),
+            ("/backend/ipc_version", json!(2)),
+            ("/backend/entrypoints", json!({"windows-aarch64":"backend/native-demo.exe"})),
+            ("/backend/methods", json!([])),
+            ("/backend/methods", json!(["demo.echo", "demo.echo"])),
+            ("/backend/methods", json!(["demo..echo"])),
+            ("/backend/methods", json!(["x".repeat(129)])),
+            ("/backend/capabilities", json!(["network:all"])),
+            ("/backend/capabilities", json!(["browser:open", "browser:open"])),
+            ("/backend/capabilities", json!(null)),
+        ] {
+            let mut m = sample.clone();
+            *m.pointer_mut(pointer).unwrap() = value;
+            assert!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&m).unwrap()).is_err(), "{pointer}: {m}");
+        }
+        for path in ["/backend/a.exe", "backend/../a.exe", "backend/./a.exe", "backend//a.exe", "backend\\a.exe", "backend/a.exe:alternate", "backend/CON.exe", "backend/.exe", "backend/a.dll", "backend/a.EXE", "frontend/a.exe"] {
+            let mut m = sample.clone();
+            m["backend"]["entrypoints"]["windows-x86_64"] = json!(path);
+            assert!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&m).unwrap()).is_err(), "{path}");
+        }
+        let mut m = sample.clone();
+        m["runtime"] = json!(null);
+        assert!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&m).unwrap()).is_err());
+        let json = serde_json::to_string(sample).unwrap().replace(
+            "\"windows-x86_64\":\"backend/native-demo.exe\"",
+            "\"windows-x86_64\":\"backend/native-demo.exe\",\"windows-x86_64\":\"backend/other.exe\"",
+        );
+        assert!(ModuleManifest::parse_and_validate(json.as_bytes()).is_err());
     }
 
     #[test]

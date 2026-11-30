@@ -53,6 +53,8 @@ pub struct AddonFrontendView {
     /// Derived from actual manifest event declarations, not frontend self-report.
     pub frontend_events: Vec<String>,
     pub sdk_version: Option<u32>,
+    #[serde(rename = "nativeBackend", skip_serializing_if = "Option::is_none")]
+    pub native_backend: Option<bool>,
 }
 
 /// 列举可用的附加模块前端入口（已启用、且磁盘上确实存在入口脚本）。
@@ -100,6 +102,7 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
             entry_url: format!("{URL_PREFIX}/{id}/{}", register.replace('\\', "/")),
             style_urls,
             sdk_version: manifest.frontend.sdk_version,
+            native_backend: manifest.is_native().then_some(true),
             frontend_events: manifest.events.subscribe.iter().chain(manifest.events.publish.iter()).map(|name| name.replace('.', "-")).collect(),
         });
     }

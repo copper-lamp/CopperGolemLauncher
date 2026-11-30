@@ -72,6 +72,9 @@ impl ModuleLoader {
     ///
     /// 返回每个「合法 id 目录」的装载报告，按 id 升序（稳定顺序，便于日志比对）。
     pub fn load_installed(&self, kernel: &KernelContext) -> Vec<AddonLoadReport> {
+        if let Err(error) = super::native_install::recover_pending(kernel) {
+            log::error!("Native module installation recovery: {error}");
+        }
         let modules_dir = kernel.paths().modules_dir().clone();
         let names = match scan_module_dirs(&modules_dir) {
             Ok(names) => names,
@@ -151,7 +154,16 @@ impl ModuleLoader {
             )));
         }
 
-        let (module, loader_name): (Arc<dyn Module>, _) = if manifest.is_frontend_only() {
+        let native = manifest.is_native() || super::native_install::is_managed(kernel, id)?;
+        let (module, loader_name): (Arc<dyn Module>, _) = if native {
+            if manifest.is_native() && !kernel.modules().is_enabled(kernel, id) {
+                // Leave unapproved native packages in the installed view only.
+                return Ok(manifest.version.clone());
+            }
+            super::native_install::prepare_load(kernel, id, &dir, &manifest)?;
+            manifest.validate_frontend_files(&dir)?;
+            (Arc::new(FrontendModule(Arc::clone(&manifest))), "native")
+        } else if manifest.is_frontend_only() {
             manifest.validate_frontend_files(&dir)?;
             (Arc::new(FrontendModule(Arc::clone(&manifest))), "frontend")
         } else {

@@ -9,7 +9,7 @@ use crate::modules::content_download::install_target::{self, ExtKind};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ImportPreview { pub ticket: String, pub filename: String, pub kind: String, pub name: String, pub version: Option<String>, pub permissions: Vec<String>, pub module_id: Option<String>, pub publisher_verified: bool, pub installed_version: Option<String>, pub sha256: String }
+pub struct ImportPreview { pub ticket: String, pub filename: String, pub kind: String, pub name: String, pub version: Option<String>, pub permissions: Vec<String>, pub module_id: Option<String>, pub publisher_verified: bool, pub installed_version: Option<String>, pub sha256: String, pub native_backend: bool, pub native_capabilities: Vec<String> }
 #[derive(Clone)]
 struct Ticket { path: PathBuf, work: PathBuf, created: Instant, preview: ImportPreview }
 #[derive(Default)]
@@ -40,7 +40,7 @@ fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
 fn inspect_mcmod(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String) -> Result<Ticket, KernelError> {
     let archive = crate::modules::lip::archive::ArchiveView::from_zip(snapshot).map_err(|e| KernelError::InvalidArgument(format!("Invalid .mcmod archive: {e}")))?;
     let name = crate::modules::lip::workspace::inspect_mcmod_name(&archive).map_err(|e| KernelError::InvalidArgument(format!("Invalid .mcmod resource info: {e}")))?;
-    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256 } })
+    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new() } })
 }
 fn inspect(path: &Path, cache: &Path) -> Result<Ticket, KernelError> {
     use std::io::{Read, Write};
@@ -62,11 +62,15 @@ fn inspect(path: &Path, cache: &Path) -> Result<Ticket, KernelError> {
         let sha256 = format!("{:x}", digest.finalize());
         let ticket = uuid::Uuid::new_v4().to_string();
         if is_mcmod(&snapshot) { return inspect_mcmod(&snapshot, &work, &filename, sha256, ticket); }
-        let mut preview = ImportPreview { ticket, filename: filename.clone(), kind: String::new(), name: install_target::dir_name_hint(&filename), version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256 };
+        let mut preview = ImportPreview { ticket, filename: filename.clone(), kind: String::new(), name: install_target::dir_name_hint(&filename), version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new() };
         if snapshot.extension().is_some_and(|e| e.eq_ignore_ascii_case("cglm")) {
             let package = crate::registry::package::extract_package(&snapshot, &work.join("inspect"))?;
             let m = package.manifest; m.validate()?;
             if !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) { return Err(KernelError::InvalidArgument("Module platform or launcher version is incompatible".into())); }
+            if let Some(backend) = m.native_backend() {
+                preview.native_backend = true;
+                preview.native_capabilities = backend.capabilities.clone();
+            }
             preview.kind = "module".into(); preview.name = m.display_name; preview.version = Some(m.version); preview.permissions = m.permissions; preview.module_id = Some(m.id);
         } else {
             let extracted = work.join("inspect"); std::fs::create_dir(&extracted)?;
@@ -228,20 +232,21 @@ pub fn imports_commit(app: tauri::AppHandle, kernel: State<'_, KernelContext>, t
     let item = tickets.get(&ticket).cloned().ok_or_else(|| into_command_error(KernelError::InvalidArgument("Import ticket expired or already used".into())))?;
     let result = (|| {
         if item.created.elapsed() > Duration::from_secs(1800) { return Err(KernelError::InvalidArgument("Import ticket expired".into())); }
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let mut hash = Sha256::new();
-        let mut source = std::fs::File::open(&item.path)?;
-        let mut buffer = [0u8; 65536];
-        loop { let n = source.read(&mut buffer)?; if n == 0 { break; } hash.update(&buffer[..n]); }
-        if format!("{:x}", hash.finalize()) != item.preview.sha256 { return Err(KernelError::Conflict("Import snapshot changed; inspect the source again".into())); }
         if item.preview.kind == "module" {
             if !acknowledge_risk { return Err(KernelError::InvalidArgument("Module risk acknowledgement required".into())); }
-            crate::registry::install::install_local_package(&item.path, kernel.paths().modules_dir(), |id| {
-                if kernel.modules().is_registered(id) && (kernel.modules().origin_of(id).is_builtin() || kernel.modules().is_running(id)) { return Err(KernelError::Conflict("Disable the module and restart before replacing it".into())); }
-                if kernel.paths().modules_dir().join(id).exists() && !replace { return Err(KernelError::Conflict("Explicit module replacement confirmation required".into())); } Ok(())
-            })?;
+            let native = app.state::<crate::registry::native_backend::NativeBackends>();
+            crate::registry::install::install_confirmed_package(
+                kernel.inner(), &item.path, &item.preview.sha256, replace,
+                &|id| native.retire_blocking(id),
+            )?;
         } else {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut hash = Sha256::new();
+            let mut source = std::fs::File::open(&item.path)?;
+            let mut buffer = [0u8; 65536];
+            loop { let n = source.read(&mut buffer)?; if n == 0 { break; } hash.update(&buffer[..n]); }
+            if format!("{:x}", hash.finalize()) != item.preview.sha256 { return Err(KernelError::Conflict("Import snapshot changed; inspect the source again".into())); }
             let instance = instance.ok_or_else(|| KernelError::InvalidArgument("Select an instance".into()))?;
             let roots = crate::modules::home::content::content_roots_for_write(kernel.inner(), &instance)?;
             if item.preview.kind == "llomd" { return Err(KernelError::InvalidArgument(".mcmod installation requires an llomd workspace selection".into())); }
@@ -251,7 +256,7 @@ pub fn imports_commit(app: tauri::AppHandle, kernel: State<'_, KernelContext>, t
     })();
     if result.is_ok() {
         kernel.events().publish("imports.completed", serde_json::json!({ "kind": item.preview.kind, "moduleId": item.preview.module_id }));
-        if item.preview.kind == "module" { kernel.events().publish("modules.changed", serde_json::json!({})); }
+        if item.preview.kind == "module" { kernel.events().publish("modules-changed", serde_json::json!({ "id": item.preview.module_id })); }
         else { kernel.events().publish("home.content-changed", serde_json::json!({})); }
     }
     if result.is_ok() || item.created.elapsed() > Duration::from_secs(1800) {

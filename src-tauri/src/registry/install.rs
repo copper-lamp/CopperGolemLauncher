@@ -14,13 +14,17 @@
 //! 安装完成后**不立即装载**（装载只在启动期执行一次，见 [`crate::registry::loader`]），
 //! 由调用方提示用户重启——这是产品决策「重启生效」。
 
+use std::io::{Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
 
 use copper_downloader::{DownloadOptions, DownloadStatus};
 
 use crate::error::KernelError;
 use crate::registry::modules::is_valid_module_id;
-use crate::registry::package;
+use crate::registry::{native_install, package};
 use crate::services::registry::model::Platform;
 use crate::state::KernelContext;
 
@@ -60,9 +64,7 @@ pub async fn install_addon(kernel: &KernelContext, id: &str) -> Result<InstallOu
         )));
     }
 
-    if kernel.modules().is_registered(id) && (kernel.modules().origin_of(id).is_builtin() || kernel.modules().is_running(id)) {
-        return Err(KernelError::Module("不能替换内置或正在运行的模块，请禁用并重启后重试".into()));
-    }
+    validate_replacement(kernel, id, false)?;
     let registry = kernel
         .registry()
         .ok_or_else(|| KernelError::Config("元数据服务未初始化".into()))?;
@@ -97,8 +99,9 @@ pub async fn install_addon(kernel: &KernelContext, id: &str) -> Result<InstallOu
     // 2) 下载到缓存（sha256 由下载引擎校验，避免业务层重复实现）。
     let assets_dir = kernel.paths().cache_dir().join("registry").join("assets");
     std::fs::create_dir_all(&assets_dir)?;
-    let file_name = format!("{}-{}.cglm", id, entry.version);
-    let dest = assets_dir.join(&file_name);
+    let download = tempfile::Builder::new().prefix("download-").tempdir_in(&assets_dir)?;
+    let file_name = "module.cglm".to_owned();
+    let dest = download.path().join(&file_name);
     let task_id = kernel.download().enqueue(
         &asset.url,
         &dest,
@@ -113,12 +116,17 @@ pub async fn install_addon(kernel: &KernelContext, id: &str) -> Result<InstallOu
     await_download(kernel, task_id).await?;
 
     // 3) 解包到临时目录（任一步失败都不落位，保持「要么旧版、要么完整新版」）。
-    let modules_dir = kernel.paths().modules_dir().clone();
-    let tmp_dir = modules_dir.join(format!(".tmp-{id}"));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let modules_dir = kernel.paths().modules_dir();
+    let work = tempfile::Builder::new().prefix(".install-").tempdir_in(modules_dir)?;
+    let tmp_dir = work.path().join("extracted");
+    let snapshot = work.path().join("package.cglm");
+    let digest = snapshot_package(&dest, &snapshot)?;
+    if !digest.eq_ignore_ascii_case(&asset.sha256) {
+        return Err(KernelError::Conflict("下载后的模块包与登记摘要不一致".into()));
+    }
 
-    let staged = async {
-        let extracted = package::extract_package(&dest, &tmp_dir)?;
+    let staged = (|| {
+        let extracted = package::extract_package(&snapshot, &tmp_dir)?;
 
         // 4) 包内清单必须与远端条目一致。
         if extracted.manifest.id != entry.id {
@@ -154,29 +162,41 @@ pub async fn install_addon(kernel: &KernelContext, id: &str) -> Result<InstallOu
             )));
         }
 
-        // 6) 原子落位。
-        package::promote_extracted(&tmp_dir, &modules_dir, id)
-    }
-    .await;
+        if extracted.manifest.is_native() {
+            native_install::install(kernel, &tmp_dir, &extracted.manifest, digest.clone(), extracted.native_executable_sha256.as_deref(), native_install::Source::Registry { repository: entry.repo.clone() }, None)?;
+            detach_replaced_registration(kernel, id);
+        } else {
+            validate_legacy_replacement(kernel, id)?;
+            promote_legacy(&tmp_dir, modules_dir, id)?;
+        }
+        Ok::<_, KernelError>(())
+    })();
+    staged?;
+    log::info!("[install] 模块 {id:?}@{} 安装完成，重启后生效", entry.version);
+    Ok(InstallOutcome {
+        id: id.to_string(),
+        version: entry.version,
+        restart_required: true,
+        package_sha256: Some(digest),
+    })
+}
 
-    match staged {
-        Ok(_target) => {
-            // 清理下载暂存物（安装成功后无需保留）。
-            let _ = std::fs::remove_file(&dest);
-            log::info!("[install] 模块 `{id}`@{} 安装完成，重启后生效", entry.version);
-            Ok(InstallOutcome {
-                id: id.to_string(),
-                version: entry.version,
-                restart_required: true,
-                package_sha256: Some(asset.sha256.clone()),
-            })
-        }
-        Err(e) => {
-            // 解包/落位失败：清掉临时目录，绝不留半成品（否则会被磁盘视图当成可用模块）。
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            Err(e)
-        }
+fn validate_replacement(kernel: &KernelContext, id: &str, can_retire_native: bool) -> Result<(), KernelError> {
+    if kernel.modules().is_registered(id) && (kernel.modules().origin_of(id).is_builtin()
+        || (kernel.modules().is_running(id) && !(can_retire_native && native_install::is_managed(kernel, id)?)))
+    {
+        return Err(KernelError::Module("不能替换内置或正在运行的模块，请禁用并重启后重试".into()));
     }
+    Ok(())
+}
+
+fn validate_legacy_replacement(kernel: &KernelContext, id: &str) -> Result<(), KernelError> {
+    if native_install::is_native_target(kernel, id)? {
+        // The old install must not be silently converted to a legacy package,
+        // which otherwise bypasses digest-bound native authorization.
+        return Err(KernelError::Conflict("Uninstall the native module before replacing it with a legacy package".into()));
+    }
+    Ok(())
 }
 
 /// 轮询等待下载任务结束。
@@ -212,53 +232,111 @@ pub fn install_local_package(
     modules_dir: &std::path::Path,
     validate_target: impl Fn(&str) -> Result<(), KernelError>,
 ) -> Result<InstallOutcome, KernelError> {
-    use std::io::{Read, Write};
-    use sha2::{Digest, Sha256};
-    let _operation = begin_mutation()?;
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    install_local(archive, modules_dir, None, |staging, manifest, _digest, _pin| {
+        validate_target(&manifest.id)?;
+        if manifest.is_native() {
+            return Err(KernelError::InvalidArgument("Use the confirmed import dialog for native module packages".into()));
+        }
+        promote_legacy(staging, modules_dir, &manifest.id)
+    })
+}
 
+pub(crate) fn install_confirmed_package(
+    kernel: &KernelContext,
+    archive: &Path,
+    digest: &str,
+    replace: bool,
+    retire: &dyn Fn(&str),
+) -> Result<InstallOutcome, KernelError> {
+    let modules_dir = kernel.paths().modules_dir();
+    install_local(archive, modules_dir, Some(digest), |staging, manifest, digest, pin| {
+        let id = &manifest.id;
+        if std::fs::symlink_metadata(modules_dir.join(id)).is_ok() && !replace {
+            return Err(KernelError::Conflict("Explicit module replacement confirmation required".into()));
+        }
+        validate_replacement(kernel, id, manifest.is_native())?;
+        if manifest.is_native() {
+            native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(retire))?;
+            detach_replaced_registration(kernel, id);
+            Ok(())
+        } else {
+            validate_legacy_replacement(kernel, id)?;
+            promote_legacy(staging, modules_dir, id)
+        }
+    })
+}
+
+fn detach_replaced_registration(kernel: &KernelContext, id: &str) {
+    kernel.modules().mark_native_stopped(id);
+    if let Err(error) = kernel.modules().unregister(id) {
+        log::warn!("[install] could not detach replaced module {id}: {error}");
+    }
+}
+
+fn promote_legacy(staging: &Path, modules_dir: &Path, id: &str) -> Result<(), KernelError> {
+    let target = modules_dir.join(id);
+    if std::fs::symlink_metadata(&target).is_ok_and(|v| v.file_type().is_symlink()) {
+        return Err(KernelError::Module("模块目标不能是符号链接".into()));
+    }
+    // A host-owned receipt is also a format boundary for legacy callers that
+    // only have a modules directory (e.g. the original file-picker command).
+    if let Some(data) = modules_dir.parent() {
+        if native_install::is_native_target_at(data, modules_dir, id)? {
+            return Err(KernelError::Conflict("Uninstall the native module before replacing it with a legacy package".into()));
+        }
+    }
+    package::promote_extracted(staging, modules_dir, id).map(drop)
+}
+
+fn install_local(
+    archive: &Path,
+    modules_dir: &Path,
+    expected_digest: Option<&str>,
+    publish: impl FnOnce(&Path, &crate::registry::manifest::ModuleManifest, &str, Option<&str>) -> Result<(), KernelError>,
+) -> Result<InstallOutcome, KernelError> {
+    let _operation = begin_mutation()?;
     if !archive.extension().is_some_and(|v| v.eq_ignore_ascii_case("cglm")) {
         return Err(KernelError::Module("请选择 .cglm 模块包".into()));
     }
+    std::fs::create_dir_all(modules_dir)?;
+    let work = tempfile::Builder::new().prefix(".import-").tempdir_in(modules_dir)?;
+    let snapshot = work.path().join("package.cglm");
+    let digest = snapshot_package(archive, &snapshot)?;
+    if expected_digest.is_some_and(|expected| digest != expected) {
+        return Err(KernelError::Conflict("Import snapshot changed; inspect the source again".into()));
+    }
+    let staging = work.path().join("extracted");
+    let extracted = package::extract_package(&snapshot, &staging)?;
+    let m = extracted.manifest;
+    m.validate()?;
+    if !is_valid_module_id(&m.id) || !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) {
+        return Err(KernelError::Module("模块清单身份、平台或启动器版本不兼容".into()));
+    }
+    publish(&staging, &m, &digest, extracted.native_executable_sha256.as_deref())?;
+    Ok(InstallOutcome { id: m.id, version: m.version, restart_required: true, package_sha256: Some(digest) })
+}
+
+fn snapshot_package(archive: &Path, snapshot: &Path) -> Result<String, KernelError> {
+    const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
     let mut source = std::fs::File::open(archive)?;
-    if !source.metadata()?.is_file() || source.metadata()?.len() > 512 * 1024 * 1024 {
+    let metadata = source.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_ARCHIVE {
         return Err(KernelError::Module("模块包不是普通文件或超过 512 MiB".into()));
     }
-    std::fs::create_dir_all(modules_dir)?;
-    let name = format!(".import-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let work = modules_dir.join(name);
-    std::fs::create_dir(&work)?;
-    let result = (|| {
-        let snapshot = work.join("package.cglm");
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&snapshot)?;
-        let mut hash = Sha256::new();
-        let mut total = 0u64;
-        let mut buf = [0u8; 65536];
-        loop {
-            let n = source.read(&mut buf)?; if n == 0 { break; }
-            total += n as u64;
-            if total > 512 * 1024 * 1024 { return Err(KernelError::Module("模块包超过 512 MiB".into())); }
-            hash.update(&buf[..n]); file.write_all(&buf[..n])?;
-        }
-        file.sync_all()?; drop(file);
-        let digest = format!("{:x}", hash.finalize());
-        let staging = work.join("extracted");
-        let extracted = package::extract_package(&snapshot, &staging)?;
-        let m = extracted.manifest;
-        m.validate()?;
-        if !is_valid_module_id(&m.id) || !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) {
-            return Err(KernelError::Module("模块清单身份、平台或启动器版本不兼容".into()));
-        }
-        validate_target(&m.id)?;
-        let target = modules_dir.join(&m.id);
-        if std::fs::symlink_metadata(&target).is_ok_and(|v| v.file_type().is_symlink()) {
-            return Err(KernelError::Module("模块目标不能是符号链接".into()));
-        }
-        package::promote_extracted(&staging, modules_dir, &m.id)?;
-        Ok(InstallOutcome { id: m.id, version: m.version, restart_required: true, package_sha256: Some(digest) })
-    })();
-    let _ = std::fs::remove_dir_all(&work);
-    result
+    let mut destination = std::fs::OpenOptions::new().write(true).create_new(true).open(snapshot)?;
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = source.read(&mut buf)?;
+        if n == 0 { break; }
+        total += n as u64;
+        if total > MAX_ARCHIVE { return Err(KernelError::Module("模块包超过 512 MiB".into())); }
+        hash.update(&buf[..n]);
+        destination.write_all(&buf[..n])?;
+    }
+    destination.sync_all()?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]

@@ -21,14 +21,30 @@ pub fn modules_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec<Modul
 #[tauri::command]
 pub fn modules_set_enabled(
     kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
     enabled: bool,
+    native_digest: Option<String>,
+    native_approval_id: Option<String>,
 ) -> CommandResult<()> {
-    kernel
-        .inner()
-        .modules()
-        .set_enabled(kernel.inner(), &id, enabled)
-        .map_err(into_command_error)
+    let _operation = crate::registry::install::begin_mutation().map_err(into_command_error)?;
+    let kernel = kernel.inner();
+    use crate::registry::native_install;
+    if !(kernel.modules().is_registered(&id) && kernel.modules().origin_of(&id).is_builtin())
+        && native_install::is_native_target(kernel, &id).map_err(into_command_error)?
+    {
+        if !enabled {
+            // Prevent any new activation before waiting for the existing session.
+            crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
+            native.retire_blocking(&id);
+            kernel.modules().mark_native_stopped(&id);
+        }
+        native_install::set_enabled(kernel, &id, enabled, native_digest.as_deref(), native_approval_id.as_deref())
+            .map_err(into_command_error)?;
+        kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
+        return Ok(());
+    }
+    kernel.modules().set_enabled(kernel, &id, enabled).map_err(into_command_error)
 }
 
 /// 全部已知权限项（供前端渲染权限勾选列表，避免前端硬编码枚举）。
@@ -203,7 +219,11 @@ pub fn modules_installed_addons(kernel: State<'_, KernelContext>) -> CommandResu
 /// 2. 内置模块（`origin == Builtin`）—— 随内核编译，物理上就不存在可删的目录；
 /// 3. 模块正在运行 —— 运行中的模块必须先停止，否则会留下无法回收的幽灵模块。
 #[tauri::command]
-pub fn modules_uninstall(kernel: State<'_, KernelContext>, id: String) -> CommandResult<()> {
+pub fn modules_uninstall(
+    kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
+    id: String,
+) -> CommandResult<()> {
     let _operation = crate::registry::install::begin_mutation().map_err(into_command_error)?;
     let kernel = kernel.inner();
     let id = id.trim().to_string();
@@ -225,7 +245,9 @@ pub fn modules_uninstall(kernel: State<'_, KernelContext>, id: String) -> Comman
     }
 
     // 运行中的模块拒绝卸载（与 unregister 的口径一致，提前给出更准确的文案）。
-    if kernel.modules().is_running(&id) {
+    let is_native = crate::registry::native_install::is_native_target(kernel, &id)
+        .map_err(into_command_error)?;
+    if !is_native && kernel.modules().is_running(&id) {
         return Err(into_command_error(KernelError::Module(format!(
             "模块 `{id}` 正在运行，请先停止后再卸载"
         ))));
@@ -235,6 +257,17 @@ pub fn modules_uninstall(kernel: State<'_, KernelContext>, id: String) -> Comman
     // 校验通过后才进入有副作用的三步，避免"校验失败但状态已改了一半"。
     let module_dir = resolve_uninstall_target(kernel.paths().modules_dir(), &id)
         .map_err(into_command_error)?;
+
+    if is_native {
+        crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
+        native.retire_blocking(&id);
+        kernel.modules().mark_native_stopped(&id);
+        kernel.sandbox().revoke(&id);
+        crate::registry::native_install::uninstall(kernel, &id).map_err(into_command_error)?;
+        kernel.modules().unregister(&id).map_err(into_command_error)?;
+        kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
+        return Ok(());
+    }
 
     // 撤权：清掉附加模块的授权档位与越权留痕。
     kernel.sandbox().revoke(&id);

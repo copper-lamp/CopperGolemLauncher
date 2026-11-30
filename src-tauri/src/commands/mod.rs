@@ -20,6 +20,8 @@ pub mod levi_preferences;
 pub mod llm;
 pub mod translation;
 pub mod modules;
+pub mod native_backend;
+pub mod native_grants;
 pub mod registry;
 pub mod settings;
 pub mod theme;
