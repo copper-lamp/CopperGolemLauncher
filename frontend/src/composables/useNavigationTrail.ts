@@ -3,13 +3,14 @@ import { computed, ref } from "vue";
 import type { RouteLocationNormalizedLoaded, Router } from "vue-router";
 import { getModuleFrontends } from "../modules/registry";
 
-export interface NavigationVisit { fullPath: string; titleKey?: string; title?: string; fallback: string }
+export interface NavigationVisit { fullPath: string; titleKey?: string; title?: string; addonTitle?: () => string; fallback: string }
 const visits = ref<NavigationVisit[]>([]);
 const canBack = ref(false);
 const canForward = ref(false);
 let initialized = false;
 
 export function navigationScopeOf(route: RouteLocationNormalizedLoaded): string {
+  if (typeof route.meta.addonModuleId === "string") return `module:${route.meta.addonModuleId}`;
   for (const module of getModuleFrontends()) {
     const owns = (records: typeof module.routes): boolean => records.some(record =>
       route.matched.some(match => record.name != null ? match.name === record.name : match.path === record.path)
@@ -22,6 +23,7 @@ function visitOf(route: RouteLocationNormalizedLoaded): NavigationVisit {
   const raw = route.meta.breadcrumb;
   const last = Array.isArray(raw) ? raw[raw.length - 1] as { title?: unknown } | undefined : undefined;
   return { fullPath: route.fullPath, titleKey: typeof route.meta.titleKey === "string" ? route.meta.titleKey : undefined,
+    addonTitle: typeof route.meta.addonTitle === "function" ? route.meta.addonTitle as () => string : undefined,
     title: typeof last?.title === "string" && last.title ? last.title : undefined,
     fallback: typeof route.name === "string" ? route.name : route.path };
 }

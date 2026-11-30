@@ -2,7 +2,7 @@
 //
 // 回退链与后端一致：目标语言 → en-US → 键名。`t` 支持 `{name}` 插值。
 
-import { ref } from "vue";
+import { ref, shallowReactive } from "vue";
 
 import { i18nCatalog, i18nCurrentLocale, i18nSetLocale } from "../api/i18n";
 import type { JsonValue } from "../api/types";
@@ -45,8 +45,8 @@ const LOCAL_CATALOGS: Record<string, Record<string, JsonValue>> = {
 };
 
 /** Runtime addon packs keyed by descriptor namespace; never overlay host namespaces. */
-const addonPacks = new Map<string, Record<string, Record<string, string>>>();
-export function registerAddonI18n(namespace: string, packs: Record<string, Record<string, string>>): void {
+const addonPacks = shallowReactive(new Map<string, Record<string, Record<string, string>>>());
+export function registerAddonI18n(namespace: string, packs: Record<string, Record<string, string>>): () => void {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(namespace) || Object.keys(MODULE_LOCALES).includes(namespace)) throw new Error("Invalid or reserved module namespace");
   const clean: Record<string, Record<string, string>> = {};
   for (const [language, values] of Object.entries(packs)) {
@@ -56,7 +56,9 @@ export function registerAddonI18n(namespace: string, packs: Record<string, Recor
       return [key, value];
     }));
   }
+  if (addonPacks.has(namespace)) throw new Error("Module translation namespace is already registered");
   addonPacks.set(namespace, clean);
+  return () => { if (addonPacks.get(namespace) === clean) addonPacks.delete(namespace); };
 }
 export function translateAddon(namespace: string, key: string, params?: Record<string, string | number>): string {
   const packs = addonPacks.get(namespace);

@@ -52,6 +52,7 @@ pub struct AddonFrontendView {
     pub style_urls: Vec<String>,
     /// Derived from actual manifest event declarations, not frontend self-report.
     pub frontend_events: Vec<String>,
+    pub sdk_version: Option<u32>,
 }
 
 /// 列举可用的附加模块前端入口（已启用、且磁盘上确实存在入口脚本）。
@@ -73,22 +74,18 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
         if !is_valid_module_id(id) {
             continue;
         }
-        if !kernel.modules().is_enabled(kernel, id) || !kernel.modules().is_running(id) {
-            continue;
-        }
-        // 读清单拿命名空间与入口名。
-        let Ok(raw) = std::fs::read(dir.join("module.json")) else {
+        let Some(manifest) = kernel.modules().active_addon_manifest(kernel, id) else {
             continue;
         };
-        let Ok(manifest) = crate::registry::manifest::ModuleManifest::parse(&raw) else {
+        let Ok(dir) = crate::registry::modules::resolve_addon_dir(&modules_dir, id) else {
             continue;
         };
         let register = manifest.frontend.register.trim();
-        if register.is_empty() {
+        let Some(relative) = safe_relative_path(register) else {
             continue;
-        }
+        };
         let frontend_dir = dir.join("frontend");
-        if !frontend_dir.join(register).is_file() {
+        if resolve_asset(&dir, &relative).is_none() {
             continue;
         }
 
@@ -102,6 +99,7 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
             namespace: manifest.i18n_namespace.clone(),
             entry_url: format!("{URL_PREFIX}/{id}/{}", register.replace('\\', "/")),
             style_urls,
+            sdk_version: manifest.frontend.sdk_version,
             frontend_events: manifest.events.subscribe.iter().chain(manifest.events.publish.iter()).map(|name| name.replace('.', "-")).collect(),
         });
     }
@@ -119,9 +117,10 @@ fn collect_styles(frontend_dir: &Path) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
                 walk(base, &path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("css") {
+            } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("css") {
                 if let Ok(rel) = path.strip_prefix(base) {
                     out.push(rel.to_string_lossy().replace('\\', "/"));
                 }
@@ -152,7 +151,6 @@ pub fn serve_asset(
 
     let kernel = ctx.app_handle().state::<KernelContext>();
     let modules_dir = kernel.paths().modules_dir().clone();
-    drop(kernel);
 
     let path = request.uri().path().trim_start_matches('/');
     let mut parts = path.splitn(2, '/');
@@ -165,7 +163,15 @@ pub fn serve_asset(
         return not_found();
     };
     // 只允许读取模块的 frontend 目录。
-    let file = modules_dir.join(id).join("frontend").join(&relative);
+    if kernel.modules().active_addon_manifest(&kernel, id).is_none() {
+        return not_found();
+    }
+    let Ok(dir) = crate::registry::modules::resolve_addon_dir(&modules_dir, id) else {
+        return not_found();
+    };
+    let Some(file) = resolve_asset(&dir, &relative) else {
+        return not_found();
+    };
     match std::fs::read(&file) {
         Ok(bytes) => asset_response(
             origin,
@@ -175,6 +181,18 @@ pub fn serve_asset(
         ),
         Err(_) => not_found(),
     }
+}
+
+/// Canonicalize both boundaries. A symlink or junction cannot expose a
+/// sibling slot, module metadata, or another directory on the machine.
+pub(crate) fn resolve_asset(module_dir: &Path, relative: &Path) -> Option<std::path::PathBuf> {
+    let module = std::fs::canonicalize(module_dir).ok()?;
+    let frontend = std::fs::canonicalize(module_dir.join("frontend")).ok()?;
+    if frontend != module.join("frontend") {
+        return None;
+    }
+    let file = std::fs::canonicalize(frontend.join(relative)).ok()?;
+    (file.starts_with(&frontend) && file.is_file()).then_some(file)
 }
 
 // Request-page origins, not the cglmod resource origin. Tauri 2.11.5 uses

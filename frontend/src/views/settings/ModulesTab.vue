@@ -88,7 +88,7 @@ async function uninstall(row: ModuleRowView) {
 let disposed = false;
 let offModulesChanged: (() => void) | undefined;
 onMounted(async () => {
-  const off = await listen('modules.changed', () => { restartRequired.value = true; void refresh(); });
+  const off = await listen('modules-changed', () => { restartRequired.value = true; void refresh(); });
   if (disposed) off(); else offModulesChanged = off;
 });
 /** 初始化：注入启动器版本供兼容性判定，并加载两侧数据。 */
@@ -381,7 +381,9 @@ const availableEmptyText = computed(() =>
               <span>{{ t(`${M}.local_only_hint`) }}</span>
             </div>
 
-            <div v-if="row.local?.error" class="modules-tab__error">{{ row.local.error }}</div>
+            <div v-if="row.local?.error_code === 'node_backend_removed' || row.local?.error" class="modules-tab__error">
+              {{ row.local.error_code === "node_backend_removed" ? t(`${M}.node_backend_removed`) : row.local.error }}
+            </div>
 
             <!-- 权限横幅：三布尔摘要，可展开细粒度清单 -->
             <div v-if="hasPermissionInfo(row)" class="modules-tab__perms">

@@ -338,6 +338,7 @@
       "refresh": "Refresh",
       "refreshing": "Refreshing",
       "installed_section": "Installed",
+      "node_backend_removed": "This module uses the removed Node backend. Install its SDK-based update. Your existing module and its data have been kept.",
       "available_section": "Available",
       "no_installed": "No additional modules installed yet.",
       "no_available": "No installable modules in the metadata.",

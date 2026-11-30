@@ -1411,7 +1411,7 @@ mod tests {
             Some("module.registry.block.api_version")
         );
 
-        // api_version 2（受监管运行时）必须可安装。
+        // 索引不含清单 schema 或后端字段，保留旧 DLL 的 API 2 入口；退役的 Node 包在读取清单时拒绝。
         entry.api_version = 2;
         assert_eq!(install_block_reason(&entry, Some(&asset), "0.1.0"), None);
         entry.api_version = 1;

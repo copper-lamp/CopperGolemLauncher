@@ -1,21 +1,4 @@
-//! 附加模块装载器：从 `<data_dir>/modules` 扫描、校验、加载并注册附加模块。
-//!
-//! # 为什么要有「装载后端」抽象
-//!
-//! 加载附加模块的**物理方式**有两条路（见 [cgl-models](../../../docs/cgl-models.md) 阶段二）：
-//! - 同进程动态库（当前实现，[`crate::registry::dylib_backend`]）：改动小、链路最短，
-//!   但模块与内核同进程，权限只能靠契约；
-//! - 受管控子进程 + IPC（未来）：隔离真实，但需定义跨进程协议与进程生命周期。
-//!
-//! 二者对上层（扫描 → 校验 → 注册 → 授权）完全同构。故把「拿到一个
-//! `Arc<dyn Module>`」这一步抽成 [`ModuleLoadBackend`]，装载编排只依赖该抽象，
-//! 未来换子进程后端时本文件无需改动。
-//!
-//! # 职责边界
-//!
-//! 本文件**只做装载**（启动路径）。安装/卸载（下载、解包、原子落盘）属于命令层，
-//! 见 `commands/modules.rs`。装载在 `boot()` 之前完成：装载进来的模块与内置模块
-//! 一并由 [`crate::registry::modules::ModuleRegistry::boot`] 驱动生命周期。
+//! 启动期扫描、校验并注册已安装的附加模块。旧版 DLL 由 helper 装载，v3 只注册前端生命周期。
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -25,7 +8,7 @@ use serde::Serialize;
 
 use crate::error::KernelError;
 use crate::registry::manifest::{EventDeclarations, ModuleManifest};
-use crate::registry::modules::{Module, ModuleOrigin, resolve_addon_dir};
+use crate::registry::modules::{Module, resolve_addon_dir};
 use crate::registry::sandbox::Permission;
 use crate::state::KernelContext;
 
@@ -52,6 +35,18 @@ pub struct AddonLoadReport {
     pub version: Option<String>,
     pub loaded: bool,
     pub error: Option<String>,
+}
+
+/// 注册 v3 模块的生命周期与元数据。前端由宿主装配，内核无需启动任何进程。
+struct FrontendModule(Arc<ModuleManifest>);
+
+impl Module for FrontendModule {
+    fn id(&self) -> &str { &self.0.id }
+    fn version(&self) -> &str { &self.0.version }
+    fn display_name(&self) -> Option<&str> { Some(&self.0.display_name) }
+    fn init(&self, _kernel: &KernelContext) -> Result<(), KernelError> { Ok(()) }
+    fn start(&self, _kernel: &KernelContext) -> Result<(), KernelError> { Ok(()) }
+    fn stop(&self, _kernel: &KernelContext) -> Result<(), KernelError> { Ok(()) }
 }
 
 /// 装载编排器。
@@ -135,7 +130,10 @@ impl ModuleLoader {
         let dir = resolve_addon_dir(modules_dir, id)?;
 
         // 3. 清单：解析 + 语义校验，任一不过即拒绝。
-        let manifest = read_manifest(&dir)?;
+        let manifest = Arc::new(read_manifest(&dir)?);
+        if manifest.id != id {
+            return Err(KernelError::Module(format!("模块清单 id {:?} 与目录 {id:?} 不一致", manifest.id)));
+        }
 
         // 4. 平台 / API / 内核版本三重门禁。
         if !manifest.supports_current_platform() {
@@ -153,8 +151,12 @@ impl ModuleLoader {
             )));
         }
 
-        // 5. 交给后端加载（dylib 同进程实现见 dylib_backend）。
-        let module = self.backend.load(&manifest, &dir)?;
+        let (module, loader_name): (Arc<dyn Module>, _) = if manifest.is_frontend_only() {
+            manifest.validate_frontend_files(&dir)?;
+            (Arc::new(FrontendModule(Arc::clone(&manifest))), "frontend")
+        } else {
+            (self.backend.load(&manifest, &dir)?, self.backend.name())
+        };
 
         // 6. 一致性复核：模块自报 id 必须等于目录/清单 id。
         //    这是防「元数据说 A、二进制是 B」的最后一道闸。
@@ -166,13 +168,8 @@ impl ModuleLoader {
             )));
         }
 
-        // 7. 注册（显式声明来源为 Addon，使其受沙箱管辖）。
         let module_id = manifest.id.clone();
-        kernel
-            .modules()
-            .register_with_origin(module, ModuleOrigin::Addon);
-
-        // 8. 沙箱授权：清单声明的权限是**授权上界**，装载时按映射落为生效集。
+        // 7. 沙箱授权：清单声明的权限是**授权上界**，装载时按映射落为生效集。
         //
         // 即便声明为空也必须登记：`ModuleSandbox::knows` 以「是否登记」区分
         // 附加模块与内置模块，未登记的模块会被当作内核内置而豁免校验。空权限
@@ -183,9 +180,12 @@ impl ModuleLoader {
             dir,
         );
 
+        // 8. 注册（显式声明来源为 Addon，使其受沙箱管辖）。
+        kernel.modules().register_addon(module, Arc::clone(&manifest));
+
         log::info!(
             "[loader/{}] 已装载附加模块 `{module_id}`@{}（声明权限 {} 项，订阅 {} 项，发布 {} 项，意图 {} 项）",
-            self.backend.name(),
+            loader_name,
             manifest.version,
             manifest.permissions.len(),
             manifest.events.subscribe.len(),
@@ -193,7 +193,7 @@ impl ModuleLoader {
             manifest.intents.len()
         );
 
-        Ok(manifest.version)
+        Ok(manifest.version.clone())
     }
 }
 

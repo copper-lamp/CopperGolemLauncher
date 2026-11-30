@@ -338,6 +338,7 @@
       "refresh": "刷新",
       "refreshing": "刷新中",
       "installed_section": "已安装",
+      "node_backend_removed": "此模块使用已移除的 Node 后端。请安装基于前端 SDK 的新版；现有模块及其数据已保留。",
       "available_section": "可安装",
       "no_installed": "还没有安装任何附加模块。",
       "no_available": "元数据中没有可安装的模块。",

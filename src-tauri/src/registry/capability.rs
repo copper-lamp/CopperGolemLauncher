@@ -266,6 +266,106 @@ impl CapabilityDispatcher for KernelCapabilities {
     }
 }
 
+/// SDK 调用来自同一 WebView 的宿主桥。此处校验模块生命周期及权限；
+/// 同一 JavaScript realm 不提供进程级的调用者隔离。
+pub(crate) fn dispatch_frontend(
+    kernel: &crate::state::KernelContext,
+    module_id: &str,
+    capability: &str,
+    params: Value,
+) -> Result<Value, CapabilityError> {
+    let installed = kernel.modules().active_addon_manifest(kernel, module_id)
+        .filter(|manifest| manifest.is_frontend_only());
+    let development = if installed.is_none() {
+        dev_frontend_manifest(kernel, module_id)
+    } else {
+        None
+    };
+    if installed.is_none() && development.is_none() {
+        return Err(CapabilityError {
+            code: "capability_denied",
+            message: "模块未作为可用的前端 SDK 扩展注册".into(),
+        });
+    }
+
+    let storage = kernel.module_storage();
+    match capability {
+        CAPABILITY_STORAGE_GET => {
+            let params: StorageKeyParams = parse_params(params)?;
+            Ok(json!({ "value": storage.get(module_id, &params.key).map_err(storage_error)? }))
+        }
+        CAPABILITY_STORAGE_SET => {
+            let params: StorageSetParams = parse_params(params)?;
+            storage.set(module_id, &params.key, params.value).map_err(storage_error)?;
+            Ok(json!({ "stored": true }))
+        }
+        CAPABILITY_INTENT_REQUEST => {
+            let params: IntentRequestParams = parse_params(params)?;
+            if params.intent != "instances.list" {
+                return Err(CapabilityError {
+                    code: "intent_unavailable",
+                    message: format!("前端 SDK 不支持意图 {}", params.intent),
+                });
+            }
+            if !params.payload.is_null() {
+                return Err(CapabilityError {
+                    code: "invalid_capability_params",
+                    message: "instances.list 不接受负载".into(),
+                });
+            }
+            if let Some(manifest) = development {
+                if !manifest.permissions.iter().any(|p| p == "intents:request") {
+                    return Err(CapabilityError {
+                        code: "capability_denied",
+                        message: "开发模块未声明 intents:request 权限".into(),
+                    });
+                }
+            } else {
+                if !installed.is_some_and(|m| m.permissions.iter().any(|p| p == "intents:request")) {
+                    return Err(CapabilityError {
+                        code: "capability_denied",
+                        message: "模块未声明 intents:request 权限".into(),
+                    });
+                }
+                kernel.sandbox().enforce(module_id, Permission::Intents, "intents.request", &params.intent)
+                    .map_err(sandbox_error)?;
+            }
+            Ok(json!({ "result": crate::modules::home::HomeModule::list_versions(kernel) }))
+        }
+        other => Err(CapabilityError {
+            code: "capability_not_supported",
+            message: format!("前端 SDK 不支持能力 {other}"),
+        }),
+    }
+}
+
+fn dev_frontend_manifest(
+    _kernel: &crate::state::KernelContext,
+    _module_id: &str,
+) -> Option<crate::registry::manifest::ModuleManifest> {
+    #[cfg(debug_assertions)]
+    {
+        let kernel = _kernel;
+        let module_id = _module_id;
+        if !crate::registry::modules::is_valid_module_id(module_id)
+            || kernel.modules().is_registered(module_id)
+            || kernel.paths().modules_dir().join(module_id).exists()
+        {
+            return None;
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("COPPER_DEV_MODULE")?);
+        if !root.is_absolute() { return None; }
+        let raw = std::fs::read(root.join("module.json")).ok()?;
+        let manifest = crate::registry::manifest::ModuleManifest::parse_and_validate(&raw).ok()?;
+        if manifest.id == module_id && manifest.is_frontend_only() && manifest.supports_current_platform()
+            && manifest.accepts_launcher(env!("CARGO_PKG_VERSION"))
+        {
+            return Some(manifest);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

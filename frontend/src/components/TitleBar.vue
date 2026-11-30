@@ -13,7 +13,7 @@ import AccountMenu from "./AccountMenu.vue";
 import AndroidAccountCard from "./AndroidAccountCard.vue";
 import UpdateBadge from "./update/UpdateBadge.vue";
 import { setDiagnosticOpen } from "../diag";
-import { useBootDiagnostics } from "../boot";
+import { hasTauriInternals, useBootDiagnostics } from "../boot";
 import { useI18n } from "../i18n";
 import { usePlatform } from "../composables/usePlatform";
 import { resolveSettingsCategory, useSettingsText } from "../services/settings-categories";
@@ -40,6 +40,8 @@ const hasBootTrouble = computed(() =>
 
 /** 当前路由标题（i18n）与返回目标路径。 */
 const title = computed(() => {
+  const addonTitle = route.meta.addonTitle;
+  if (typeof addonTitle === "function") return addonTitle();
   const key = route.meta.titleKey;
   return typeof key === "string" ? t(key) : "";
 });
@@ -78,7 +80,7 @@ const breadcrumb = computed<BreadcrumbItem[]>(() => {
     path: visit.fullPath,
     titleKey: visit.titleKey,
     title: index === visits.value.length - 1 && typeof declaredLast?.title === "string" && declaredLast.title
-      ? declaredLast.title : visit.title || (visit.titleKey ? undefined : visit.fallback),
+      ? declaredLast.title : visit.addonTitle?.() || visit.title || (visit.titleKey ? undefined : visit.fallback),
   }));
 });
 
@@ -146,11 +148,11 @@ function onDocumentPointerdown(event: PointerEvent) {
 const maximized = ref(false);
 let unlistenMaximize: (() => void) | null = null;
 
-const appWindow = getCurrentWindow();
+const appWindow = hasTauriInternals() ? getCurrentWindow() : undefined;
 
 /** Bubble from blank header surfaces only; controls and scrollable breadcrumbs own their gestures. */
 function startWindowDrag(event: PointerEvent) {
-  if (isMobile.value || !event.isPrimary || event.button !== 0) return;
+  if (!appWindow || isMobile.value || !event.isPrimary || event.button !== 0) return;
   const target = event.target;
   if (!(target instanceof Element) || target.closest('button, a, input, select, textarea, [role="button"], [contenteditable], .titlebar__crumbs, .titlebar__actions, .titlebar__right')) return;
   event.preventDefault();
@@ -160,6 +162,7 @@ function startWindowDrag(event: PointerEvent) {
 onMounted(async () => {
   document.addEventListener("pointerdown", onDocumentPointerdown);
   document.addEventListener("keydown", onSearchKeydown);
+  if (!appWindow) return;
   try {
     maximized.value = await appWindow.isMaximized();
     unlistenMaximize = await appWindow.onResized(() => {
@@ -177,15 +180,15 @@ onUnmounted(() => {
 });
 
 function minimize() {
-  void appWindow.minimize();
+  void appWindow?.minimize();
 }
 
 function toggleMaximize() {
-  void appWindow.toggleMaximize();
+  void appWindow?.toggleMaximize();
 }
 
 function close() {
-  void appWindow.close();
+  void appWindow?.close();
 }
 </script>
 
@@ -255,7 +258,7 @@ function close() {
       <button class="titlebar__back" :title="t('titlebar.notifications')" :aria-label="t('titlebar.notifications')" @click="showToast(t('titlebar.notifications_pending'))"><Bell :size="18" /></button>
       <AndroidAccountCard v-if="isAndroid" />
       <AccountMenu v-else />
-      <template v-if="!isMobile">
+      <template v-if="!isMobile && appWindow">
         <div class="titlebar__sep" />
         <div class="titlebar__controls">
           <button

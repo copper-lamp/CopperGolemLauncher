@@ -173,15 +173,27 @@ await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 // Addons load after the core is visible; pending ESM is observed, never cancelled.
 beginStep("addons", "boot.error.step.addons");
 const addonTimer = window.setTimeout(() => timeoutStep("addons", 3000), 3000);
-void loadAddonFrontends(router).then((reports) => {
-  const failures = reports.filter((report) => !report.loaded);
-  if (failures.length) throw new Error(failures.map((report) => report.id + ": " + report.error).join("; "));
-  endStep("addons");
-}).catch((error: unknown) => {
+const addonError = (error: unknown) => {
   failStep("addons", error);
   logBoot("warn", "Addon frontend bootstrap failed: " + String(error));
   forward("addon frontend bootstrap failed: " + String(error));
-}).finally(() => window.clearTimeout(addonTimer));
+};
+void (async () => {
+  let devError: unknown;
+  const devModuleId = import.meta.env.DEV
+    ? await import("./modules/devAddonRuntime").then(({ startDevAddon }) => startDevAddon(router, (error) => {
+      devError = error;
+      addonError(error);
+    })).catch((error) => { devError = error; addonError(error); return undefined; })
+    : undefined;
+  // Plain Vite can render the local addon with no kernel. Never simulate IPC.
+  const reports = import.meta.env.DEV && !await waitForIpcBridge(900) && !hasTauriInternals()
+    ? [] : await loadAddonFrontends(router, devModuleId);
+  if (devError !== undefined) throw devError;
+  const failures = reports.filter((report) => !report.loaded);
+  if (failures.length) throw new Error(failures.map((report) => report.id + ": " + report.error).join("; "));
+  endStep("addons");
+})().catch(addonError).finally(() => window.clearTimeout(addonTimer));
 
 // 2) 内核能力并行装配：任何一项失败 / 超时都只影响它自己的能力。
 void Promise.all([

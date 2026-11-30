@@ -163,13 +163,11 @@ fn open_log_file(logs_dir: &Path) -> std::io::Result<std::fs::File> {
 }
 
 use error::KernelError;
-use registry::backend_router::AddonBackendRouter;
 use registry::events::EventBus;
 use registry::helper_backend::HelperBackend;
 use registry::intents::IntentRegistry;
 use registry::loader::ModuleLoader;
 use registry::modules::ModuleRegistry;
-use registry::node_backend::NodeBackend;
 use registry::sandbox::ModuleSandbox;
 use services::account::AccountService;
 use services::database::{CORE_MIGRATIONS, DatabaseService};
@@ -229,7 +227,6 @@ pub fn run() {
             attach_file_sink(resolved.logs_dir());
             let paths = Arc::new(resolved);
             // 装载后端需要数据目录来落模块私有存储；KernelContext 会另行接管一份引用。
-            let paths_for_addons = Arc::clone(&paths);
 
             let db = Arc::new(DatabaseService::open(paths.db_file()).map_err(|e| {
                 KernelError::startup(format!("打开数据库 {}", paths.db_file().display()), e)
@@ -361,31 +358,13 @@ pub fn run() {
                 .modules()
                 .register(Arc::new(modules::game_download::GameDownloadModule::default()));
 
-            // 附加模块：扫描 `<data_dir>/modules`，逐个校验清单并装载为受监管子进程。
-            // 必须在 `boot()` **之前**完成：装载进来的模块与内置模块一并由 boot 驱动
-            // 生命周期；单个失败不影响其它模块（见 loader::ModuleLoader::load_installed）。
-            //
-            // 路由按清单是否声明 `runtime` 分流到两条后端：未声明的走 helper 子进程，
-            // 声明的走受监管 Node 会话。两条后端需要同一组依赖（注册表（能力派发）、
-            // 意图注册表、沙箱（逐次授权）与事件总线（推送桥）），都从已建好的内核
-            // 上下文取同一份引用。分流是显式的，不因某一后端失败而改投另一后端。
-            let loader = ModuleLoader::new(Arc::new(AddonBackendRouter::new(
-                Arc::new(HelperBackend::new(
-                    Arc::clone(&modules_for_addons),
-                    Arc::clone(kernel.intents()),
-                    Arc::clone(kernel.sandbox()),
-                    Arc::clone(kernel.events()),
-                    paths_for_addons.data_dir().clone(),
-                )),
-                Arc::new(NodeBackend::new(
-                    Arc::clone(&modules_for_addons),
-                    Arc::clone(kernel.intents()),
-                    Arc::clone(kernel.sandbox()),
-                    Arc::clone(kernel.events()),
-                    paths_for_addons.data_dir().clone(),
-                    // 显式 Node 路径留作后续设置项；本批按 `PATH` 自动定位。
-                    None,
-                ).with_versions_root(kernel.versions_root())),
+            // DLL 扩展保留 helper 隔离；纯前端扩展由装载器直接注册。
+            let loader = ModuleLoader::new(Arc::new(HelperBackend::new(
+                Arc::clone(&modules_for_addons),
+                Arc::clone(kernel.intents()),
+                Arc::clone(kernel.sandbox()),
+                Arc::clone(kernel.events()),
+                Arc::clone(kernel.module_storage()),
             )));
             let reports = loader.load_installed(&kernel);
             let loaded = reports.iter().filter(|r| r.loaded).count();
@@ -522,6 +501,7 @@ pub fn run() {
             commands::modules::modules_install,
             commands::modules::modules_import_local,
             commands::modules::modules_frontends,
+            commands::modules::module_frontend_capability,
             commands::modules::module_invoke,
             commands::intents::intents_request,
             commands::intents::intents_declared,

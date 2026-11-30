@@ -10,6 +10,7 @@ use crate::platform::Backends;
 use crate::registry::events::EventBus;
 use crate::registry::intents::IntentRegistry;
 use crate::registry::modules::ModuleRegistry;
+use crate::registry::module_storage::ModuleStorage;
 use crate::registry::sandbox::ModuleSandbox;
 use crate::services::account::AccountService;
 use crate::services::database::DatabaseService;
@@ -48,6 +49,7 @@ pub struct KernelContext {
     intents: Arc<IntentRegistry>,
     modules: Arc<ModuleRegistry>,
     sandbox: Arc<ModuleSandbox>,
+    module_storage: Arc<ModuleStorage>,
     /// 元数据客户端（`cgl-libs` 索引 / 分片）。命令层就绪前可能为 None。
     registry: Option<Arc<RegistryService>>,
 }
@@ -76,6 +78,7 @@ impl KernelContext {
         sandbox: Arc<ModuleSandbox>,
         registry: Option<Arc<RegistryService>>,
     ) -> Self {
+        let module_storage = Arc::new(ModuleStorage::new(paths.data_dir()));
         Self {
             runtime,
             paths,
@@ -95,6 +98,7 @@ impl KernelContext {
             intents,
             modules,
             sandbox,
+            module_storage,
             registry,
         }
     }
@@ -181,6 +185,10 @@ impl KernelContext {
     /// 模块沙箱：附加模块的能力授权与越权拦截（内置模块不经此路径）。
     pub fn sandbox(&self) -> &Arc<ModuleSandbox> {
         &self.sandbox
+    }
+
+    pub fn module_storage(&self) -> &Arc<ModuleStorage> {
+        &self.module_storage
     }
 
     /// 元数据客户端（`cgl-libs`：索引 / 分片 / 三级校验 / 防降级锚点）。

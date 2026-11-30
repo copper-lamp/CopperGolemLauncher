@@ -133,12 +133,15 @@ pub struct ModuleInfo {
     pub dir: Option<String>,
     pub state: ModuleState,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<&'static str>,
     /// 是否因越权被沙箱强制停用（仅附加模块可能为真）。
     pub suspended: bool,
 }
 
 /// 模块注册表。
 pub struct ModuleRegistry {
+    addon_manifests: RwLock<HashMap<String, Arc<crate::registry::manifest::ModuleManifest>>>,
     modules: RwLock<Vec<Arc<dyn Module>>>,
     states: RwLock<HashMap<String, ModuleState>>,
     errors: RwLock<HashMap<String, String>>,
@@ -202,6 +205,7 @@ fn resolve_module_dir(modules_dir: &Path, id: &str) -> Result<PathBuf, KernelErr
 impl ModuleRegistry {
     pub fn new() -> Self {
         Self {
+            addon_manifests: RwLock::new(HashMap::new()),
             modules: RwLock::new(Vec::new()),
             states: RwLock::new(HashMap::new()),
             errors: RwLock::new(HashMap::new()),
@@ -222,6 +226,18 @@ impl ModuleRegistry {
         let id = module.id().to_string();
         self.origins.write().insert(id, origin);
         self.modules.write().push(module);
+    }
+
+    pub(crate) fn register_addon(&self, module: Arc<dyn Module>, manifest: Arc<crate::registry::manifest::ModuleManifest>) {
+        self.addon_manifests.write().insert(manifest.id.clone(), manifest);
+        self.register_with_origin(module, ModuleOrigin::Addon);
+    }
+
+    pub(crate) fn active_addon_manifest(&self, kernel: &KernelContext, id: &str) -> Option<Arc<crate::registry::manifest::ModuleManifest>> {
+        if !self.is_running(id) || !self.is_enabled(kernel, id) || !kernel.sandbox().knows(id) || kernel.sandbox().is_suspended(id) {
+            return None;
+        }
+        self.addon_manifests.read().get(id).cloned()
     }
 
     /// 某模块的来源（未登记时保守地按附加模块处理）。
@@ -314,8 +330,14 @@ impl ModuleRegistry {
 
     /// 切换模块启用状态（下次启动生效；正在运行的模块不受影响）。
     pub fn set_enabled(&self, kernel: &KernelContext, id: &str, enabled: bool) -> Result<(), KernelError> {
-        if !self.modules.read().iter().any(|m| m.id() == id) {
-            return Err(KernelError::Module(format!("模块 `{id}` 不存在")));
+        if !self.is_registered(id) {
+            let dir = resolve_addon_dir(kernel.paths().modules_dir(), id)?;
+            let manifest = crate::registry::manifest::ModuleManifest::parse_and_validate(
+                &std::fs::read(dir.join("module.json"))?,
+            )?;
+            if manifest.id != id {
+                return Err(KernelError::Module(format!("目录与模块清单 id {id:?} 不一致")));
+            }
         }
         kernel
             .settings()
@@ -392,15 +414,23 @@ impl ModuleRegistry {
                 continue;
             }
             // 目录名合法仍要再验一次落点：防符号链接把目录指到 modules_dir 之外。
-            if resolve_module_dir(modules_dir, name).is_err() {
+            if resolve_addon_dir(modules_dir, name).is_err() {
                 log::warn!("跳过越界的附加模块目录: {}", path.display());
                 continue;
             }
             if self.is_registered(name) {
                 continue;
             }
-            // 解包目录里若已有错误记录则以 Failed 呈现，否则为 Stopped。
-            let error = self.errors.read().get(name).cloned();
+            use crate::registry::manifest::{ModuleManifest, NODE_BACKEND_REMOVED, NODE_MIGRATION_MESSAGE};
+            let manifest = std::fs::read(path.join("module.json")).ok()
+                .and_then(|raw| ModuleManifest::parse(&raw).ok())
+                .filter(|m| m.id == name);
+            let retired = manifest.as_ref().is_some_and(ModuleManifest::is_retired_node);
+            let error = if retired {
+                Some(NODE_MIGRATION_MESSAGE.to_string())
+            } else {
+                self.errors.read().get(name).cloned()
+            };
             let state = if error.is_some() {
                 ModuleState::Failed
             } else {
@@ -408,14 +438,15 @@ impl ModuleRegistry {
             };
             out.push(ModuleInfo {
                 id: name.to_string(),
-                enabled: self.is_enabled(kernel, name),
+                enabled: !retired && self.is_enabled(kernel, name),
                 is_builtin: false,
                 source: ModuleOrigin::Addon.as_str().to_string(),
-                version: None,
-                display_name: None,
+                version: manifest.as_ref().map(|m| m.version.clone()),
+                display_name: manifest.map(|m| m.display_name),
                 dir: Some(path.to_string_lossy().into_owned()),
                 state,
                 error,
+                error_code: retired.then_some(NODE_BACKEND_REMOVED),
                 suspended: kernel.sandbox().is_suspended(name),
             });
         }
@@ -451,6 +482,7 @@ impl ModuleRegistry {
         self.states.write().remove(id);
         self.errors.write().remove(id);
         self.origins.write().remove(id);
+        self.addon_manifests.write().remove(id);
         Ok(removed)
     }
 
@@ -510,6 +542,7 @@ impl ModuleRegistry {
                     dir: self.dir_of(kernel.paths(), id),
                     state: self.states.read().get(id).copied().unwrap_or(ModuleState::Stopped),
                     error: self.errors.read().get(id).cloned(),
+                    error_code: None,
                     suspended: kernel.sandbox().is_suspended(id),
                 }
             })

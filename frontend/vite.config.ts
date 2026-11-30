@@ -1,13 +1,18 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import { devAddonPlugin } from "./scripts/dev-addon-plugin.ts";
+// @ts-expect-error type error without @types/node package
+import { fileURLToPath } from "node:url";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
+const frontendRoot = fileURLToPath(new URL(".", import.meta.url));
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ command, isPreview }) => ({
   plugins: [
     vue(),
+    ...(command === "serve" && !isPreview ? [devAddonPlugin(frontendRoot, process.env.COPPER_DEV_MODULE)] : []),
     {
       name: "copper-addon-shared-dev-runtime",
       apply: "serve",
@@ -39,6 +44,8 @@ export default defineConfig(() => ({
       },
     },
   ],
+
+  resolve: { dedupe: ["vue", "vue-router"] },
 
   // Release host and addon ESM must resolve these exact bare specifiers through
   // the same index.html import map; bundling either creates a second runtime.

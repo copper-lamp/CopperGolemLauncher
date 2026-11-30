@@ -294,39 +294,6 @@ pub const METHOD_EVENT_DISPATCH: &str = "event.dispatch";
 /// 宿主请 helper 把一次意图请求转给插件的方法名（请求 / 响应）。
 pub const METHOD_INTENT_HANDLE: &str = "intent.handle";
 
-/// 写入 Agent 的凭据（请求 / 响应）。
-pub const METHOD_AGENT_CREDENTIALS_SET: &str = "agent.credentials.set";
-/// 清除 Agent 已写入的凭据（请求 / 响应）。
-pub const METHOD_AGENT_CREDENTIALS_CLEAR: &str = "agent.credentials.clear";
-/// 选择 Agent 使用的模型（请求 / 响应）。
-pub const METHOD_AGENT_MODEL_SET: &str = "agent.model.set";
-/// 加载 / 恢复一次 Agent 会话（请求 / 响应）。
-pub const METHOD_AGENT_SESSION_LOAD: &str = "agent.session.load";
-/// 发起一轮 Agent 提示，流式结果通过 `event` 帧单向回推（请求 / 响应 + 事件流）。
-pub const METHOD_AGENT_PROMPT: &str = "agent.prompt";
-/// 取消当前正在进行的 Agent 轮次（请求 / 响应）。
-pub const METHOD_AGENT_CANCEL: &str = "agent.cancel";
-/// 探活（请求 / 响应）。宿主用它确认受监管 Node 进程仍存活且协议正常。
-pub const METHOD_AGENT_PING: &str = "agent.ping";
-/// 请求 Agent 进程优雅退出（请求 / 响应）。
-pub const METHOD_AGENT_SHUTDOWN: &str = "agent.shutdown";
-
-/// 受监管 Node Agent runtime 支持的方法集合（用于 hello 帧的能力声明）。
-///
-/// 顺序即能力声明顺序：host hello 直接按此数组生成 `capabilities`，顺序变动会被
-/// golden frame 断言抓住。宿主侧目前只发起其中一部分方法，但整份集合都要声明，
-/// 以便 Agent 侧据此判断宿主理解了协议全貌。
-pub const AGENT_METHODS: &[&str] = &[
-    METHOD_AGENT_CREDENTIALS_SET,
-    METHOD_AGENT_CREDENTIALS_CLEAR,
-    METHOD_AGENT_MODEL_SET,
-    METHOD_AGENT_SESSION_LOAD,
-    METHOD_AGENT_PROMPT,
-    METHOD_AGENT_CANCEL,
-    METHOD_AGENT_PING,
-    METHOD_AGENT_SHUTDOWN,
-];
-
 /// 插件命令命名空间：宿主把事件 / 意图派发转成 `plugin.invoke("<前缀><名>", payload)`。
 ///
 /// 插件的命令空间由模块自定（如夹具的 `demo.echo`），不保留命名空间就无法区分
@@ -1166,30 +1133,4 @@ mod tests {
         .is_err());
     }
 
-    #[test]
-    fn agent_method_names_are_exactly_the_eight_agent_namespaced_methods() {
-        use super::{
-            AGENT_METHODS, METHOD_AGENT_CANCEL, METHOD_AGENT_CREDENTIALS_CLEAR,
-            METHOD_AGENT_CREDENTIALS_SET, METHOD_AGENT_MODEL_SET, METHOD_AGENT_PROMPT,
-            METHOD_AGENT_PING, METHOD_AGENT_SESSION_LOAD, METHOD_AGENT_SHUTDOWN,
-        };
-
-        // 顺序即 host hello 的能力声明顺序：这里钉死完整集合与顺序，防止后来者
-        // 增删常量时悄悄改变对端看到的 capabilities。
-        let expected = [
-            METHOD_AGENT_CREDENTIALS_SET,
-            METHOD_AGENT_CREDENTIALS_CLEAR,
-            METHOD_AGENT_MODEL_SET,
-            METHOD_AGENT_SESSION_LOAD,
-            METHOD_AGENT_PROMPT,
-            METHOD_AGENT_CANCEL,
-            METHOD_AGENT_PING,
-            METHOD_AGENT_SHUTDOWN,
-        ];
-        assert_eq!(AGENT_METHODS, &expected[..]);
-        assert!(
-            AGENT_METHODS.iter().all(|method| method.starts_with("agent.")),
-            "Agent 方法必须全部位于 agent. 命名空间"
-        );
-    }
 }

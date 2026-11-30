@@ -6,7 +6,7 @@
 //! module.json          清单（容器根，唯一数据源）
 //! manifest.sha256      包内逐文件 sha256（`<hex>  <相对路径>`，不含自身）
 //! <icon>               图标（从清单 icon 复制到包根）
-//! backend/<产物>       后端动态库
+//! backend/<产物>       旧版模块后端动态库（v3 不允许）
 //! frontend/**          前端产物
 //! LICENSE              许可
 //! ```
@@ -31,8 +31,9 @@ pub const MANIFEST_FILE: &str = "module.json";
 pub const CHECKSUM_FILE: &str = "manifest.sha256";
 
 /// 解包结果：目标目录内的清单。
+#[derive(Debug)]
 pub struct ExtractedPackage {
-    /// 容器根的清单（已解析，未做语义校验）。
+    /// 已解析并通过语义校验的容器根清单。
     pub manifest: ModuleManifest,
     /// 解包落点目录。
     pub dir: PathBuf,
@@ -48,12 +49,30 @@ pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPack
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
         .map_err(|e| KernelError::Module(format!("模块包不是合法的 zip 容器: {e}")))?;
 
+    // Read and validate the root manifest before allocating an extraction directory
+    // or touching payload files. A retired runtime is never unpacked.
+    use std::io::Read;
+    let manifest = {
+        let entry = zip.by_name(MANIFEST_FILE)
+            .map_err(|e| KernelError::Module(format!("模块包缺少根清单: {e}")))?;
+        if !entry.is_file() || entry.size() > 1024 * 1024 {
+            return Err(KernelError::Module("模块包根清单不是普通文件或超过 1 MiB".into()));
+        }
+        let mut raw = Vec::new();
+        entry.take(1024 * 1024 + 1).read_to_end(&mut raw)?;
+        if raw.len() > 1024 * 1024 {
+            return Err(KernelError::Module("模块包根清单超过 1 MiB".into()));
+        }
+        ModuleManifest::parse_and_validate(&raw)?
+    };
+
     std::fs::create_dir_all(dest)
         .map_err(|e| KernelError::Module(format!("创建解包临时目录失败: {e}")))?;
 
     if zip.len() > 10_000 { return Err(KernelError::Module("模块包条目超过上限".into())); }
     let mut names = std::collections::HashSet::new();
     let mut unpacked = 0u64;
+    let mut extracted_files = std::collections::HashSet::new();
     // 逐条目解包并做路径安全校验。
     for index in 0..zip.len() {
         let mut entry = zip
@@ -79,6 +98,7 @@ pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPack
             continue;
         }
 
+        extracted_files.insert(relative.to_string_lossy().replace('\\', "/"));
         let out_path = dest.join(&relative);
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)
@@ -90,18 +110,10 @@ pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPack
             .map_err(|e| KernelError::Module(format!("解包写入失败: {e}")))?;
     }
 
-    // 声明了内层摘要就必须完全匹配；缺失时只有外层字节摘要，没有发布者认证。
-    verify_inner_checksums(dest)?;
-
-    // 容器根清单：必须存在且可解析。
-    let manifest_path = dest.join(MANIFEST_FILE);
-    let raw = std::fs::read(&manifest_path).map_err(|e| {
-        KernelError::Module(format!(
-            "模块包缺少清单 {}: {e}",
-            manifest_path.display()
-        ))
-    })?;
-    let manifest = ModuleManifest::parse(&raw)?;
+    verify_inner_checksums(dest, manifest.is_frontend_only().then_some(&extracted_files))?;
+    if manifest.is_frontend_only() {
+        manifest.validate_frontend_files(dest)?;
+    }
 
     Ok(ExtractedPackage {
         manifest,
@@ -147,27 +159,48 @@ pub fn promote_extracted(tmp_dir: &Path, modules_dir: &Path, id: &str) -> Result
 }
 
 /// 校验包内 `manifest.sha256` 列出的每个文件（存在则校验）。
-fn verify_inner_checksums(dest: &Path) -> Result<(), KernelError> {
+fn verify_inner_checksums(
+    dest: &Path,
+    required_files: Option<&std::collections::HashSet<String>>,
+) -> Result<(), KernelError> {
     let checksum_path = dest.join(CHECKSUM_FILE);
-    if !checksum_path.exists() {
+    if !checksum_path.is_file() {
+        if required_files.is_some() {
+            return Err(KernelError::Module("纯前端模块包缺少 manifest.sha256".into()));
+        }
         log::warn!("[package] no inner checksums; outer digest is identity, not publisher authentication");
         return Ok(());
     }
     let text = std::fs::read_to_string(checksum_path)?;
     let mut seen = std::collections::HashSet::new();
+    let mut covered = std::collections::HashSet::new();
     for line in text.lines().filter(|v| !v.trim().is_empty()) {
         let (expected, rel) = line.split_once("  ").ok_or_else(|| KernelError::Module("模块包校验清单格式错误".into()))?;
         if expected.len() != 64 || !expected.bytes().all(|v| v.is_ascii_hexdigit()) || rel == CHECKSUM_FILE || !seen.insert(rel.to_ascii_lowercase()) {
             return Err(KernelError::Module("模块包校验清单摘要或重复条目错误".into()));
         }
         let relative = safe_relative_path(rel).ok_or_else(|| KernelError::Module("模块包校验清单含非法路径".into()))?;
-        let bytes = std::fs::read(dest.join(relative))?;
-        if !hex_digest(&bytes).eq_ignore_ascii_case(expected) { return Err(KernelError::Module(format!("模块包文件校验失败: {rel}"))); }
+        let canonical = relative.to_string_lossy().replace('\\', "/");
+        if required_files.is_some() && (canonical != rel || rel.eq_ignore_ascii_case(CHECKSUM_FILE)) {
+            return Err(KernelError::Module("模块包校验清单含非规范路径".into()));
+        }
+        covered.insert(canonical);
+        let file = std::fs::File::open(dest.join(relative))?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut hash = Sha256::new();
+        std::io::copy(&mut reader, &mut hash)?;
+        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) { return Err(KernelError::Module(format!("模块包文件校验失败: {rel}"))); }
+    }
+    if required_files.is_some_and(|files| {
+        covered.len() + 1 != files.len() || !covered.iter().all(|path| files.contains(path))
+    }) {
+        return Err(KernelError::Module("纯前端模块包校验清单必须覆盖全部文件".into()));
     }
     Ok(())
 }
 
 /// 计算字节的 sha256 十六进制串。
+#[cfg(test)]
 fn hex_digest(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -305,6 +338,51 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(pkg.parent().unwrap());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    fn schema_three_manifest() -> Vec<u8> {
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["schema_version"] = "3".into();
+        manifest["frontend"]["sdk_version"] = 1.into();
+        manifest.as_object_mut().unwrap().remove("backend");
+        serde_json::to_vec(&manifest).unwrap()
+    }
+
+    #[test]
+    fn frontend_package_requires_a_complete_checksum_manifest_and_entry() {
+        let manifest = schema_three_manifest();
+        let entry = b"export {};";
+        let manifest_sum = format!("{}  module.json\n", hex_digest(&manifest));
+        let all_sums = format!("{manifest_sum}{}  frontend/register.js\n", hex_digest(entry));
+        for (tag, files, expected) in [
+            ("valid", vec![(MANIFEST_FILE, manifest.as_slice()), ("frontend/register.js", entry.as_slice()), (CHECKSUM_FILE, all_sums.as_bytes())], true),
+            ("missing-sums", vec![(MANIFEST_FILE, manifest.as_slice()), ("frontend/register.js", entry.as_slice())], false),
+            ("incomplete-sums", vec![(MANIFEST_FILE, manifest.as_slice()), ("frontend/register.js", entry.as_slice()), (CHECKSUM_FILE, manifest_sum.as_bytes())], false),
+            ("missing-entry", vec![(MANIFEST_FILE, manifest.as_slice()), (CHECKSUM_FILE, manifest_sum.as_bytes())], false),
+            ("changed-entry", vec![(MANIFEST_FILE, manifest.as_slice()), ("frontend/register.js", b"changed".as_slice()), (CHECKSUM_FILE, all_sums.as_bytes())], false),
+        ] {
+            let archive = build_package(tag, &files);
+            let dest = temp_dest(tag);
+            let result = extract_package(&archive, &dest);
+            assert_eq!(result.is_ok(), expected, "{tag}: {result:?}");
+            let _ = std::fs::remove_dir_all(archive.parent().unwrap());
+            let _ = std::fs::remove_dir_all(&dest);
+        }
+    }
+
+    #[test]
+    fn retired_node_package_is_rejected_before_extraction() {
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["schema_version"] = "2".into();
+        manifest["api_version"] = 2.into();
+        manifest["runtime"] = serde_json::json!({"kind": "node", "entry": "runtime/run.mjs"});
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let archive = build_package("retired-node", &[(MANIFEST_FILE, &manifest), ("runtime/run.mjs", b"payload")]);
+        let dest = temp_dest("retired-node");
+        let error = extract_package(&archive, &dest).unwrap_err();
+        assert!(error.friendly().contains(super::super::manifest::NODE_MIGRATION_MESSAGE));
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(archive.parent().unwrap());
     }
 
     #[test]

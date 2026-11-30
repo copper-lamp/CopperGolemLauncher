@@ -508,7 +508,7 @@ impl HelperBackend {
         intents: Arc<IntentRegistry>,
         sandbox: Arc<ModuleSandbox>,
         events: Arc<EventBus>,
-        data_dir: PathBuf,
+        storage: Arc<ModuleStorage>,
     ) -> Self {
         Self {
             modules,
@@ -516,7 +516,7 @@ impl HelperBackend {
             sandbox,
             bridge: Arc::new(AddonEventBridge::new(Arc::clone(&events))),
             event_bus: events,
-            storage: Arc::new(ModuleStorage::new(&data_dir)),
+            storage,
         }
     }
 }

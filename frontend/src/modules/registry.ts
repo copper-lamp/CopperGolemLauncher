@@ -20,9 +20,12 @@ export interface ModuleNavItem {
   /** 点击跳转的列表页路径。 */
   path: string;
   /** 左导航 title / tooltip 的 i18n 键。 */
-  titleKey: string;
+  titleKey?: string;
+  title?: () => string;
+  /** Multiple SDK navigation entries can belong to one module. */
+  moduleId?: string;
   /** 导航图标组件（来自 @lucide/vue）。 */
-  icon: Component;
+  icon?: Component;
 }
 
 /** 一个前端模块包。 */
@@ -35,6 +38,18 @@ export interface ModuleFrontend {
 const modules = new Map<string, ModuleFrontend>();
 const navOrder: string[] = [];
 const revision = shallowRef(0);
+const addonNav = new Map<string, ModuleNavItem>();
+
+export function registerAddonNav(item: ModuleNavItem): () => void {
+  if (addonNav.has(item.id)) throw new Error("Duplicate addon navigation id: " + item.id);
+  addonNav.set(item.id, item);
+  revision.value++;
+  return () => {
+    if (addonNav.get(item.id) !== item) return;
+    addonNav.delete(item.id);
+    revision.value++;
+  };
+}
 
 /** 注册一个前端模块。重复 id 抛出，避免静默覆盖导致行为不可预期。 */
 export function registerModule(module: ModuleFrontend): void {
@@ -54,7 +69,7 @@ export function getModuleFrontends(): ModuleFrontend[] {
 
 /** 侧边栏导航项（按注册顺序）。 */
 export function getModuleNav(): ModuleNavItem[] {
-  return getModuleFrontends().map((m) => m.nav);
+  return [...getModuleFrontends().map((m) => m.nav), ...addonNav.values()];
 }
 
 /** 模块内容区路由。 */

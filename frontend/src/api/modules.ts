@@ -21,6 +21,7 @@ export interface ModuleInfo {
   is_builtin: boolean;
   state: ModuleState;
   error: string | null;
+  error_code?: string | null;
   /** 是否已被沙箱停权（既有字段）。 */
   suspended?: boolean;
   /** 本地已装版本（semver）；内置模块由内核提供，未合并时为 `undefined`。 */

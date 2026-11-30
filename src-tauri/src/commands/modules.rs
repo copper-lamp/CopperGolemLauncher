@@ -117,12 +117,33 @@ pub async fn modules_import_local(app: tauri::AppHandle, kernel: State<'_, Kerne
 
 /// 附加模块前端入口清单（供前端 Shell 运行期装配）。
 ///
-/// 只读磁盘，不装载：返回已启用、且磁盘上确有入口脚本的模块。
+/// 返回已注册、运行且入口有效的附加模块。
 #[tauri::command]
 pub fn modules_frontends(
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<Vec<crate::registry::frontend::AddonFrontendView>> {
     Ok(crate::registry::frontend::list_frontends(kernel.inner()))
+}
+
+#[derive(serde::Serialize)]
+pub struct FrontendCapabilityError {
+    code: &'static str,
+    message: String,
+}
+
+/// 受信任的宿主桥为 SDK 模块转发经过内核授权的能力调用。
+#[tauri::command]
+pub fn module_frontend_capability(
+    kernel: State<'_, KernelContext>,
+    module_id: String,
+    capability: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, FrontendCapabilityError> {
+    crate::registry::capability::dispatch_frontend(kernel.inner(), &module_id, &capability, params)
+        .map_err(|err| FrontendCapabilityError {
+            code: err.code,
+            message: err.message,
+        })
 }
 
 /// 向指定模块分发一条后端命令（附加模块的能力通道）。

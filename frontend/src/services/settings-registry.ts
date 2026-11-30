@@ -14,3 +14,15 @@ export function registerSettings(owner:SettingsOwner,section:SettingsContributio
 }
 export function validateSetting(field:SettingField,value:unknown):void {if(field.type==='boolean'&&typeof value!=='boolean'||field.type==='number'&&(typeof value!=='number'||!Number.isFinite(value)||(field.min!==undefined&&value<field.min)||(field.max!==undefined&&value>field.max))||['string','enum'].includes(field.type)&&(typeof value!=='string'||value.length>4096)||field.type==='enum'&&!field.options?.some(o=>o.value===value))throw new Error('Invalid setting value');}
 export function disposeModuleSettings(id:string):void {for(const [key,entry] of settingsContributions)if(entry.owner.id===id)settingsContributions.delete(key);}
+
+import type { AddonSettingsSectionV1 } from '../modules/hostSdkV1';
+
+export const addonSettingsSections = shallowReactive(new Map<string, AddonSettingsSectionV1>());
+
+export function registerAddonSettingsSection(moduleId: string, section: AddonSettingsSectionV1): () => void {
+  const key = moduleId + ':' + section.id;
+  if (!lexical.test(section.id) || addonSettingsSections.has(key)) throw new Error('Invalid or duplicate addon settings section');
+  const entry = { ...section };
+  addonSettingsSections.set(key, entry);
+  return () => { if (addonSettingsSections.get(key) === entry) addonSettingsSections.delete(key); };
+}

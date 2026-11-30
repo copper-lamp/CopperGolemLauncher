@@ -131,7 +131,7 @@ pub(crate) fn resolve_artifact(
     candidates.sort();
 
     // 优先用清单声明的主干定位产物（跨平台构建产物扩展名不同，主干稳定）。
-    if let Some(stem) = manifest.backend.artifact_stem() {
+    if let Some(stem) = manifest.backend.as_ref().and_then(|backend| backend.artifact_stem()) {
         if let Some(hit) = candidates.iter().find(|p| {
             p.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str())
         }) {

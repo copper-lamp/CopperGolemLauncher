@@ -30,8 +30,8 @@ const moduleNav = computed(getModuleNav);
       :to="item.path"
       class="mobile-nav__item"
     >
-      <NavIcon :id="item.id" :fallback="item.icon" :size="22" :active="navigationScopeOf(route) === `module:${item.id}`" />
-      <span class="mobile-nav__label">{{ t(item.titleKey) }}</span>
+      <NavIcon :id="item.id" :fallback="item.icon" :size="22" :active="navigationScopeOf(route) === `module:${item.moduleId ?? item.id}`" />
+      <span class="mobile-nav__label">{{ item.title?.() ?? t(item.titleKey ?? item.id) }}</span>
     </RouterLink>
     <RouterLink to="/downloads" class="mobile-nav__item">
       <DownloadNavIcon :size="22" :active="route.path === '/downloads'" />

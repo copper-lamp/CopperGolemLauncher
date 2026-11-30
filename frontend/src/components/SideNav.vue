@@ -28,13 +28,14 @@ const moduleNav = computed(getModuleNav);
         :key="item.id"
         :to="item.path"
         class="side-nav__item"
-        :title="t(item.titleKey)"
+        :title="item.title?.() ?? t(item.titleKey ?? item.id)"
+        :aria-label="item.title?.() ?? t(item.titleKey ?? item.id)"
       >
         <NavIcon
           :id="item.id"
           :fallback="item.icon"
           :size="22"
-          :active="navigationScopeOf(route) === `module:${item.id}`"
+          :active="navigationScopeOf(route) === `module:${item.moduleId ?? item.id}`"
         />
       </RouterLink>
     </div>
