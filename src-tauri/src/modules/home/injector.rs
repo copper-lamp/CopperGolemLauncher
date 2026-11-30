@@ -144,6 +144,10 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 /// 拼命令行：参数不能带 NUL（否则命令行在第一个参数处被截断）。
+///
+/// 返回的缓冲区**必须**以 NUL 结尾：`CreateProcessW` 把 `lpCommandLine` 当
+/// C 字符串，没有终止符时会继续读到相邻内存（实测会在末尾带上环境块里的
+/// 残留，例如 `...c794ocolatey`），参数随之被污染。
 fn build_command_line(exe: &[u16], args: &[String]) -> Vec<u16> {
     let mut line = exe.to_vec();
     while line.last() == Some(&0) {
@@ -153,6 +157,7 @@ fn build_command_line(exe: &[u16], args: &[String]) -> Vec<u16> {
         line.push(u16::from(b' '));
         line.extend(arg.encode_utf16());
     }
+    line.push(0);
     line
 }
 
@@ -749,6 +754,17 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn command_line_is_nul_terminated() {
+        let exe = super::wide("C:\\game\\Minecraft.Windows.exe");
+        let line = super::build_command_line(&exe, &["minecraft://?load=world".to_string()]);
+        assert_eq!(*line.last().unwrap(), 0);
+        assert_eq!(
+            String::from_utf16_lossy(&line[..line.len() - 1]),
+            "C:\\game\\Minecraft.Windows.exe minecraft://?load=world"
+        );
+    }
 
     #[test]
     fn env_block_is_double_nul_terminated() {

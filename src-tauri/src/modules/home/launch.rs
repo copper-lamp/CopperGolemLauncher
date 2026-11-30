@@ -92,6 +92,70 @@ pub enum QuickPlayTarget {
     Multiplayer(String),
 }
 
+/// 把快速进入目标转成 Bedrock 的激活参数（Activation Arguments）。
+///
+/// Bedrock 与 Java 用的是两套完全不同的机制：Java 启动器解析
+/// `--quickPlaySingleplayer`/`--quickPlayMultiplayer`，Bedrock 客户端只认
+/// 激活参数——命令行里一个 `minecraft://` URI，或 `-参数名 值`。
+/// 这里走 URI，因为协议监听器由游戏自己在启动时注册，且能复用同一套
+/// `load`/`connect` 动词（见 Minecraft Wiki「激活参数」）。
+///
+/// 含空格或非 ASCII 的世界名必须百分号编码：游戏按 RFC 3986 解码查询串，
+/// 直接把原始 UTF-8 塞进命令行会被 `CommandLineToArgvW` 与 URI 解析器
+/// 以两种不同方式误解。
+fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
+    match target {
+        QuickPlayTarget::Singleplayer(world) => {
+            let world = world.trim();
+            if world.is_empty() || world.chars().any(|c| c.is_control()) {
+                return Err(KernelError::InvalidArgument("世界标识符无效".into()));
+            }
+            Ok(format!(
+                "minecraft://?load={}",
+                percent_encode_uri_component(world)
+            ))
+        }
+        QuickPlayTarget::Multiplayer(server) => {
+            let server = server.trim();
+            let (host, port) = server
+                .rsplit_once(':')
+                .ok_or_else(|| KernelError::InvalidArgument("服务器目标无效".into()))?;
+            let host = host.trim().trim_matches(['[', ']']);
+            let port: u16 = port
+                .parse()
+                .map_err(|_| KernelError::InvalidArgument("服务器端口无效".into()))?;
+            if host.is_empty() || host.chars().any(|c| c.is_control()) {
+                return Err(KernelError::InvalidArgument("服务器目标无效".into()));
+            }
+            Ok(format!(
+                "minecraft://connect?serverUrl={}&serverPort={port}",
+                percent_encode_uri_component(host)
+            ))
+        }
+    }
+}
+
+/// RFC 3986 查询串编码：只保留 unreserved 字符，其余按 UTF-8 字节转义。
+///
+/// 不引第三方 crate：这里只需要「不把 `&`、`=`、`?`、空格和非 ASCII
+/// 漏进查询串」，实现固定，测试也固定。
+fn percent_encode_uri_component(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
 /// 组装 Bedrock GDK 的服务器快速进入目标，供隔离启动参数使用。
 pub fn quick_play_server_target(address: &str, port: u16) -> Result<String, KernelError> {
     let address = address.trim();
@@ -477,20 +541,7 @@ pub fn launch_game_with_quick_play(
     let mut args = parse_launch_args(&global_args);
     args.extend(launch_args(&meta, name));
     if let Some(target) = quick_play {
-        match target {
-            QuickPlayTarget::Singleplayer(world) => {
-                if world.trim().is_empty() || world.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                    return Err(KernelError::InvalidArgument("世界目录名无效".into()));
-                }
-                args.extend(["-quickPlaySingleplayer".into(), world]);
-            }
-            QuickPlayTarget::Multiplayer(server) => {
-                if server.trim().is_empty() || server.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                    return Err(KernelError::InvalidArgument("服务器目标无效".into()));
-                }
-                args.extend(["-quickPlayMultiplayer".into(), server]);
-            }
-        }
+        args.push(quick_play_arg(&target)?);
     }
     let mut env = user_env(&global_env);
     env = merge_env(env, user_env(&meta.env_vars));
@@ -526,7 +577,9 @@ pub fn launch_game_with_quick_play(
 
 #[cfg(test)]
 mod quick_play_tests {
-    use super::quick_play_server_target;
+    use super::{
+        percent_encode_uri_component, quick_play_arg, quick_play_server_target, QuickPlayTarget,
+    };
 
     #[test]
     fn builds_server_target_and_brackets_ipv6() {
@@ -538,6 +591,53 @@ mod quick_play_tests {
     fn rejects_invalid_server_address() {
         assert!(quick_play_server_target("", 19132).is_err());
         assert!(quick_play_server_target("play example.com", 19132).is_err());
+    }
+
+    /// 世界名用 `load` 动词，空格与中文都要编码；不能出现 Java 的
+    /// `--quickPlaySingleplayer`，那个参数 Bedrock 根本不解析。
+    #[test]
+    fn builds_world_activation_uri() {
+        let arg = quick_play_arg(&QuickPlayTarget::Singleplayer(
+            "Tryzz's Skyblock Adventure - v1.79".into(),
+        ))
+        .unwrap();
+        assert_eq!(
+            arg,
+            "minecraft://?load=Tryzz%27s%20Skyblock%20Adventure%20-%20v1.79"
+        );
+        assert!(!arg.contains("quickPlay"));
+        assert_eq!(
+            quick_play_arg(&QuickPlayTarget::Singleplayer("空岛世界".into())).unwrap(),
+            "minecraft://?load=%E7%A9%BA%E5%B2%9B%E4%B8%96%E7%95%8C"
+        );
+    }
+
+    #[test]
+    fn builds_server_activation_uri_and_brackets_ipv6() {
+        let target = quick_play_server_target("play.example.com", 19132).unwrap();
+        assert_eq!(
+            quick_play_arg(&QuickPlayTarget::Multiplayer(target)).unwrap(),
+            "minecraft://connect?serverUrl=play.example.com&serverPort=19132"
+        );
+        let target = quick_play_server_target("2001:db8::1", 19132).unwrap();
+        assert_eq!(
+            quick_play_arg(&QuickPlayTarget::Multiplayer(target)).unwrap(),
+            "minecraft://connect?serverUrl=2001%3Adb8%3A%3A1&serverPort=19132"
+        );
+    }
+
+    /// 查询串里不得漏出分隔符：否则 `load` 值会被截断成另一个参数。
+    #[test]
+    fn encodes_query_separators() {
+        assert_eq!(percent_encode_uri_component("a&b=c?d#e"), "a%26b%3Dc%3Fd%23e");
+        assert_eq!(percent_encode_uri_component("AZaz09-._~"), "AZaz09-._~");
+    }
+
+    #[test]
+    fn rejects_empty_world_and_malformed_server() {
+        assert!(quick_play_arg(&QuickPlayTarget::Singleplayer("   ".into())).is_err());
+        assert!(quick_play_arg(&QuickPlayTarget::Multiplayer("no-port".into())).is_err());
+        assert!(quick_play_arg(&QuickPlayTarget::Multiplayer("[::1]:not-a-port".into())).is_err());
     }
 }
 
@@ -1103,7 +1203,26 @@ mod tests {
             })
             .unwrap_or_default();
 
-        launch_game(&ctx, &name, true).expect("启动链路必须成功（注入失败会在这里显式报错）");
+        // 可选快速进入：实机探针用，验证 Bedrock 的激活 URI 是否真的落到世界/服务器。
+        // 例：COPPER_LIVE_QUICK_PLAY_WORLD="Lucky_Skyblock_V5.16_ft_XylaBun"
+        //     COPPER_LIVE_QUICK_PLAY_SERVER="127.0.0.1:19132"
+        let quick_play = match (
+            std::env::var("COPPER_LIVE_QUICK_PLAY_WORLD"),
+            std::env::var("COPPER_LIVE_QUICK_PLAY_SERVER"),
+        ) {
+            (Ok(world), _) if !world.trim().is_empty() => {
+                Some(QuickPlayTarget::Singleplayer(world))
+            }
+            (_, Ok(server)) if !server.trim().is_empty() => {
+                Some(QuickPlayTarget::Multiplayer(server))
+            }
+            _ => None,
+        };
+        if let Some(target) = quick_play.as_ref() {
+            println!("[live] 快速进入目标 = {target:?}");
+        }
+        launch_game_with_quick_play(&ctx, &name, true, quick_play)
+            .expect("启动链路必须成功（注入失败会在这里显式报错）");
         let exe = game_exe_path(&version_dir);
         let pid = find_pid_at_path(&exe).unwrap_or(0);
         println!("[live] 游戏 pid = {pid}");
@@ -1218,6 +1337,16 @@ mod tests {
             "系统 {} 有了新增：隔离漏了",
             system_dir.display()
         );
+
+        // 实机探针：保持进程存活，供外部截图 / 读命令行取证；默认 0 表示立即收尾。
+        let hold_secs: u64 = std::env::var("COPPER_LIVE_HOLD_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if hold_secs > 0 {
+            println!("[live] 保持运行 {hold_secs}s 供外部取证（pid = {pid}）");
+            std::thread::sleep(std::time::Duration::from_secs(hold_secs));
+        }
 
         // 收尾：把游戏停掉，别把用户的机器留在「游戏还在跑」的状态。
         terminate_process_at_path(&exe).expect("结束测试启动的游戏");
