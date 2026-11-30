@@ -89,6 +89,17 @@ jobs:
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: 检查 Android 游戏运行库输入
+        run: |
+          set -eu
+          runtime_dir=src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          for lib in libgxcore.so libmaesdk.so libPlayFabMultiplayer.so; do
+            if [ ! -s "$runtime_dir/$lib" ]; then
+              echo "::error file=$runtime_dir/$lib::缺少 Android 游戏运行库。请先提供项目批准的 arm64 构建输入。"
+              exit 1
+            fi
+          done
+
       - name: 打包 Android APK
         # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
         run: npx tauri android build --apk --debug --target aarch64 --features vendored-openssl
@@ -118,6 +129,18 @@ jobs:
           mkdir -p dist
           cp "${files[0]}" "dist/CopperGolem-android-arm64-debug.apk"
           ls -l dist
+
+      - name: 校验 APK 游戏运行库
+        run: |
+          set -euo pipefail
+          apk=dist/CopperGolem-android-arm64-debug.apk
+          for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so; do
+            entry="lib/arm64-v8a/$lib"
+            if ! size=$(unzip -p "$apk" "$entry" | wc -c) || [ "$size" -eq 0 ]; then
+              echo "::error file=$apk::APK 缺少有效的 $entry"
+              exit 1
+            fi
+          done
 
       - name: 校验 APK 签名
         # 被中断的构建能留下半截 APK：体积正常、.so 一致，但 v2 完整性校验失败。
