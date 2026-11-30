@@ -7,7 +7,7 @@
   <p>为 Minecraft Bedrock 打造的现代化模块化启动器：把版本、账户与游戏内容，收进一个干净、迅捷的入口。</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.0.6--pre-4c8bf5?style=flat-square" alt="release v0.0.6 pre-release">
+    <img src="https://img.shields.io/badge/release-0.0.7--pre-4c8bf5?style=flat-square" alt="release v0.0.7 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 许可证"></a>
   </p>
@@ -66,8 +66,8 @@
 
 | 平台 | 版本 | 状态 |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock（基岩版） | `0.0.6` | 预发布（内测版，NSIS 安装包） |
-| Android arm64 · Minecraft Bedrock（基岩版） | `0.0.6` | 预发布（内测 APK，挂在 Release 资产里，debug 签名） |
+| Windows x64 · Minecraft Bedrock（基岩版） | `0.0.7` | 预发布（内测版，NSIS 安装包） |
+| Android arm64 · Minecraft Bedrock（基岩版） | `0.0.7` | 预发布（内测 APK，挂在 Release 资产里，debug 签名） |
 
 > [!NOTE]
 > Android 端仍在适配，本版提供内测 APK（挂在 Release 资产里）。安装包使用仓库内固定的 debug keystore 签名，可覆盖安装；首次安装需要在系统里允许「安装未知来源应用」。CI 的 APK 打包已恢复，见 `release` 工作流。

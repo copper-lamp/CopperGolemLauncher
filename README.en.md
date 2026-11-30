@@ -7,7 +7,7 @@
   <p>A modern, modular launcher for Minecraft Bedrock — bringing versions, accounts, and game content together in one clean, fast entry point.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.0.6--pre-4c8bf5?style=flat-square" alt="release v0.0.6 pre-release">
+    <img src="https://img.shields.io/badge/release-0.0.7--pre-4c8bf5?style=flat-square" alt="release v0.0.7 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License"></a>
   </p>
@@ -64,8 +64,8 @@ CopperGolem follows semantic versioning. Current release status:
 
 | Platform | Version | Status |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock | `0.0.6` | Pre-release (closed beta, NSIS installer) |
-| Android arm64 · Minecraft Bedrock | `0.0.6` | Pre-release (closed-beta APK attached to the release, debug-signed) |
+| Windows x64 · Minecraft Bedrock | `0.0.7` | Pre-release (closed beta, NSIS installer) |
+| Android arm64 · Minecraft Bedrock | `0.0.7` | Pre-release (closed-beta APK attached to the release, debug-signed) |
 
 > [!NOTE]
 > Android is still being adapted; this release ships a closed-beta APK attached to the release. It is signed with a debug keystore committed in the repo so later builds can overwrite it, and the first install requires allowing installs from unknown sources. The CI APK job is enabled again (see the `release` workflow).
