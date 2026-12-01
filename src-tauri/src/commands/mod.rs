@@ -5,6 +5,7 @@
 //! 由事件总线自动桥接到前端，前端经 `@tauri-apps/api/event` 监听同名事件。
 
 pub mod account;
+pub mod bepack;
 pub mod game_dependencies;
 pub mod github_proxy;
 pub mod content_download;

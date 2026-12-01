@@ -1,8 +1,9 @@
 //! Standard BePack installation. The complete instance lives in a private sibling
 //! transaction until a single rename makes it visible to the launcher.
-mod archive;
-mod manifest;
-mod resources;
+pub mod archive;
+pub mod manifest;
+pub mod market;
+pub mod resources;
 
 use std::{fs, io, path::{Path, PathBuf}};
 use serde::Serialize;
@@ -131,7 +132,7 @@ fn lock_override_parents(root: &Path, relative: &Path) -> Result<Vec<fs::File>, 
     Ok(handles)
 }
 
-fn apply_overrides(root: &Path, manifest: &Manifest, archive: &mut Archive) -> Result<(), KernelError> {
+pub(crate) fn apply_overrides(root: &Path, manifest: &Manifest, archive: &mut Archive) -> Result<(), KernelError> {
     for (i, entry) in manifest.overrides.iter().enumerate() {
         let field = format!("/overrides/{i}");
         let relative = Path::new(&entry.target);

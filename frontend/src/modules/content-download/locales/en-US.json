@@ -311,5 +311,36 @@
   "packNoLoader": "No loader",
   "packMode": "Pack mode",
   "packLicense": "License",
-  "packInstallSoon": "Installing integrations arrives in the next build."
+  "packInstallSoon": "Installing integrations arrives in the next build.",
+  "packInstall": "Install integration",
+  "packInstallHint": "Installs a complete instance: game, loader and every declared resource.",
+  "packInstallTitle": "Install integration",
+  "packInstanceName": "Instance name",
+  "packInstanceNamePlaceholder": "e.g. 1.26.51.01-Levi",
+  "packChecking": "Checking name…",
+  "packNameOk": "Name is available",
+  "packNameBad": "Name is taken or invalid",
+  "packNameUnknown": "Cannot verify the name right now",
+  "packInstallNote": "The pack downloads and installs the game plus its declared resources. A failing resource does not block the instance.",
+  "packRunningNote": "Keep the launcher open; leaving this page does not cancel the install.",
+  "packResultOk": "Installed. You can start it from the instance list.",
+  "packResultPartial": "Instance created, but {count} resources failed.",
+  "packResultFail": "Install failed",
+  "packStart": "Start install",
+  "packCancel": "Cancel",
+  "packClose": "Close",
+  "packRetry": "Retry",
+  "packKeepOpen": "Installing, please wait…",
+  "pack": {
+    "stage": {
+      "prepare": "Preparing",
+      "package": "Downloading pack",
+      "runtime": "Installing game and loader",
+      "remote": "Installing external resources",
+      "bundled": "Installing bundled resources",
+      "overrides": "Applying overrides",
+      "verify": "Verifying",
+      "done": "Done"
+    }
+  }
 }

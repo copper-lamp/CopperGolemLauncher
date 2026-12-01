@@ -352,3 +352,40 @@ export function formatBytes(bytes: number): string {
   }
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
+/** 整合包安装请求。 */
+export interface PackInstallRequest {
+  packId: string;
+  version: string;
+  instance: string;
+}
+
+/** 安装时未成功的资源项。 */
+export interface PackFailedItem {
+  field: string;
+  reason: string;
+}
+
+/** 整合包安装结果：`failed` 为空表示完全成功。 */
+export interface PackInstallReport {
+  instance: string;
+  packId: string;
+  version: string;
+  installed: number;
+  failed: PackFailedItem[];
+}
+
+/** 安装进度事件负载（`bepack.install-progress`）。 */
+export interface PackInstallProgress {
+  instance: string;
+  packId: string;
+  stage: string;
+  stageDetail: string | null;
+  percent: number;
+  done: number;
+  total: number;
+}
+
+/** 从官方目录安装整合包到新实例。 */
+export function packInstall(request: PackInstallRequest): Promise<PackInstallReport> {
+  return call<PackInstallReport>("bepack_install", { request });
+}

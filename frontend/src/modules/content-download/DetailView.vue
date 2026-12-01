@@ -93,6 +93,19 @@ const docsError = ref(false);
 const activeDetailTab = ref("versions");
 const documentPanelRef = ref<HTMLElement | null>(null);
 const detailRoot = ref<HTMLElement | null>(null);
+
+/** 整合包安装弹窗：默认装目录里的最新稳定版本。 */
+const packDialogOpen = ref(false);
+const packInstallVersion = computed(() => {
+  const versions = detail.value?.pack?.versions ?? [];
+  if (!versions.length) return null;
+  return versions.find((version) => !version.version.includes("-")) ?? versions[0];
+});
+
+function openPackInstall() {
+  if (!detail.value?.pack?.versions.length) return;
+  packDialogOpen.value = true;
+}
 const { isMobile: drawerMode } = usePlatform();
 const tocOpen = ref(false);
 watch(drawerMode, () => { tocOpen.value = false; });
@@ -803,7 +816,12 @@ onUnmounted(() => {
                 <dd>{{ detail.pack.license }}</dd>
               </div>
             </dl>
-            <p class="cd-doc__state">{{ t(`${KB}.packInstallSoon`) }}</p>
+            <div class="cd-pack__actions">
+              <CoButton variant="primary" :disabled="!detail.pack.versions.length" @click="openPackInstall()">
+                {{ t(`${KB}.packInstall`) }}
+              </CoButton>
+              <span class="cd-pack__hint">{{ t(`${KB}.packInstallHint`) }}</span>
+            </div>
           </div>
 
           <!-- 说明文档 -->
@@ -991,6 +1009,12 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    <PackInstallDialog
+      :open="packDialogOpen"
+      :detail="detail"
+      :version="packInstallVersion"
+      @update:open="packDialogOpen = $event"
+    />
   </CoPage>
 </template>
 
@@ -1206,6 +1230,17 @@ onUnmounted(() => {
 }
 
 /* ---- 整合包信息 ---- */
+.cd-pack__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-2);
+  margin-top: var(--copper-space-2);
+}
+
+.cd-pack__hint {
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+}
 .cd-pack__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

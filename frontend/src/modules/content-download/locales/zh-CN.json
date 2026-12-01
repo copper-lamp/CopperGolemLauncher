@@ -311,5 +311,36 @@
   "packNoLoader": "无加载器",
   "packMode": "包模式",
   "packLicense": "许可证",
-  "packInstallSoon": "安装整合包功能随后版本提供。"
+  "packInstallSoon": "安装整合包功能随后版本提供。",
+  "packInstall": "安装整合包",
+  "packInstallHint": "将安装完整实例：游戏、加载器与整合包声明的资源。",
+  "packInstallTitle": "安装整合包",
+  "packInstanceName": "实例名称",
+  "packInstanceNamePlaceholder": "例如 1.26.51.01-Levi",
+  "packChecking": "正在检查名称…",
+  "packNameOk": "名称可用",
+  "packNameBad": "名称已被占用或不可用",
+  "packNameUnknown": "暂时无法确认名称，请稍后重试",
+  "packInstallNote": "安装会下载整合包并按其声明安装游戏和资源；单个资源失败不影响实例创建。",
+  "packRunningNote": "安装期间请保持启动器开启；离开此页面不会中断。",
+  "packResultOk": "安装完成，可以在实例列表中启动。",
+  "packResultPartial": "实例已创建，但有 {count} 项资源未成功。",
+  "packResultFail": "安装失败",
+  "packStart": "开始安装",
+  "packCancel": "取消",
+  "packClose": "关闭",
+  "packRetry": "重试",
+  "packKeepOpen": "安装进行中，请稍候…",
+  "pack": {
+    "stage": {
+      "prepare": "准备目录信息",
+      "package": "下载整合包",
+      "runtime": "安装游戏与加载器",
+      "remote": "安装外链资源",
+      "bundled": "安装随包资源",
+      "overrides": "应用覆盖文件",
+      "verify": "核对安装结果",
+      "done": "完成"
+    }
+  }
 }

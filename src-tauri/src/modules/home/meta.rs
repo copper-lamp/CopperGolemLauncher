@@ -124,6 +124,57 @@ impl UwpVersionMeta {
     }
 }
 
+/// 整合包实例中的一个资源项。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BepackResourceState {
+    pub index: u32,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// \`ok\` / \`disabled\`。
+    pub state: String,
+}
+
+/// 安装时未成功的资源项。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BepackResourceFailure {
+    pub field: String,
+    pub reason: String,
+}
+
+/// 升级时被禁用（新版本不再声明）的旧资源。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BepackDisabledResource {
+    pub name: String,
+    pub path: String,
+    pub disabled_at: String,
+    pub reason: String,
+}
+
+/// 整合包实例元数据。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BepackInstanceMeta {
+    pub pack_id: String,
+    #[serde(default)]
+    pub manifest_id: String,
+    pub version: String,
+    pub package_sha256: String,
+    /// 固定为 \`pack\`：整合包实例只有这一种模式。
+    #[serde(default)]
+    pub mode: String,
+    pub installed_at: String,
+    #[serde(default)]
+    pub resources: Vec<BepackResourceState>,
+    #[serde(default)]
+    pub failed: Vec<BepackResourceFailure>,
+    #[serde(default)]
+    pub disabled: Vec<BepackDisabledResource>,
+}
+
 /// 版本元数据。
 ///
 /// 字段与 LeviLauncher `versions.VersionMeta` 对应，`created_at` 以
@@ -185,6 +236,12 @@ pub struct VersionMeta {
     /// 继续可解析，而不是让用户的实例凭空消失。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_dll: Option<String>,
+    /// 整合包信息。仅由目录安装的整合包实例写入；普通实例保持缺省。
+    ///
+    /// 该字段是「这是整合包实例」的唯一判据：有它即锁定为整合包模式，
+    /// 版本设置页不允许切换原版 / LeviLamina / 客户端注入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bepack: Option<BepackInstanceMeta>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

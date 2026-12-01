@@ -66,6 +66,11 @@ pub struct Resource {
 
 pub enum Source<'a> { Bundled(&'a str), External(&'a str, &'a str) }
 
+impl Loader {
+    /// 加载器种类（如 `levilamina`）。
+    pub fn kind(&self) -> &str { &self.id }
+}
+
 impl Resource {
     pub fn source(&self) -> Source<'_> {
         match (&self.path, &self.url, &self.sha256) {
@@ -119,6 +124,13 @@ pub fn read(path: &Path) -> Result<(Manifest, Archive), KernelError> {
 }
 
 impl Manifest {
+    /// 包清单 id（`bepack.json` 的 `id`）。
+    pub fn manifest_id(&self) -> &str { &self.id }
+    /// 运行目标（当前只支持 `windows`）。
+    pub fn target(&self) -> &str { &self.target }
+    /// 包模式（`standard` / `combo`）。
+    pub fn mode(&self) -> &str { &self.mode }
+
     pub fn runs_code(&self) -> bool {
         self.loader.is_some()
             || !self.overrides.is_empty()

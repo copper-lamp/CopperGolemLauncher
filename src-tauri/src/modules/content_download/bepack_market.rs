@@ -385,7 +385,7 @@ pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, K
         .collect();
 
     let repository = detail.repository.as_ref().map(|repo| repo.full_name.clone()).filter(|name| !name.is_empty());
-    let pack_versions: Vec<PackVersion> = versions.iter().map(pack_version).collect();
+    let pack_versions: Vec<PackVersion> = versions.iter().map(|version| pack_version(version)).collect();
     let latest = pack_versions
         .iter()
         .find(|version| {

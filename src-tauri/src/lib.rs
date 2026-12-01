@@ -419,6 +419,7 @@ pub fn run() {
             commands::imports::imports_pending,
             commands::imports::imports_drop,
             commands::imports::imports_cancel,
+            commands::bepack::bepack_install,
             commands::imports::imports_commit,
             commands::game_dependencies::game_dependencies_probe,
             commands::game_dependencies::game_dependencies_install,
