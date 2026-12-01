@@ -327,13 +327,17 @@ impl<'a> Applier<'a> {
                         }
                         _ => None,
                     };
-                    let frozen = (receipt_target.is_some() && self.sink.1.is_some() && item.entry.assets.len() == 1 && is_fixed_mod_asset(&url))
+                    // 实际下载可能走代理线路；回执要记「规范地址」，否则固定的 GitHub
+                    // 发行资产会因为 host 变成代理而被判定不可验证，模组就永远没有来源。
+                    let canonical = urls.iter().find(|candidate| is_fixed_mod_asset(candidate)).cloned();
+                    let frozen = (receipt_target.is_some() && self.sink.1.is_some()
+                        && item.entry.assets.len() == 1 && canonical.is_some())
                         .then(|| crate::registry::instance_source::snapshot_archive(&temp, None)).flatten();
                     let (archive, digest) = match frozen {
                         Some((file, digest)) => (ArchiveView::from_zip_file(file)?, Some(digest)),
                         None => (ArchiveView::from_zip(&temp)?, None),
                     };
-                    if let (Some(target), Some(sha256)) = (receipt_target, digest) {
+                    if let (Some(target), Some(sha256), Some(url)) = (receipt_target, digest, canonical) {
                         if let Some(tree) = crate::registry::instance_source::installed_pack_digest(archive.root()) {
                             receipts.push(Receipt { target, tree, url, sha256 });
                         }
