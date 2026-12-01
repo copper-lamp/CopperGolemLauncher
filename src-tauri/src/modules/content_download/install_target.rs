@@ -431,6 +431,7 @@ fn staging_parent(path: &Path) -> PathBuf {
 /// 暂存归档解包并原子落位。
 ///
 /// 返回落位目录（`.mcaddon` 双落位时返回主目标，即行为层目录）。
+#[cfg(test)]
 pub fn install_staged(
     archive: &Path,
     ext: ExtKind,
@@ -438,6 +439,17 @@ pub fn install_staged(
     roots: &content::ContentRoots,
     dir_name_hint: &str,
 ) -> Result<PathBuf, KernelError> {
+    install_staged_with_evidence(archive, ext, content_type, roots, dir_name_hint, None).map(|(path, _)| path)
+}
+
+pub(super) fn install_staged_with_evidence(
+    archive: &Path,
+    ext: ExtKind,
+    content_type: &str,
+    roots: &content::ContentRoots,
+    dir_name_hint: &str,
+    evidence: Option<&super::ReceiptInput>,
+) -> Result<(PathBuf, Option<(String, String)>), KernelError> {
     if !archive.is_file() {
         return Err(KernelError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -455,7 +467,15 @@ pub fn install_staged(
     transaction::recover(&roots.com_mojang.join(".copper-transactions"))?;
     let extract_root = roots.com_mojang.join(format!("{EXTRACT_DIR}-{}", uuid::Uuid::new_v4()));
     ensure_writable_dir(&extract_root, "内容解包")?;
-    let outcome = extract_archive(archive, &extract_root).and_then(|extracted| {
+    let verified = evidence.filter(|_| matches!(ext, ExtKind::Pack | ExtKind::Zip))
+        .and_then(|input| crate::registry::instance_source::snapshot_archive(archive, input.expected_sha256.as_deref()));
+    let archive_sha256 = verified.as_ref().map(|(_, sha256)| sha256.clone());
+    let extracted = match verified {
+        Some((file, _)) => extract_archive_file(file, &extract_root),
+        None => extract_archive(archive, &extract_root),
+    };
+    let mut tree_sha256 = None;
+    let outcome = extracted.and_then(|extracted| {
         // A marketplace .zip/.mcpack/.mcaddon can contain a world, including its
         // own resource and behavior packs. Classify the world before scanning manifests.
         if matches!(ext, ExtKind::Zip | ExtKind::Pack | ExtKind::Addon) {
@@ -463,6 +483,9 @@ pub fn install_staged(
                 let template = read_manifest(&root).as_ref().is_some_and(has_template_module);
                 return place_world_content(&root, template, roots, dir_name_hint, true);
             }
+        }
+        if archive_sha256.is_some() && discover_addon_pack_roots(&extracted).len() == 1 {
+            tree_sha256 = resolve_pack_root(&extracted).and_then(|root| crate::registry::instance_source::installed_pack_digest(&root));
         }
         dispatch(extracted, ext, content_type, roots, dir_name_hint, true)
     });
@@ -472,7 +495,7 @@ pub fn install_staged(
 
     // 归档已成功落位，暂存可以删了（失败时保留便于重试与排查）。
     let _ = std::fs::remove_file(archive);
-    Ok(placed)
+    Ok((placed, tree_sha256.zip(archive_sha256)))
 }
 
 /// Import commit: explicit replacement, and worlds always receive a fresh directory.
@@ -816,7 +839,10 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), KernelError> {
 /// 绝对路径 / 盘符 / `..`。单层防护不够——`enclosed_name` 只规范化分隔符，
 /// `C:/x` 这类带盘符的条目在 Windows 上仍能拼出越界路径。
 pub(crate) fn extract_archive(archive: &Path, out_dir: &Path) -> Result<PathBuf, KernelError> {
-    let file = std::fs::File::open(archive)?;
+    extract_archive_file(std::fs::File::open(archive)?, out_dir)
+}
+
+fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, KernelError> {
     let mut zip = zip::ZipArchive::new(file).map_err(|e| {
         KernelError::InvalidArgument(format!("内容归档不是有效的 zip：{e}"))
     })?;

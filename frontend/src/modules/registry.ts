@@ -12,6 +12,20 @@
 
 import { shallowRef, type Component } from "vue";
 import type { RouteRecordRaw } from "vue-router";
+import type { AddonBreadcrumbV1 } from "./hostSdkV1";
+
+const addonBreadcrumbs = shallowRef<{ moduleId: string; items: readonly AddonBreadcrumbV1[] }>();
+
+export function setAddonBreadcrumbs(moduleId: string, items: readonly AddonBreadcrumbV1[]): () => void {
+  const entry = { moduleId, items };
+  addonBreadcrumbs.value = entry;
+  return () => { if (addonBreadcrumbs.value === entry) addonBreadcrumbs.value = undefined; };
+}
+
+export function getAddonBreadcrumbs(moduleId: unknown): readonly AddonBreadcrumbV1[] | undefined {
+  const entry = addonBreadcrumbs.value;
+  return entry && entry.moduleId === moduleId ? entry.items : undefined;
+}
 
 /** 侧边栏入口（单 icon 无文字）。 */
 export interface ModuleNavItem {

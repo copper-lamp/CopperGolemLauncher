@@ -35,6 +35,14 @@ export const total = ref(0);
 export const totalPages = ref(1);
 export const loading = ref(false);
 export const error = ref<string | null>(null);
+/**
+ * 列表失败的类别，决定提示文案：
+ * - `network`：连不上来源（含超时、TLS 被重置、系统断网）；重试或稍后再试有意义；
+ * - `unsupported`：当前平台不支持该来源与类型组合；重试无意义，需要换筛选；
+ * - `generic`：其它失败。
+ */
+export type ListErrorKind = "network" | "unsupported" | "generic";
+export const errorKind = ref<ListErrorKind>("generic");
 
 /** 可选游戏版本列表（远端拉取后缓存，避免每次打开筛选都请求）。 */
 export const versions = ref<string[]>([]);

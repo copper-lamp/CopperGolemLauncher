@@ -36,7 +36,14 @@ pub const SUPPORTED_SCHEMA_VERSIONS: &[&str] = &[
 pub const NATIVE_IPC_VERSION_V1: u32 = 1;
 /// First native-capable core. Keep fixed when the core advances to newer versions.
 pub const NATIVE_MIN_LAUNCHER: &str = "0.0.6";
-pub const NATIVE_CAPABILITIES: &[&str] = &["filesystem:select", "browser:open", "credentials:manage"];
+pub const NATIVE_CAPABILITIES: &[&str] = &[
+    "filesystem:select",
+    "browser:open",
+    "credentials:manage",
+    copper_native_module_protocol::instance_source::CAPABILITY,
+    super::workshop_host::OPEN_PROJECT_CAPABILITY,
+    super::workshop_host::ACCOUNT_DISPLAY_CAPABILITY,
+];
 const MAX_NATIVE_METHODS: usize = 256;
 const MAX_NATIVE_ENTRYPOINT_LEN: usize = 240;
 pub const API_VERSION_V1: u32 = 1;

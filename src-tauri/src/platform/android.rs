@@ -125,7 +125,7 @@ pub fn minecraft_connect_uri(address: &str, port: u16) -> Result<String, KernelE
 }
 
 #[cfg(target_os = "android")]
-fn launch_host_prepare(instance: &str, connect_uri: Option<&str>) -> Result<(), KernelError> {
+fn launch_host_prepare(instance: &str, activation_uri: Option<&str>) -> Result<(), KernelError> {
     let host = ANDROID_HOST
         .get_or_init(|| RwLock::new(None))
         .read()
@@ -136,10 +136,10 @@ fn launch_host_prepare(instance: &str, connect_uri: Option<&str>) -> Result<(), 
     let mut env = vm.attach_current_thread().map_err(|error| KernelError::Config(format!("连接 Android 游戏启动器失败: {error}")))?;
     let value = env.new_string(instance).map_err(|error| KernelError::Config(format!("创建 Android 实例名失败: {error}")))?;
     let bridge = ANDROID_BRIDGE.get().ok_or_else(|| KernelError::Config("Android 游戏启动桥尚未注册".into()))?;
-    let uri = connect_uri
+    let uri = activation_uri
         .map(|raw| env.new_string(raw))
         .transpose()
-        .map_err(|error| KernelError::Config(format!("创建 Android 服务器地址失败: {error}")))?;
+        .map_err(|error| KernelError::Config(format!("创建 Android 快速进入参数失败: {error}")))?;
     let args = match uri.as_ref() {
         Some(uri) => vec![JValue::Object(&value), JValue::Object(uri)],
         None => vec![JValue::Object(&value)],
@@ -166,15 +166,19 @@ pub fn request_prepare(
     package_name: &str,
     version_name: &str,
 ) -> Result<(), KernelError> {
-    request_prepare_with_connect(events, instance, package_name, version_name, None)
+    request_prepare_with_activation(events, instance, package_name, version_name, None)
 }
 
-pub fn request_prepare_with_connect(
+/// 请求 Java 宿主启动实例，并可附带一条 Bedrock 激活 URI（快速进入世界或服务器）。
+///
+/// URI 只作为同一启动 Intent 的 `data` 透传到游戏 Activity，由 Mojang 的
+/// `processIntent` 解析；实例目录与原生库加载顺序仍完全由宿主从实例推导。
+pub fn request_prepare_with_activation(
     events: &EventBus,
     instance: &str,
     package_name: &str,
     version_name: &str,
-    connect: Option<(&str, u16)>,
+    activation_uri: Option<&str>,
 ) -> Result<(), KernelError> {
     if instance.is_empty() || package_name.is_empty() {
         return Err(KernelError::InvalidArgument("Android 游戏启动参数为空".into()));
@@ -184,11 +188,13 @@ pub fn request_prepare_with_connect(
             "Android 实例缺少版本号，无法确定原生库加载顺序".into(),
         ));
     }
-    let connect_uri = connect
-        .map(|(address, port)| minecraft_connect_uri(address, port))
-        .transpose()?;
+    if let Some(uri) = activation_uri {
+        if !uri.starts_with("minecraft://") || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(KernelError::InvalidArgument("快速进入目标无效".into()));
+        }
+    }
     #[cfg(target_os = "android")]
-    launch_host_prepare(instance, connect_uri.as_deref())?;
+    launch_host_prepare(instance, activation_uri)?;
 
     events.publish(
         PREPARE_EVENT,
@@ -196,7 +202,7 @@ pub fn request_prepare_with_connect(
             "instance_name": instance,
             "package_name": package_name,
             "version_name": version_name,
-            "connect_uri": connect_uri,
+            "activation_uri": activation_uri,
         }),
     );
     Ok(())

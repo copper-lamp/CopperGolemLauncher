@@ -193,7 +193,7 @@ impl Session {
             if count != 0 { log::debug!("Native module {diagnostic_id}: stderr discarded ({count} bytes)"); }
         })?;
         session.send(&WireMessage::Hello { version: IPC_VERSION, module_id: id.to_owned(), session: session.identity.clone() })?;
-        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, messages, probe));
+        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, messages, probe, data.to_path_buf()));
         Ok(session)
     }
 
@@ -216,7 +216,7 @@ impl Session {
         self.outbox.try_send(data).map_err(|_| NativeError::busy())
     }
 
-    async fn drive(session: Weak<Self>, app: AppHandle, caps: Vec<String>, mut incoming: mpsc::Receiver<std::io::Result<Option<WireMessage>>>, probe: bool) {
+    async fn drive(session: Weak<Self>, app: AppHandle, caps: Vec<String>, mut incoming: mpsc::Receiver<std::io::Result<Option<WireMessage>>>, probe: bool, data: std::path::PathBuf) {
         let (mut status, module_id, identity) = match session.upgrade() {
             Some(s) => (s.status.subscribe(), s.module_id.clone(), s.identity.clone()),
             None => return,
@@ -225,6 +225,7 @@ impl Session {
         tokio::pin!(handshake);
         let mut ready = false;
         let mut tasks = tokio::task::JoinSet::new();
+        let instance_source = Arc::new(crate::registry::instance_source::SessionSources::default());
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));
         let error = loop {
@@ -272,8 +273,17 @@ impl Session {
                                 break NativeError::new("protocol_error", "Native module exceeded its host request limits");
                             }
                             let (app, module_id, caps) = (app.clone(), module_id.clone(), caps.clone());
+                            let sources = instance_source.clone();
+                            let data = data.clone();
                             tasks.spawn(async move {
-                                let outcome = match app.state::<NativeGrants>().dispatch_host_request(&module_id, &caps, &method, params).await {
+                                let result = if crate::registry::instance_source::is_method(&method) {
+                                    sources.dispatch(app, &caps, &method, params).await
+                                } else if crate::registry::workshop_host::is_method(&method) {
+                                    crate::registry::workshop_host::dispatch(&app, &module_id, &caps, &data, &method, params).await
+                                } else {
+                                    app.state::<NativeGrants>().dispatch_host_request(&module_id, &caps, &method, params).await
+                                };
+                                let outcome = match result {
                                     Ok(value) => Outcome::Ok { value },
                                     Err(e) => Outcome::Error { code: e.code.into(), message: e.message },
                                 };

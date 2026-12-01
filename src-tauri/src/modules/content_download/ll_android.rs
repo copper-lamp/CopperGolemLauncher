@@ -21,7 +21,6 @@
 //! `com.mojang` 是游戏 addon 机制的地盘，模组 `.so` 不会被它扫描。
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -35,7 +34,7 @@ use super::model::{
 
 /// LeviModHub 目录地址（与 LeviLaunchroid `ModCatalogRepository.REMOTE_URL` 一致）。
 const CATALOG_URL: &str = "https://qycottage.github.io/LeviModHub/catalog.json";
-/// 目录缓存 TTL（秒）。
+/// 目录缓存刷新间隔（秒）：超过后下次访问联网刷新，失败则沿用旧目录。
 const CATALOG_TTL_SECS: u64 = 1800;
 
 /// 未设置默认版本 / 默认版本目录不存在。
@@ -93,39 +92,65 @@ struct CatalogAsset {
 
 // ---------------------------------------------------------------- 缓存
 
-type SharedCache = tokio::sync::Mutex<Option<(std::time::Instant, Catalog)>>;
+/// 目录落盘缓存键（目录与平台、语言无关；`v1` 是缓存载荷语义版本）。
+const CATALOG_CACHE_KEY: &str = r#"["content","levimodhub","catalog-v1"]"#;
+/// 单个候选地址的请求上限。目录只有几十 KB，超时意味着该线路不可用，应尽快换下一个。
+const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn cache() -> &'static SharedCache {
-    static CACHE: OnceLock<SharedCache> = OnceLock::new();
-    CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
-}
-
-/// 拉取目录（带 TTL 缓存）。网络失败且无缓存时返回错误，不伪造空目录。
-async fn catalog(_kernel:&KernelContext) -> Result<Catalog, KernelError> {
-    let json:Value=super::http::client().get(CATALOG_URL).send().await?.error_for_status()?.json().await?;
-    if !matches!(json.get("schema_version").and_then(Value::as_i64),Some(1)|Some(2))||json.get("mods").and_then(Value::as_array).is_none(){return Err(KernelError::Module("levimodhub_catalog_invalid".into()));}
+/// 拉取目录。
+///
+/// 成功结果写入内核元数据缓存（`metadata.sqlite`）：TTL 内直接复用，不再每次列表、
+/// 详情、标签、投递都联网；刷新失败时沿用缓存里最近一次成功的目录（硬上限 72 小时，
+/// 由 `metadata_cache` 统一约束）。从未成功过且网络失败时如实返回错误，不伪造空目录。
+async fn catalog(kernel: &KernelContext) -> Result<Catalog, KernelError> {
+    let json: Value = crate::services::metadata_cache::load(
+        kernel.paths().cache_dir(),
+        CATALOG_CACHE_KEY,
+        CATALOG_TTL_SECS,
+        || fetch_catalog_json(kernel),
+    )
+    .await?;
     Ok(parse_catalog(&json))
 }
-#[allow(dead_code)]
-async fn memory_catalog() -> Result<Catalog, KernelError> {
-    {
-        let guard = cache().lock().await;
-        if let Some((at, data)) = guard.as_ref() {
-            if at.elapsed().as_secs() < CATALOG_TTL_SECS {
-                return Ok(data.clone());
+
+/// 按内核 GitHub 代理服务给出的候选链依次拉取目录。
+///
+/// 目录托管在 GitHub Pages；代理服务对不支持的地址只返回原始地址，
+/// 将来若节点支持 Pages，无需再改这里。
+async fn fetch_catalog_json(kernel: &KernelContext) -> Result<Value, KernelError> {
+    let mut last: Option<KernelError> = None;
+    for url in kernel.github_proxy().candidates_for(CATALOG_URL) {
+        match fetch_catalog_from(&url).await {
+            Ok(json) => return Ok(json),
+            Err(error) => {
+                log::warn!("[content-download] LeviModHub 目录拉取失败 {url}: {error}");
+                last = Some(error);
             }
         }
     }
+    Err(last.unwrap_or_else(|| KernelError::Module("levimodhub_catalog_unavailable".into())))
+}
+
+/// 拉取并做结构校验；校验不过的响应不会进入缓存。
+async fn fetch_catalog_from(url: &str) -> Result<Value, KernelError> {
     let json: Value = super::http::client()
-        .get(CATALOG_URL)
+        .get(url)
+        .timeout(CATALOG_REQUEST_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let parsed = parse_catalog(&json);
-    *cache().lock().await = Some((std::time::Instant::now(), parsed.clone()));
-    Ok(parsed)
+    if !catalog_json_valid(&json) {
+        return Err(KernelError::Module("levimodhub_catalog_invalid".into()));
+    }
+    Ok(json)
+}
+
+/// 目录顶层必须是已知 schema 且带 `mods` 数组。
+fn catalog_json_valid(json: &Value) -> bool {
+    matches!(json.get("schema_version").and_then(Value::as_i64), Some(1) | Some(2))
+        && json.get("mods").and_then(Value::as_array).is_some()
 }
 
 // ---------------------------------------------------------------- 解析（可单测）
@@ -774,6 +799,12 @@ pub fn install_archive(
     target_dir: &Path,
     display: &ModDisplay,
 ) -> Result<(), (&'static str, String)> {
+    install_archive_with_evidence(archive, target_dir, display, None).map(|_| ())
+}
+
+pub(super) fn install_archive_with_evidence(
+    archive: &Path, target_dir: &Path, display: &ModDisplay, receipt: Option<&super::ReceiptInput>,
+) -> Result<Option<(String, String)>, (&'static str, String)> {
     let parent = target_dir
         .parent()
         .ok_or((ERR_LLA_INSTALL_FAILED, "模组目录缺少父级".to_string()))?;
@@ -785,10 +816,17 @@ pub fn install_archive(
     let staging = work.path().join("payload");
     std::fs::create_dir(&staging)
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("创建模组解包目录失败：{e}")))?;
+    let mut sha256 = None;
     if archive.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("so")) {
         prepare_bare_library(archive, &staging)?;
     } else {
-        extract_archive(archive, &staging)?;
+        let verified = receipt.and_then(|receipt| crate::registry::instance_source::snapshot_archive(archive, receipt.expected_sha256.as_deref()));
+        let file = match verified {
+            Some((file, hash)) => { sha256 = Some(hash); file }
+            None => std::fs::File::open(archive)
+                .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开归档失败：{e}")))?,
+        };
+        extract_archive(file, &staging)?;
     }
     let root = resolve_mod_root(&staging)?;
     finalize_mod_root(&root, display)?;
@@ -802,6 +840,7 @@ pub fn install_archive(
         std::fs::rename(root.join(MANIFEST_FILE), root.join("manifest.json.close"))
             .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("保留模组停用状态失败：{e}")))?;
     }
+    let evidence = sha256.and_then(|hash| crate::registry::instance_source::installed_pack_digest(&root).map(|tree| (tree, hash)));
     if had_previous {
         std::fs::rename(target_dir, &backup)
             .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("备份原模组目录失败：{e}")))?;
@@ -818,7 +857,7 @@ pub fn install_archive(
         }
         return Err((ERR_LLA_INSTALL_FAILED, format!("落位模组目录失败：{e}")));
     }
-    Ok(())
+    Ok(evidence)
 }
 
 /// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
@@ -847,9 +886,7 @@ pub struct ModDisplay {
 }
 
 /// 解压归档到 `out_dir`。
-fn extract_archive(archive: &Path, out_dir: &Path) -> Result<(), (&'static str, String)> {
-    let file = std::fs::File::open(archive)
-        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开归档失败：{e}")))?;
+fn extract_archive(file: std::fs::File, out_dir: &Path) -> Result<(), (&'static str, String)> {
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| (ERR_LLA_BAD_ARCHIVE, format!("归档不是有效zip：{e}")))?;
 
@@ -1126,6 +1163,14 @@ mod tests {
         assert_eq!(chickpet.id, "chickpet");
         assert_eq!(chickpet.releases.len(), 2);
         assert_eq!(chickpet.tags, vec!["Cosmetic".to_string()]);
+    }
+
+    #[test]
+    fn catalog_json_validation_gates_cache() {
+        assert!(catalog_json_valid(&sample_catalog()));
+        assert!(!catalog_json_valid(&serde_json::json!({ "schema_version": 3, "mods": [] })));
+        assert!(!catalog_json_valid(&serde_json::json!({ "schema_version": 2 })));
+        assert!(!catalog_json_valid(&serde_json::json!("<html>404</html>")));
     }
 
     #[test]

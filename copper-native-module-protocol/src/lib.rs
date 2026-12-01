@@ -1,4 +1,6 @@
 //! Wire contract for supervised native Copper modules. No launcher dependencies.
+pub mod instance_source;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};

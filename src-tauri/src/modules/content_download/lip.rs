@@ -565,11 +565,35 @@ pub fn parse_github_repo(url: &str) -> Option<(String, String)> {
     Some((owner, repo))
 }
 
+/// 单次 readme 请求上限：探测的是小文本文件，长时间无响应即视为该线路不通。
+const README_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// 一次 readme 探测的总时限。
+///
+/// 语言变体 × 分支 × 候选线路的组合可达上百次请求；没有总时限时，直连被阻断
+/// （TLS 重置、静默丢包）的网络会让详情页 readme 等上几分钟（安卓真机实测 180 秒）。
+const README_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
+
 /// 抓取 GitHub readme 原文：候选链由代理服务给出（关闭代理时只有直连）。
 ///
 /// 任一候选返回非空正文即命中；全部未命中（或无 GitHub 仓库）返回 None。
-/// 每个原始 URL 候选独立预算，避免镜像整体失败后把直连也耗光。
+/// 整体受 [`README_TOTAL_BUDGET`] 约束，超时按未命中处理。
 pub async fn fetch_github_readme(
+    repo_url: &str,
+    locale: &str,
+    github_proxy: &crate::services::github_proxy::GithubProxyService,
+) -> Option<String> {
+    match tokio::time::timeout(README_TOTAL_BUDGET, probe_github_readme(repo_url, locale, github_proxy)).await {
+        Ok(found) => found,
+        Err(_) => {
+            log::warn!("[content-download] readme 探测超过 {}s，放弃：{repo_url}", README_TOTAL_BUDGET.as_secs());
+            None
+        }
+    }
+}
+
+/// 逐个文件名探测。某条线路对一个文件给出明确的 404 时，该文件就是不存在，
+/// 不再拿同一文件去试其余线路；只有连接失败、超时或 5xx 这类线路故障才换下一条。
+async fn probe_github_readme(
     repo_url: &str,
     locale: &str,
     github_proxy: &crate::services::github_proxy::GithubProxyService,
@@ -585,9 +609,13 @@ pub async fn fetch_github_readme(
             requests += 1;
             let canonical = format!("{README_DIRECT_HOST}/{owner}/{repo}/{branch}/{file}");
             for url in github_proxy.candidates_for(&canonical) {
-                if let Some(text) = fetch_text(&url).await {
-                    log::info!("[content-download] readme 命中 {url}");
-                    return Some(text);
+                match fetch_text(&url).await {
+                    Fetched::Hit(text) => {
+                        log::info!("[content-download] readme 命中 {url}");
+                        return Some(text);
+                    }
+                    Fetched::Missing => break,
+                    Fetched::Unreachable => continue,
                 }
             }
         }
@@ -595,14 +623,37 @@ pub async fn fetch_github_readme(
     None
 }
 
-/// 取远程文本；非 2xx 或空正文视为未命中。
-async fn fetch_text(url: &str) -> Option<String> {
-    let resp = super::http::client().get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+/// 单次文本请求的结论。
+#[derive(Debug, PartialEq)]
+enum Fetched {
+    /// 拿到非空正文。
+    Hit(String),
+    /// 线路给出明确答案：文件不存在（404）或正文为空。
+    Missing,
+    /// 线路故障：连接失败、超时、读取中断、限流或服务端错误。
+    Unreachable,
+}
+
+/// 取远程文本并区分「文件不存在」与「线路不可用」。
+async fn fetch_text(url: &str) -> Fetched {
+    let Ok(resp) = super::http::client().get(url).timeout(README_REQUEST_TIMEOUT).send().await else {
+        return Fetched::Unreachable;
+    };
+    classify_text_response(resp.status(), resp.text().await.ok())
+}
+
+fn classify_text_response(status: reqwest::StatusCode, body: Option<String>) -> Fetched {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Fetched::Missing;
     }
-    let text = resp.text().await.ok()?;
-    (!text.trim().is_empty()).then_some(text)
+    if !status.is_success() {
+        return Fetched::Unreachable;
+    }
+    match body {
+        Some(text) if !text.trim().is_empty() => Fetched::Hit(text),
+        Some(_) => Fetched::Missing,
+        None => Fetched::Unreachable,
+    }
 }
 
 /// 标签匹配：大小写不敏感，空过滤条件视为不限制。
@@ -660,6 +711,17 @@ fn infer_project_url(identifier: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readme_response_separates_missing_from_unreachable() {
+        use reqwest::StatusCode;
+        assert_eq!(classify_text_response(StatusCode::OK, Some("# Mod".into())), Fetched::Hit("# Mod".into()));
+        assert_eq!(classify_text_response(StatusCode::OK, Some("  \n".into())), Fetched::Missing);
+        assert_eq!(classify_text_response(StatusCode::NOT_FOUND, Some("404".into())), Fetched::Missing);
+        assert_eq!(classify_text_response(StatusCode::FORBIDDEN, None), Fetched::Unreachable);
+        assert_eq!(classify_text_response(StatusCode::BAD_GATEWAY, Some("err".into())), Fetched::Unreachable);
+        assert_eq!(classify_text_response(StatusCode::OK, None), Fetched::Unreachable);
+    }
 
     fn sample_json() -> Value {
         serde_json::json!({

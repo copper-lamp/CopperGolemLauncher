@@ -12,7 +12,7 @@ import { themeState } from "../theme";
 import type { AddonFrontendDescriptor } from "./addonRuntime";
 import type { AddonScope } from "./addonScope";
 import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1, ModuleBackendErrorV1, NativeCredentialStatusV1, NativeScopeV1 } from "./hostSdkV1";
-import { registerAddonNav } from "./registry";
+import { registerAddonNav, setAddonBreadcrumbs } from "./registry";
 
 const titlebarTarget = "#copper-titlebar-actions";
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -238,6 +238,10 @@ export function activateSdkAddon(
     },
     ui: {
       titlebarTarget,
+      setBreadcrumbs(items) {
+        scope.assertActive();
+        return scope.own(setAddonBreadcrumbs(id, items));
+      },
       addRoute({ id: routeId, path, component, title, icon }) {
         scope.assertActive();
         const base = "/modules/" + id;

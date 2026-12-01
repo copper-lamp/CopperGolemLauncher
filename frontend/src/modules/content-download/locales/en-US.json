@@ -9,6 +9,8 @@
   "loading": "Loading",
   "noResult": "No matching content",
   "loadError": "Failed to load content, try again later",
+  "loadErrorNetwork": "Cannot reach the content source. Check your network or GitHub proxy settings and retry",
+  "loadErrorUnsupported": "This source and type combination is not available on this platform. Change the filters",
   "empty": "No content available yet",
   "retry": "Retry",
   "unknownVersion": "Unknown version",

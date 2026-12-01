@@ -1897,6 +1897,85 @@ async fn prepare_package(
     Ok(lease)
 }
 
+/// Prepares an exact official Windows GDK runtime in a caller-owned, hidden transaction directory.
+/// The caller owns cleanup and publication. No instance record can become visible here.
+pub(crate) async fn stage_bepack_runtime(
+    ctx: &Ctx,
+    work: &Path,
+    install_dir: &Path,
+    instance: &str,
+    game_version: &str,
+    loader: Option<&str>,
+) -> Result<(), KernelError> {
+    let versions = manifest::load_manifest(ctx, false).await?;
+    let mut candidates = versions.all().into_iter().filter(|entry| {
+        meta_bridge::game_version_of(&entry.slug()) == game_version
+    });
+    let entry = candidates.next().ok_or_else(|| KernelError::InvalidArgument(format!(
+        "No official Windows GDK asset for game version {game_version}"
+    )))?;
+    if candidates.next().is_some() {
+        return Err(KernelError::InvalidArgument(format!("Ambiguous official game version {game_version}")));
+    }
+    if entry.md5.len() != 32 || !entry.md5.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(KernelError::Config("Official GDK asset has no valid catalog MD5".into()));
+    }
+    let slug = entry.slug();
+    let kind = match entry.kind() {
+        manifest::VersionKind::Release => "release",
+        manifest::VersionKind::Preview => "preview",
+    };
+    let cached = ctx.dest_for(&slug);
+    let mut pkg = PackageRecord {
+        version_id: slug.clone(), kind: kind.into(), dest: cached.clone(), md5: entry.md5.clone(),
+        state: "ready".into(), error: None, task_id: None, attempts: 0, package_type: "gdk".into(), digest: String::new(),
+    };
+    let mut progress = InstallProgress::new(ctx, None, 1);
+    let lock = install_lock();
+    let guard = lock.lock().await;
+    if !std::fs::symlink_metadata(&cached).is_ok_and(|meta| meta.file_type().is_file()) {
+        // A private destination avoids coupling the BePack transaction to foreground instances,
+        // or registering it with the regular installation queue's download event hook.
+        drop(guard);
+        let urls = entry.all_urls().ok_or_else(|| KernelError::Config("Official GDK asset has no download URLs".into()))?;
+        let mut downloaded = false;
+        for (index, url) in rank_download_urls(urls).await.into_iter().enumerate() {
+            pkg.dest = work.join(format!("official-{index}.msixvc"));
+            let opts = DownloadOptions { resume: false, remove_on_cancel: true,
+                filename: Some(format!("{slug}.msixvc")), ..Default::default() };
+            let Ok(task) = ctx.download.enqueue(&url, &pkg.dest, opts) else { continue; };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(3600), async {
+                loop {
+                    let status = ctx.download.task(task).map(|snapshot| snapshot.status);
+                    match status {
+                        Some(DownloadStatus::Done) => return true,
+                        Some(DownloadStatus::Failed | DownloadStatus::Cancelled) | None => return false,
+                        _ => tokio::time::sleep(std::time::Duration::from_millis(350)).await,
+                    }
+                }
+            }).await;
+            if matches!(result, Ok(true)) { downloaded = true; break; }
+            if result.is_err() {
+                let _ = ctx.download.cancel(task);
+                return Err(KernelError::Module("Official GDK download timed out".into()));
+            }
+        }
+        if !downloaded { return Err(KernelError::Module("Official GDK download failed".into())); }
+        let _guard = lock.lock().await;
+        let lease = prepare_package(ctx, &pkg, &mut progress).await?;
+        extractor::extract_package_with_progress(&pkg.dest, install_dir, lease.as_ref().map(|lease| lease.key()), &mut |_, _, _| {})?;
+        std::fs::remove_file(&pkg.dest)?;
+    } else {
+        let lease = prepare_package(ctx, &pkg, &mut progress).await?;
+        extractor::extract_package_with_progress(&pkg.dest, install_dir, lease.as_ref().map(|lease| lease.key()), &mut |_, _, _| {})?;
+        drop(guard);
+    }
+    if let Some(version) = loader {
+        install_loader(ctx, install_dir, version, &mut progress).await?;
+    }
+    meta_bridge::write_meta(install_dir, instance, &slug, kind, loader)
+}
+
 /// 安装一个实例：解包 → 写元数据 → 装加载器。
 ///
 /// 幂等：游戏已装好则跳过解包（重试只补没做完的部分，例如加载器）。

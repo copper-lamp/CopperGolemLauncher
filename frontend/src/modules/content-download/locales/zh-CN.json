@@ -9,6 +9,8 @@
   "loading": "加载中",
   "noResult": "未找到相关内容",
   "loadError": "内容加载失败，请稍后重试",
+  "loadErrorNetwork": "无法连接内容来源，请检查网络或 GitHub 代理设置后重试",
+  "loadErrorUnsupported": "当前平台不支持这个来源和类型的组合，请更换筛选",
   "empty": "暂时还没有可用内容",
   "retry": "重试",
   "unknownVersion": "版本未知",

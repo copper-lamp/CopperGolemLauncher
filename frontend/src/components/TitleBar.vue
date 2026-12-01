@@ -5,6 +5,7 @@
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { Minus, Square, Copy, X, ArrowLeft, ArrowRight, Search, Bell, ChevronRight, Stethoscope, FolderOpen, Download, Languages, Trash2 } from "@lucide/vue";
 import { useNavigationTrail } from "../composables/useNavigationTrail";
+import { getAddonBreadcrumbs } from "../modules/registry";
 import { showToast } from "../composables/useToast";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useRoute, useRouter } from "vue-router";
@@ -55,10 +56,13 @@ interface BreadcrumbItem {
   title?: string;
   /** 点击跳转路径（末段不跳转）。 */
   path: string;
+  navigate?: () => void;
 }
 
 /** 设置展示父子层级；后退/前进仍用原始访问历史。 */
 const breadcrumb = computed<BreadcrumbItem[]>(() => {
+  const addonItems = getAddonBreadcrumbs(route.meta.addonModuleId);
+  if (addonItems?.length) return addonItems.map((item) => ({ ...item, path: route.fullPath }));
   if (route.matched.some((record) => record.name === "settings")) {
     const items: BreadcrumbItem[] = [{ path: router.resolve({ name: "settings" }).path, titleKey: "settings.title" }];
     const storagePage = route.name === "settings-storage" || route.name === "settings-storage-cleanup";
@@ -96,9 +100,14 @@ function goCrumb(path: string) {
   void router.push(path);
 }
 
-/** 有可退历史时优先 router.back()（保留内容列表滚动位置），否则回退到 backPath。 */
+const addonParent = computed(() => {
+  const items = getAddonBreadcrumbs(route.meta.addonModuleId);
+  return items && items.length > 1 ? items[items.length - 2] : undefined;
+});
+const canGoBack = computed(() => addonParent.value ? Boolean(addonParent.value.navigate) : canBack.value);
 function goBack() {
-  if (canBack.value) router.back();
+  if (addonParent.value) addonParent.value.navigate?.();
+  else if (canBack.value) router.back();
 }
 
 interface SearchItem { id: "translation" | "download" | "storage" | "storage-cleanup"; icon: typeof Languages; terms: string[]; }
@@ -195,14 +204,14 @@ function close() {
 <template>
   <header class="titlebar" @pointerdown="startWindowDrag">
     <div class="titlebar__left">
-      <button class="titlebar__back" :disabled="!canBack" :title="t('titlebar.back')" :aria-label="t('titlebar.back')" @click="goBack"><ArrowLeft :size="18" /></button>
+      <button class="titlebar__back" :disabled="!canGoBack" :title="t('titlebar.back')" :aria-label="t('titlebar.back')" @click="goBack"><ArrowLeft :size="18" /></button>
       <button class="titlebar__back" :disabled="!canForward" :title="t('titlebar.forward')" :aria-label="t('titlebar.forward')" @click="router.forward()"><ArrowRight :size="18" /></button>
       <nav v-if="breadcrumb.length" class="titlebar__crumbs">
         <template v-for="(crumb, index) in breadcrumb" :key="`${index}-${crumb.path}`">
           <button
             v-if="index < breadcrumb.length - 1"
             class="titlebar__crumb"
-            @click="goCrumb(crumb.path)"
+            @click="crumb.navigate ? crumb.navigate() : goCrumb(crumb.path)"
           >
             {{ crumbText(crumb) }}
           </button>

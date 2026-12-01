@@ -16,8 +16,12 @@ pub struct ArchiveView {
 impl ArchiveView {
     /// 解包 ZIP 到临时目录，并建立文件索引。
     pub fn from_zip(path: &Path) -> Result<Self, LipError> {
+        Self::from_zip_file(File::open(path)?)
+    }
+
+    pub(super) fn from_zip_file(file: File) -> Result<Self, LipError> {
         let temp = tempfile::Builder::new().prefix("copper-lip-archive").tempdir().map_err(LipError::Io)?;
-        extract_zip(path, temp.path())?;
+        extract_zip_file(file, temp.path())?;
         let files = collect_files(temp.path())?;
         Ok(Self { root: temp.path().to_path_buf(), temporary: Some(temp), files })
     }
@@ -74,7 +78,10 @@ fn collect_files(root: &Path) -> Result<Vec<String>, LipError> {
 
 /// 受限解包：拒绝绝对路径、盘符、.. 段和符号链接，绝不写到 dest 之外。
 pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), LipError> {
-    let file = File::open(zip_path).map_err(LipError::Io)?;
+    extract_zip_file(File::open(zip_path)?, dest)
+}
+
+fn extract_zip_file(file: File, dest: &Path) -> Result<(), LipError> {
     let mut archive = zip::ZipArchive::new(file).map_err(|error| LipError::Archive(format!("invalid zip: {error}")))?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| LipError::Archive(error.to_string()))?;

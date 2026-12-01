@@ -132,6 +132,21 @@ fn android_id_allowed(id: &str) -> bool {
         || ll_android::parse_mod_id(id).is_some()
 }
 
+/// 把 GitHub 托管的图标地址改写为当前 GitHub 代理候选链的首选线路。
+///
+/// 图标由 WebView 直接加载，绕过内核网络栈；直连 `raw.githubusercontent.com` 在部分网络下
+/// 会被重置。缓存里保存原始地址，每次响应时按当前代理设置改写，切换代理或节点立即生效；
+/// 非 GitHub 地址（如 forgecdn）原样保留。
+fn proxy_icons(kernel: &KernelContext, items: &mut [ContentItem]) {
+    for item in items {
+        if let Some(url) = item.icon_url.as_deref() {
+            if let Some(first) = kernel.github_proxy().candidates_for(url).into_iter().next() {
+                item.icon_url = Some(first);
+            }
+        }
+    }
+}
+
 /// LL 模组列表：安卓走 LeviModHub 目录，桌面走 lipr 索引导。
 async fn ll_list(
     kernel: &KernelContext,
@@ -180,7 +195,9 @@ impl ContentDownloadModule {
             query
         };
         let key = metadata_key(kernel,"list-project-class-v1",&serde_json::to_string(query)?);
-        crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await
+        let mut page: ContentListPage = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await?;
+        proxy_icons(kernel, &mut page.items);
+        Ok(page)
     }
     async fn list_uncached(kernel:&KernelContext,query:&ContentListQuery)->Result<ContentListPage,KernelError>{
         let source = query.source.as_deref();
@@ -292,7 +309,9 @@ impl ContentDownloadModule {
             "detail"
         };
         let key = metadata_key(kernel, kind, id);
-        crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await
+        let mut detail: ContentDetail = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?;
+        proxy_icons(kernel, std::slice::from_mut(&mut detail.item));
+        Ok(detail)
     }
     async fn detail_uncached(kernel:&KernelContext,id:&str)->Result<ContentDetail,KernelError>{
         if let Some(cf_id) = id.strip_prefix("cf:") {
@@ -463,7 +482,8 @@ impl ContentDownloadModule {
 
         let opts = DownloadOptions {
             filename: file.filename.clone().into(),
-            resume: true,
+            // Without a provider digest, stale partial bytes cannot prove provenance.
+            resume: receipt_input(&file, false).is_none() || file.sha256.is_some(),
             expected_sha256: file.sha256.clone(),
             ..Default::default()
         };
@@ -545,7 +565,11 @@ impl ContentDownloadModule {
         dir: Option<&str>,
         cancel: &crate::modules::lip::Cancel,
     ) -> LipInstallOutcome {
-        let sink = lip_progress_sink(kernel.db().clone(), kernel.events().clone(), operation_id.to_string());
+        let db = kernel.db().clone();
+        let sink = lip_progress_sink(db.clone(), kernel.events().clone(), operation_id.to_string())
+            .with_receipts(move |target, tree, url, sha256| {
+                write_source_receipt(&db, target, tree, &RemoteSource { url: url.to_owned(), sha256: sha256.to_owned() });
+            });
         // 排队：同一实例串行、跨实例按下载中心的「同时下载」并行。排到之前就把状态
         // 告诉界面，否则用户只看到一条 0% 不动的记录。
         let queue_dest = lip_install::resolve_target_dir(kernel, dir)
@@ -711,7 +735,7 @@ async fn enqueue_ll_android(
     let api_url = ll_android::github_asset_api(&file, kernel.github_proxy()).await;
     let mut opts = DownloadOptions {
         filename: file.filename.clone().into(),
-        resume: true,
+        resume: receipt_input(&file, true).is_none() || file.sha256.is_some(),
         expected_sha256: file.sha256.clone(),
         ..Default::default()
     };
@@ -731,6 +755,7 @@ async fn enqueue_ll_android(
         staging.to_string_lossy().as_ref(),
         file.size,
         file.game_versions.clone(),
+        receipt_input(&file, true),
         task_id,
     )?;
     reconcile_after_enqueue(kernel, task_id);
@@ -1123,6 +1148,13 @@ crate::services::database::Migration {
     sql: "ALTER TABLE module_content_download_record ADD COLUMN content_id TEXT;
           UPDATE module_content_download_record SET content_id = id WHERE content_id IS NULL;",
 },
+crate::services::database::Migration {
+    version: 9,
+    name: "content_download_source_receipt",
+    sql: "CREATE TABLE IF NOT EXISTS module_content_source_receipt (
+        path TEXT PRIMARY KEY NOT NULL, tree_sha256 TEXT NOT NULL,
+        url TEXT NOT NULL, archive_sha256 TEXT NOT NULL);",
+},
 ];
 
 /// 安卓模组记录的附加信息（`target` 列内容；下载完成钩子据此解包落位）。
@@ -1147,6 +1179,8 @@ struct AndroidModPending {
     release_version: String,
     /// 该发布声明的 MC 版本（写回规范化 manifest）。
     game_versions: Vec<String>,
+    #[serde(default)]
+    remote: Option<ReceiptInput>,
 }
 
 pub fn records(kernel: &KernelContext) -> Result<Vec<ContentDownloadRecord>, KernelError> {
@@ -1296,6 +1330,7 @@ fn record_ll_android_download(
     archive: &str,
     size_bytes: u64,
     game_versions: Vec<String>,
+    remote: Option<ReceiptInput>,
     task_id: u64,
 ) -> Result<(), KernelError> {
     let operation_id = format!("content-job:{}", uuid::Uuid::new_v4());
@@ -1308,6 +1343,7 @@ fn record_ll_android_download(
         author: item.author.clone().unwrap_or_default(),
         release_version: release_version.to_string(),
         game_versions,
+        remote,
     };
     let target = serde_json::to_string(&PendingInstall::Llp(pending))?;
     let now = chrono_now();
@@ -1487,6 +1523,132 @@ fn update_lip_record(
     })
 }
 
+pub(crate) struct SourceReceipt {
+    pub tree_sha256: String,
+    pub remote: copper_native_module_protocol::instance_source::RemoteSource,
+}
+
+pub(crate) fn instance_source_receipts(kernel: &KernelContext, instance: &std::path::Path) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
+    kernel.db().with_conn(|conn| {
+        let prefix = format!("{}{}", instance.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        let mut statement = conn.prepare(
+            "SELECT path, tree_sha256, url, archive_sha256 FROM module_content_source_receipt
+             WHERE substr(path, 1, length(?1)) = ?1",
+        )?;
+        let rows = statement.query_map([prefix], |row| {
+            Ok((PathBuf::from(row.get::<_, String>(0)?), SourceReceipt {
+                tree_sha256: row.get(1)?,
+                remote: copper_native_module_protocol::instance_source::RemoteSource {
+                    url: row.get(2)?, sha256: row.get(3)?,
+                },
+            }))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(KernelError::from)
+    })
+}
+
+/// Use the receipt primary key for publish checks instead of walking the instance's receipts.
+pub(crate) fn instance_source_selected_receipts(
+    kernel: &KernelContext, paths: &[PathBuf], deadline: std::time::Instant,
+) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
+    if paths.is_empty() { return Ok(std::collections::HashMap::new()); }
+    kernel.db().with_conn(|conn| {
+        let mut statement = conn.prepare_cached(
+            "SELECT tree_sha256, url, archive_sha256 FROM module_content_source_receipt WHERE path = ?1",
+        )?;
+        let mut receipts = std::collections::HashMap::new();
+        for path in paths {
+            if std::time::Instant::now() >= deadline { break; }
+            let Some(path_text) = path.to_str() else { continue; };
+            let mut rows = statement.query([path_text])?;
+            if let Some(row) = rows.next()? {
+                receipts.insert(path.clone(), SourceReceipt {
+                    tree_sha256: row.get(0)?,
+                    remote: RemoteSource { url: row.get(1)?, sha256: row.get(2)? },
+                });
+            }
+        }
+        Ok(receipts)
+    })
+}
+
+pub(crate) fn instance_source_preview_records(
+    kernel: &KernelContext, instance: &std::path::Path,
+) -> Result<Vec<(PathBuf, Option<String>)>, KernelError> {
+    kernel.db().with_conn(|conn| {
+        let prefix = format!("{}{}", instance.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        // Receipts use a canonical path; download records may use ordinary Windows paths.
+        #[cfg(windows)]
+        let ordinary = prefix.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}"))
+            .or_else(|| prefix.strip_prefix(r"\\?\").map(str::to_owned));
+        #[cfg(not(windows))]
+        let ordinary: Option<String> = None;
+        let collation = if cfg!(windows) { "NOCASE" } else { "BINARY" };
+        let sql = format!(
+            "SELECT dest, name FROM module_content_download_record
+             WHERE state = 'installed' AND (substr(dest, 1, length(?1)) = ?1 COLLATE {collation}
+                OR substr(dest, 1, length(?2)) = ?2 COLLATE {collation})
+             UNION
+             SELECT path, NULL FROM module_content_source_receipt
+             WHERE substr(path, 1, length(?1)) = ?1 COLLATE {collation}
+             ORDER BY 1, 2 DESC"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params![prefix, ordinary], |row| {
+            Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(KernelError::from)
+    })
+}
+
+type RemoteSource = copper_native_module_protocol::instance_source::RemoteSource;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ReceiptInput {
+    url: String,
+    expected_sha256: Option<String>,
+}
+
+fn receipt_input(file: &ContentFile, github: bool) -> Option<ReceiptInput> {
+    let url = reqwest::Url::parse(&file.download_url).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() || url.port().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    let valid_url = if github {
+        host == "github.com" && fixed_github_release(&url)
+    } else {
+        host == "forgecdn.net" || host.ends_with(".forgecdn.net")
+    };
+    if !valid_url { return None; }
+    let expected_sha256 = file.sha256.as_ref().map(|value| value.to_ascii_lowercase())
+        .filter(|sha256| sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(ReceiptInput { url: url.to_string(), expected_sha256 })
+}
+
+pub(crate) fn fixed_github_release(url: &reqwest::Url) -> bool {
+    let Some(segments) = url.path_segments() else { return false; };
+    matches!(segments.collect::<Vec<_>>().as_slice(), [owner, repo, "releases", "download", tag, asset]
+        if !owner.is_empty() && !repo.is_empty() && !asset.is_empty() && !tag.is_empty() && !tag.eq_ignore_ascii_case("latest"))
+}
+
+fn write_source_receipt(db: &DatabaseService, landed: &std::path::Path, tree: &str, remote: &RemoteSource) {
+    let Ok(canonical) = landed.canonicalize() else { return; };
+    if let Err(error) = db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO module_content_source_receipt (path, tree_sha256, url, archive_sha256)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET tree_sha256=excluded.tree_sha256,
+               url=excluded.url, archive_sha256=excluded.archive_sha256",
+            rusqlite::params![canonical.to_string_lossy(), tree, remote.url, remote.sha256],
+        )?;
+        Ok::<_, KernelError>(())
+    }) {
+        log::warn!("[content-download] could not persist source receipt: {error}");
+    }
+}
+
 /// 记录一次 CF 下载投递。
 ///
 /// `install` 落点还要把「投递时冻结的内容根」写进 `target` 列，供下载完成
@@ -1510,14 +1672,14 @@ fn record_download(
                 filename: file.filename.clone(),
                 content_type: item.content_type.clone(),
                 roots: roots.clone(),
+                remote: receipt_input(file, false),
             };
             Some(serde_json::to_string(&PendingInstall::Content(info))?)
         }
         // 纯下载无落位动作；LL 模组由 `enqueue_ll_android` 自行记录。
-        // 光影包直接下到最终路径，没有解包步骤，因此不需要 pending install。
-        PlacementKind::DownloadOnly { .. }
-        | PlacementKind::ShaderPack { .. }
-        | PlacementKind::LlpMod { .. } => None,
+        PlacementKind::ShaderPack { .. } => receipt_input(file, false)
+            .map(|remote| serde_json::to_string(&PendingInstall::Shader(remote))).transpose()?,
+        PlacementKind::DownloadOnly { .. } | PlacementKind::LlpMod { .. } => None,
     };
     record_download_inner(
         kernel,
@@ -1641,6 +1803,14 @@ fn apply_download_status(
                     install_staged_content(db, events, pending);
                     return;
                 }
+                Some(PendingInstall::Shader(input)) => {
+                    let path = std::path::Path::new(task_dest);
+                    if let Some((tree, sha256)) = crate::registry::instance_source::installed_file_evidence(path) {
+                        if input.expected_sha256.as_ref().is_none_or(|expected| expected == &sha256) {
+                            write_source_receipt(db, path, &tree, &RemoteSource { url: input.url, sha256 });
+                        }
+                    }
+                }
                 None => {}
             }
             // 没有待落位信息却仍是 install 投递、且暂存归档还在：说明落位钩子
@@ -1729,6 +1899,7 @@ enum PendingInstall {
     Llp(AndroidModPending),
     /// CF 内容：解包后按后缀名 / manifest 落位到版本内容根。
     Content(ContentPending),
+    Shader(ReceiptInput),
 }
 
 /// CF 内容的待落位信息。
@@ -1750,6 +1921,8 @@ struct ContentPending {
     content_type: String,
     /// 投递时冻结的内容根，安装钩子直接用它落位。
     roots: install_target::ContentRootsView,
+    #[serde(default)]
+    remote: Option<ReceiptInput>,
 }
 
 /// 读取并清空某个任务的待落位信息。
@@ -1810,12 +1983,13 @@ fn install_staged_content(
         return;
     }
     let outcome = match install_target::classify(&pending.filename) {
-        Some(ext) => install_target::install_staged(
+        Some(ext) => install_target::install_staged_with_evidence(
             &archive,
             ext,
             &pending.content_type,
             &roots,
             &install_target::dir_name_hint(&pending.filename),
+            pending.remote.as_ref(),
         ),
         // 后缀名在投递时已分类过；到这里变成「不认识」说明文件名被改过，
         // 属异常，直接失败而不是猜一个目录硬塞。
@@ -1825,7 +1999,10 @@ fn install_staged_content(
         ))),
     };
     match outcome {
-        Ok(landed) => {
+        Ok((landed, evidence)) => {
+            if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
+                write_source_receipt(db, &landed, &tree, &RemoteSource { url: input.url.clone(), sha256 });
+            }
             mark_record_state_by_id(db, &pending.item_id, "installed", None);
             let _ = set_record_dest(db, &pending.item_id, &landed.to_string_lossy());
             events.publish(
@@ -1885,8 +2062,11 @@ fn install_ll_android_mod(
         minecraft_versions: pending.game_versions.clone(),
     };
 
-    match ll_android::install_archive(&archive, &mod_dir, &display) {
-        Ok(()) => {
+    match ll_android::install_archive_with_evidence(&archive, &mod_dir, &display, pending.remote.as_ref()) {
+        Ok(evidence) => {
+            if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
+                write_source_receipt(db, &mod_dir, &tree, &RemoteSource { url: input.url.clone(), sha256 });
+            }
             let _ = std::fs::remove_file(&archive);
             mark_record_state_by_id(
                 db,

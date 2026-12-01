@@ -95,6 +95,7 @@
                 <data android:pathPattern=".*\\.mctemplate" />
                 <data android:pathPattern=".*\\.cglm" />
                 <data android:pathPattern=".*\\.cgl" />
+                <data android:pathPattern=".*\\.bepack" />
             </intent-filter>
             
             <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->

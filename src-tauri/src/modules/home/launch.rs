@@ -135,6 +135,22 @@ fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
     }
 }
 
+/// Android 的快速进入激活 URI。
+///
+/// 世界与 Windows 共用官方深链 `minecraft://?load=<level id>`（level id 即世界文件夹名）；
+/// 服务器沿用已有的 `minecraft://connect/?serverUrl=..&serverPort=..`。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn android_activation_uri(target: &QuickPlayTarget) -> Result<String, KernelError> {
+    match target {
+        QuickPlayTarget::Singleplayer(_) => quick_play_arg(target),
+        QuickPlayTarget::Multiplayer(server) => {
+            let (address, port) = server.rsplit_once(':').ok_or_else(|| KernelError::InvalidArgument("服务器地址无效".into()))?;
+            let port = port.parse::<u16>().map_err(|_| KernelError::InvalidArgument("服务器端口无效".into()))?;
+            crate::platform::android::minecraft_connect_uri(address.trim_matches(['[', ']']), port)
+        }
+    }
+}
+
 /// RFC 3986 查询串编码：只保留 unreserved 字符，其余按 UTF-8 字节转义。
 ///
 /// 不引第三方 crate：这里只需要「不把 `&`、`=`、`?`、空格和非 ASCII
@@ -578,7 +594,8 @@ pub fn launch_game_with_quick_play(
 #[cfg(test)]
 mod quick_play_tests {
     use super::{
-        percent_encode_uri_component, quick_play_arg, quick_play_server_target, QuickPlayTarget,
+        android_activation_uri, percent_encode_uri_component, quick_play_arg, quick_play_server_target,
+        QuickPlayTarget,
     };
 
     #[test]
@@ -610,6 +627,20 @@ mod quick_play_tests {
             quick_play_arg(&QuickPlayTarget::Singleplayer("空岛世界".into())).unwrap(),
             "minecraft://?load=%E7%A9%BA%E5%B2%9B%E4%B8%96%E7%95%8C"
         );
+    }
+
+    #[test]
+    fn android_activation_uri_covers_world_and_server() {
+        assert_eq!(
+            android_activation_uri(&QuickPlayTarget::Singleplayer("-90wbxtcYxg=".into())).unwrap(),
+            "minecraft://?load=-90wbxtcYxg%3D"
+        );
+        assert_eq!(
+            android_activation_uri(&QuickPlayTarget::Multiplayer("play.example.com:19132".into())).unwrap(),
+            "minecraft://connect/?serverUrl=play.example.com&serverPort=19132"
+        );
+        assert!(android_activation_uri(&QuickPlayTarget::Singleplayer("  ".into())).is_err());
+        assert!(android_activation_uri(&QuickPlayTarget::Multiplayer("host-without-port".into())).is_err());
     }
 
     #[test]
@@ -944,22 +975,13 @@ fn launch_android(
             crate::modules::game_download::apk::BASE_APK
         )));
     }
-    let connect = match quick_play {
-        Some(QuickPlayTarget::Multiplayer(target)) => {
-            let (address, port) = target.rsplit_once(':').ok_or_else(|| KernelError::InvalidArgument("服务器地址无效".into()))?;
-            Some((address.trim_matches(['[', ']']), port.parse::<u16>().map_err(|_| KernelError::InvalidArgument("服务器端口无效".into()))?))
-        }
-        Some(QuickPlayTarget::Singleplayer(_)) => {
-            return Err(KernelError::InvalidArgument("Android 仅支持服务器快速进入".into()));
-        }
-        None => None,
-    };
-    crate::platform::android::request_prepare_with_connect(
+    let activation = quick_play.map(android_activation_uri).transpose()?;
+    crate::platform::android::request_prepare_with_activation(
         &ctx.events,
         name,
         &android.package_name,
         android.version_name.as_str(),
-        connect,
+        activation.as_deref(),
     )?;
     // 启动请求已交给 Java 宿主，无需广播进程运行状态。
     Ok(LaunchOutcome::Spawned)

@@ -254,6 +254,18 @@ impl NativeGrants {
         Ok(json!({"path": path, "kind": kind, "lifetime": lifetime}))
     }
 
+    /// Resolve a live workspace handle without accepting or consuming one-shot file grants.
+    pub(crate) fn resolve_workspace(&self, owner: &str, handle: &str) -> Result<PathBuf, NativeError> {
+        let active = self.active.lock();
+        let grant = live_grant(&active, owner, handle)?;
+        let Scope::Workspace { id } = &grant.scope else { return Err(scope_denied()); };
+        self.connection()?.query_row(
+            "SELECT path FROM workspace_grants WHERE owner = ?1 AND id = ?2",
+            params![owner, id],
+            |row| row.get::<_, String>(0),
+        ).optional().map_err(|_| storage_error())?.map(PathBuf::from).ok_or_else(scope_denied)
+    }
+
     pub(crate) async fn dispatch_host_request(
         &self,
         module_id: &str,
@@ -678,6 +690,26 @@ mod tests {
         let missing = grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Workspace, || Ok(())).unwrap();
         std::fs::remove_dir(folder).unwrap();
         assert!(grants.resolve(OWNER, &missing.handle).is_err());
+    }
+
+    #[test]
+    fn project_folder_workspace_lookup_requires_a_live_owner_bound_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        std::fs::create_dir(&folder).unwrap();
+        let grants = NativeGrants::new(root.path().to_owned());
+        let once = grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Once, || Ok(())).unwrap();
+        let workspace = grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Workspace, || Ok(())).unwrap();
+        assert!(grants.resolve_workspace(OWNER, &once.handle).is_err());
+        assert!(grants.resolve(OWNER, &once.handle).is_ok(), "a denied lookup must not consume the one-shot grant");
+        assert!(grants.resolve_workspace(OTHER, &workspace.handle).is_err());
+        assert!(grants.resolve_workspace(OWNER, workspace.workspace_id.as_deref().unwrap()).is_err());
+        assert_eq!(grants.resolve_workspace(OWNER, &workspace.handle).unwrap(), folder.canonicalize().unwrap());
+        grants.active.lock().get_mut(&workspace.handle).unwrap().expires = Instant::now();
+        assert!(grants.resolve_workspace(OWNER, &workspace.handle).is_err());
+        let refreshed = grants.list_workspaces(OWNER, || Ok(())).unwrap().pop().unwrap();
+        grants.revoke_scope(OWNER, &refreshed.handle, || Ok(())).unwrap();
+        assert!(grants.resolve_workspace(OWNER, &refreshed.handle).is_err());
     }
 
     #[test]

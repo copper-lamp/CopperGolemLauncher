@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +50,13 @@ fn bytes_label(done: u64, total: Option<u64>) -> String {
 /// 原版 lip 的 GitTreeSource 就是这样工作的：只列举文件树，等到真正放置某个文件
 /// 时才按 object id 取 blob，而不是整仓下载 zip。
 enum AssetSource<'a> {
-    Archive(&'a ArchiveView),
+    /// `root` 是包内容在档案中的根目录（相对路径，空串表示档案根）。
+    ///
+    /// lip.toml 规范里 place 的 src 就是「档案中的路径」：zip / mcmod 资产的根永远是 zip 根，
+    /// 不能因为所有条目恰好在同一个顶层目录下就剥掉它（Lamium 这类只含 `Lamium/` 的 release zip
+    /// 会因此只剩一个 `.dll`）。只有 self 资产在清单位于外壳目录（GitHub 源码归档的
+    /// `<repo>-<ref>/`）时，才以清单所在目录为根。
+    Archive { view: &'a ArchiveView, root: String },
     Tree(GitTreeSource),
 }
 
@@ -64,7 +70,7 @@ struct GitTreeSource {
 impl<'a> AssetSource<'a> {
     fn files(&self) -> Vec<String> {
         match self {
-            AssetSource::Archive(view) => view.files().to_vec(),
+            AssetSource::Archive { view, .. } => view.files().to_vec(),
             AssetSource::Tree(tree) => tree
                 .tree
                 .entries
@@ -75,9 +81,9 @@ impl<'a> AssetSource<'a> {
         }
     }
 
-    fn strip(&self) -> String {
+    fn root(&self) -> String {
         match self {
-            AssetSource::Archive(view) => common_prefix(view.files()),
+            AssetSource::Archive { root, .. } => root.clone(),
             // 文件树路径本身就以仓库根为基准，不像 zip 那样带一层仓库目录。
             AssetSource::Tree(_) => String::new(),
         }
@@ -113,7 +119,7 @@ impl<'a> AssetSource<'a> {
 
     fn read(&self, path: &str) -> Result<Vec<u8>, LipError> {
         match self {
-            AssetSource::Archive(view) => view.read(path),
+            AssetSource::Archive { view, .. } => view.read(path),
             AssetSource::Tree(tree) => tree
                 .tree
                 .entries
@@ -123,6 +129,20 @@ impl<'a> AssetSource<'a> {
                 .ok_or_else(|| LipError::Archive(format!("cannot read {path}: blob not fetched"))),
         }
     }
+}
+
+struct Receipt {
+    target: PathBuf,
+    tree: String,
+    url: String,
+    sha256: String,
+}
+
+fn is_fixed_mod_asset(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https"
+        && url.host_str() == Some("github.com") && url.username().is_empty()
+        && url.password().is_none() && url.port().is_none() && url.query().is_none()
+        && url.fragment().is_none() && crate::modules::content_download::fixed_github_release(&url))
 }
 
 pub struct Applier<'a> {
@@ -175,6 +195,7 @@ impl<'a> Applier<'a> {
         // 包内再分两段——下载占 90%，落盘解包占 10%。这样进度条只会向前走，
         // 且百分比来自真实字节数与真实文件数，不是按时间估的。
         let total_packages = plan.installs.len().max(1) as f64;
+        let mut receipts = Vec::new();
         for (index, item) in plan.installs.iter().enumerate() {
             self.cancel.check()?;
             self.sink.stage("install");
@@ -185,7 +206,7 @@ impl<'a> Applier<'a> {
                 let overall = (base + span * fraction.clamp(0.0, 1.0)) * 100.0;
                 self.sink.progress(&format!("{} {detail}", item.identity), Some(overall));
             };
-            let files = self.install_package(&mut journal, item, &mut owned, &report).await?;
+            let files = self.install_package(&mut journal, item, &mut owned, &report, &mut receipts).await?;
             new_packages.push(InstalledPackage {
                 manifest: item.package.file.clone(),
                 variant: item.variant.clone(),
@@ -215,6 +236,13 @@ impl<'a> Applier<'a> {
         journal.commit()?;
         super::replace_file(&staged, &self.workspace.join(STATE_FILE))?;
         journal.finish(self.workspace)?;
+        if let Some(callback) = &self.sink.1 {
+            for receipt in receipts {
+                if crate::registry::instance_source::installed_pack_digest(&receipt.target).as_deref() == Some(receipt.tree.as_str()) {
+                    callback(&receipt.target, &receipt.tree, &receipt.url, &receipt.sha256);
+                }
+            }
+        }
         self.sink.stage("done");
         Ok(new_state)
     }
@@ -256,6 +284,7 @@ impl<'a> Applier<'a> {
         item: &InstallItem,
         owned: &mut HashMap<String, String>,
         report: &(dyn Fn(f64, &str) + Sync),
+        receipts: &mut Vec<Receipt>,
     ) -> Result<Vec<String>, LipError> {
         let key = item.identity.to_ascii_lowercase();
         self.run_hooks_files(journal, &item.entry.hooks.pre_install, item).await?;
@@ -266,7 +295,7 @@ impl<'a> Applier<'a> {
             match asset {
                 Asset::SelfArchive { place } => {
                     let mut source = match item.package.archive.as_ref() {
-                        Some(archive) => AssetSource::Archive(archive),
+                        Some(archive) => AssetSource::Archive { view: archive, root: super::remote::manifest_root(archive).unwrap_or_default() },
                         None => {
                             let commit = item
                                 .package
@@ -286,25 +315,55 @@ impl<'a> Applier<'a> {
                 }
                 Asset::Zip { urls, place } => {
                     self.sink.log(format!("下载 {} 的归档 asset", item.identity));
-                    let temp = self.client.cache_dir().join(format!("asset-{}.zip", short_hash(&format!("{}-{}", item.identity, urls.join(",")))));
+                    let work = tempfile::tempdir_in(self.client.cache_dir())?;
+                    let temp = work.path().join("asset.zip");
                     let downloader = byte_reporter(report);
-                    self.client.download_zip(urls, &temp, self.cancel, Some(&downloader)).await?;
-                    let archive = ArchiveView::from_zip(&temp)?;
-                    let mut source = AssetSource::Archive(&archive);
+                    let url = self.client.download_zip_source(urls, &temp, self.cancel, Some(&downloader)).await?;
+                    let receipt_target = match place.as_slice() {
+                        [entry] if entry.src.is_empty() => {
+                            let dest = entry.dest.trim_end_matches('/');
+                            dest.strip_prefix("mods/").filter(|name| copper_native_module_protocol::instance_source::portable_segment(name))
+                                .map(|_| self.workspace.join(dest))
+                        }
+                        _ => None,
+                    };
+                    let frozen = (receipt_target.is_some() && self.sink.1.is_some() && item.entry.assets.len() == 1 && is_fixed_mod_asset(&url))
+                        .then(|| crate::registry::instance_source::snapshot_archive(&temp, None)).flatten();
+                    let (archive, digest) = match frozen {
+                        Some((file, digest)) => (ArchiveView::from_zip_file(file)?, Some(digest)),
+                        None => (ArchiveView::from_zip(&temp)?, None),
+                    };
+                    if let (Some(target), Some(sha256)) = (receipt_target, digest) {
+                        if let Some(tree) = crate::registry::instance_source::installed_pack_digest(archive.root()) {
+                            receipts.push(Receipt { target, tree, url, sha256 });
+                        }
+                    }
+                    let mut source = AssetSource::Archive { view: &archive, root: String::new() };
                     written.extend(self.place_archive(journal, &mut source, place, &item.entry.preserve, &key, owned, report).await?);
                 }
                 Asset::Mcmod { urls } => {
                     self.sink.log(format!("下载 {} 的 mcmod", item.identity));
-                    let temp = self.client.cache_dir().join(format!("mcmod-{}.zip", short_hash(&format!("{}-{}", item.identity, urls.join(",")))));
+                    let work = tempfile::tempdir_in(self.client.cache_dir())?;
+                    let temp = work.path().join("mcmod.zip");
                     let downloader = byte_reporter(report);
-                    self.client.download_zip(urls, &temp, self.cancel, Some(&downloader)).await?;
-                    let archive = ArchiveView::from_zip(&temp)?;
+                    let url = self.client.download_zip_source(urls, &temp, self.cancel, Some(&downloader)).await?;
+                    let frozen = (self.sink.1.is_some() && item.entry.assets.len() == 1 && is_fixed_mod_asset(&url))
+                        .then(|| crate::registry::instance_source::snapshot_archive(&temp, None)).flatten();
+                    let (archive, digest) = match frozen {
+                        Some((file, digest)) => (ArchiveView::from_zip_file(file)?, Some(digest)),
+                        None => (ArchiveView::from_zip(&temp)?, None),
+                    };
                     let name = inspect_mcmod_name(&archive)?;
+                    if let Some(sha256) = digest {
+                        if let Some(tree) = crate::registry::instance_source::installed_pack_digest(archive.root()) {
+                            receipts.push(Receipt { target: self.workspace.join("mods").join(&name), tree, url, sha256 });
+                        }
+                    }
                     if self.workspace.join("mods").is_symlink() {
                         return Err(LipError::Conflict("workspace mods is a symlink; refusing to write mods".into()));
                     }
                     let dest = format!("mods/{name}/");
-                    let mut source = AssetSource::Archive(&archive);
+                    let mut source = AssetSource::Archive { view: &archive, root: String::new() };
                     written.extend(self.place_archive(journal, &mut source, &[Place { src: String::new(), dest }], &item.entry.preserve, &key, owned, report).await?);
                 }
             }
@@ -330,46 +389,10 @@ impl<'a> Applier<'a> {
         let files = source.files();
         let total_files = files.len().max(1) as f64;
         let mut processed = 0usize;
-        let strip = source.strip();
+        let root = source.root();
         for item in place {
             self.cancel.check()?;
-            let matches: Vec<(String, String)> = if item.src.is_empty() || item.src.ends_with('/') {
-                let prefix = item.src.trim_end_matches('/');
-                let mut out = Vec::new();
-                for file in &files {
-                    let logical = strip_prefix(&file, &strip);
-                    let relative = if prefix.is_empty() { logical } else { match logical.strip_prefix(prefix) { Some(rest) => rest.trim_start_matches('/'), None => continue } };
-                    if relative.is_empty() {
-                        continue;
-                    }
-                    out.push((file.clone(), join(&item.dest, relative)));
-                }
-                out
-            } else if item.src.contains(['*', '?', '[']) {
-                let fixed = archive::glob_static_prefix(&item.src);
-                let mut out = Vec::new();
-                for file in &files {
-                    let logical = strip_prefix(&file, &strip);
-                    if !archive::glob_match(&item.src, logical) {
-                        continue;
-                    }
-                    let relative = logical.strip_prefix(&fixed).unwrap_or(logical).trim_start_matches('/');
-                    if relative.is_empty() {
-                        continue;
-                    }
-                    out.push((file.clone(), join(&item.dest, relative)));
-                }
-                out
-            } else {
-                let mut out = Vec::new();
-                for file in &files {
-                    let logical = strip_prefix(&file, &strip);
-                    if logical == item.src {
-                        out.push((file.clone(), item.dest.clone()));
-                    }
-                }
-                out
-            };
+            let matches = placement_matches(&files, &root, item);
             if matches.is_empty() {
                 return Err(LipError::Archive(format!("asset source {:?} matched nothing", item.src)));
             }
@@ -523,12 +546,13 @@ fn purge_targets(workspace: &Path, pattern: &str) -> Result<Vec<String>, LipErro
     Ok(out)
 }
 
+/// 读取 mcmod 的模组名。规范要求 LeviLamina 的 manifest.json 位于档案根目录：
+/// 整个档案原样解到 `mods/<name>/`，manifest 不在根上就装不出可识别的模组，必须在落盘前失败。
 pub(crate) fn inspect_mcmod_name(archive: &ArchiveView) -> Result<String, LipError> {
-    let candidates: Vec<&String> = archive.files().iter().filter(|file| file.as_str() == "manifest.json" || file.ends_with("/manifest.json") || file.ends_with("pack_manifest.json")).collect();
-    let Some(path) = candidates.first() else {
-        return Err(LipError::Archive("mcmod archive has no manifest.json".into()));
-    };
-    let bytes = archive.read(path)?;
+    if !archive.contains_file("manifest.json") {
+        return Err(LipError::Archive("mcmod archive has no manifest.json at its root".into()));
+    }
+    let bytes = archive.read("manifest.json")?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| LipError::Archive(format!("mcmod manifest.json: {error}")))?;
     let header = json.get("header").unwrap_or(&json);
     let name = header.get("name").and_then(|value| value.as_str()).unwrap_or_default();
@@ -539,22 +563,47 @@ pub(crate) fn inspect_mcmod_name(archive: &ArchiveView) -> Result<String, LipErr
     Ok(name.to_string())
 }
 
-fn common_prefix(files: &[String]) -> String {
-    let Some(first) = files.first() else { return String::new() };
-    let Some((head, _)) = first.split_once('/') else { return String::new() };
-    if files.iter().all(|file| file.starts_with(&format!("{head}/"))) {
-        head.to_string()
+/// 按 lip.toml 的三种 place 形式，把档案文件映射到工作区相对路径。
+///
+/// `files` 是档案内的原始路径，`root` 是包内容的根目录（不在根目录下的文件不参与匹配）。
+/// 返回 (档案原始路径, 工作区目标路径)。所有前缀比较都按完整路径段进行，
+/// `Lamium/` 不会命中 `Lamium.dll`。
+fn placement_matches(files: &[String], root: &str, item: &Place) -> Vec<(String, String)> {
+    let logical_files = files.iter().filter_map(|file| {
+        let logical = if root.is_empty() { Some(file.as_str()) } else { file.strip_prefix(root).and_then(|rest| rest.strip_prefix('/')) };
+        logical.filter(|logical| !logical.is_empty()).map(|logical| (file, logical))
+    });
+    let mut out = Vec::new();
+    if item.src.is_empty() || item.src.ends_with('/') {
+        // 目录形式：src 下的每个文件按相对 src 的路径写到 dest 下。
+        let prefix = item.src.trim_end_matches('/');
+        for (file, logical) in logical_files {
+            let relative = if prefix.is_empty() { Some(logical) } else { logical.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')) };
+            if let Some(relative) = relative.filter(|relative| !relative.is_empty()) {
+                out.push((file.clone(), join(&item.dest, relative)));
+            }
+        }
+    } else if item.src.contains(['*', '?', '[']) {
+        // glob 形式：保留相对「首个通配符之前的固定段」的路径。
+        let fixed = archive::glob_static_prefix(&item.src);
+        for (file, logical) in logical_files {
+            if !archive::glob_match(&item.src, logical) {
+                continue;
+            }
+            let relative = if fixed.is_empty() { Some(logical) } else { logical.strip_prefix(fixed.as_str()).and_then(|rest| rest.strip_prefix('/')) };
+            if let Some(relative) = relative.filter(|relative| !relative.is_empty()) {
+                out.push((file.clone(), join(&item.dest, relative)));
+            }
+        }
     } else {
-        String::new()
+        // 文件形式：精确匹配一个文件。
+        for (file, logical) in logical_files {
+            if logical == item.src {
+                out.push((file.clone(), item.dest.clone()));
+            }
+        }
     }
-}
-
-fn strip_prefix<'a>(file: &'a str, prefix: &str) -> &'a str {
-    if prefix.is_empty() {
-        file
-    } else {
-        file.strip_prefix(&format!("{prefix}/")).unwrap_or(file)
-    }
+    out
 }
 
 fn join(dest: &str, relative: &str) -> String {
@@ -789,4 +838,123 @@ pub fn installed_files(state: &State) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lamium-0.4.0-client-windows-x64.zip 的真实布局：所有条目都在 `Lamium/` 下，根目录没有文件。
+    const LAMIUM: &[&str] = &[
+        "Lamium/COPYING",
+        "Lamium/COPYING.LESSER",
+        "Lamium/Lamium.dll",
+        "Lamium/licenses/fmt.txt",
+        "Lamium/licenses/LeviLamina-GPL-3.0.txt",
+        "Lamium/manifest.json",
+        "Lamium/THIRD_PARTY_NOTICES.md",
+    ];
+
+    fn place(src: &str, dest: &str) -> Place {
+        Place { src: src.into(), dest: dest.into() }
+    }
+
+    fn files(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|path| path.to_string()).collect()
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_asset_with_single_top_directory_places_every_file() {
+        let matches = placement_matches(&files(LAMIUM), "", &place("Lamium/", "mods/Lamium/"));
+        let dests: Vec<&str> = matches.iter().map(|(_, dest)| dest.as_str()).collect();
+        assert_eq!(matches.len(), LAMIUM.len());
+        assert!(dests.contains(&"mods/Lamium/Lamium.dll"));
+        assert!(dests.contains(&"mods/Lamium/manifest.json"));
+        assert!(dests.contains(&"mods/Lamium/licenses/fmt.txt"));
+        assert!(!dests.contains(&"mods/Lamium/.dll"));
+    }
+
+    #[test]
+    fn directory_placement_matches_whole_segments_only() {
+        let archive = files(&["Lamium.dll", "LamiumExtra/a.txt", "Lamium/b.txt"]);
+        let matches = placement_matches(&archive, "", &place("Lamium/", "mods/Lamium/"));
+        assert_eq!(matches, vec![("Lamium/b.txt".to_string(), "mods/Lamium/b.txt".to_string())]);
+    }
+
+    #[test]
+    fn package_root_limits_matches_and_glob_keeps_relative_paths() {
+        let archive = files(&["repo-v1/lip.toml", "repo-v1/bin/a.dll", "repo-v1/bin/sub/b.dll", "outside/bin/c.dll"]);
+        let directory = placement_matches(&archive, "repo-v1", &place("bin/", "tools/"));
+        assert_eq!(directory.iter().map(|(_, dest)| dest.as_str()).collect::<Vec<_>>(), vec!["tools/a.dll", "tools/sub/b.dll"]);
+        let glob = placement_matches(&archive, "repo-v1", &place("bin/**/*.dll", "out/"));
+        assert_eq!(glob.iter().map(|(_, dest)| dest.as_str()).collect::<Vec<_>>(), vec!["out/a.dll", "out/sub/b.dll"]);
+        let file = placement_matches(&archive, "repo-v1", &place("bin/a.dll", "a.dll"));
+        assert_eq!(file, vec![("repo-v1/bin/a.dll".to_string(), "a.dll".to_string())]);
+    }
+
+    #[test]
+    fn self_archive_root_is_manifest_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let wrapped = root.path().join("wrapped.zip");
+        write_zip(&wrapped, &[("repo-v1/tooth.json", b"{}"), ("repo-v1/bin/a.dll", b"a")]);
+        assert_eq!(super::super::remote::manifest_root(&ArchiveView::from_zip(&wrapped).unwrap()).as_deref(), Some("repo-v1"));
+        let flat = root.path().join("flat.zip");
+        write_zip(&flat, &[("lip.toml", b""), ("bin/a.dll", b"a")]);
+        assert_eq!(super::super::remote::manifest_root(&ArchiveView::from_zip(&flat).unwrap()).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn mcmod_manifest_must_be_at_archive_root() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("nested.zip");
+        write_zip(&nested, &[("Lamium/manifest.json", br#"{"name":"Lamium"}"#), ("Lamium/Lamium.dll", b"dll")]);
+        assert!(inspect_mcmod_name(&ArchiveView::from_zip(&nested).unwrap()).is_err());
+        let flat = root.path().join("flat.zip");
+        write_zip(&flat, &[("manifest.json", br#"{"name":"Lamium"}"#), ("Lamium.dll", b"dll")]);
+        assert_eq!(inspect_mcmod_name(&ArchiveView::from_zip(&flat).unwrap()).unwrap(), "Lamium");
+    }
+
+    /// 端到端：真实 zip 经 Applier 落盘，模组目录里必须是完整文件而不是一个 `.dll`。
+    #[tokio::test]
+    async fn zip_asset_installs_complete_mod_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("ws");
+        let cache = root.path().join("cache");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let zip_path = root.path().join("Lamium.zip");
+        let entries: Vec<(&str, &[u8])> = LAMIUM.iter().map(|name| (*name, name.as_bytes())).collect();
+        write_zip(&zip_path, &entries);
+        let archive = ArchiveView::from_zip(&zip_path).unwrap();
+
+        let environment = Environment::new("client", "win-x64");
+        let client = RemoteClient::new(cache, None).unwrap();
+        let sink = Sink::noop();
+        let cancel = Cancel::new();
+        let applier = Applier { workspace: &workspace, environment: &environment, client: &client, sink: &sink, cancel: &cancel };
+        let mut journal = Journal::begin(&workspace).unwrap();
+        let mut owned = HashMap::new();
+        let mut source = AssetSource::Archive { view: &archive, root: String::new() };
+        let report = |_: f64, _: &str| {};
+        let written = applier
+            .place_archive(&mut journal, &mut source, &[place("Lamium/", "mods/Lamium/")], &[], "github.com/amatouhake/lamium#client", &mut owned, &report)
+            .await
+            .unwrap();
+
+        assert_eq!(written.len(), LAMIUM.len());
+        assert_eq!(fs::read(workspace.join("mods/Lamium/Lamium.dll")).unwrap(), b"Lamium/Lamium.dll");
+        assert!(workspace.join("mods/Lamium/manifest.json").is_file());
+        assert!(workspace.join("mods/Lamium/licenses/fmt.txt").is_file());
+        assert!(!workspace.join("mods/Lamium/.dll").exists());
+    }
 }

@@ -43,6 +43,7 @@ import CoPage from "../../components/layout/CoPage.vue";
 import TipsRotator from "../../components/TipsRotator.vue";
 import { usePlatform } from "../../composables/usePlatform";
 import { useSettings } from "../../composables/useSettings";
+import { isKernelApiError } from "../../api/core";
 import {
   sourceBadgeLabel,
   sourceBadgeTone,
@@ -61,6 +62,8 @@ import {
 import {
   contentType,
   error,
+  errorKind,
+  type ListErrorKind,
   gameVersion,
   hasLoadedVersions,
   hasMore,
@@ -134,16 +137,38 @@ const SOURCES = computed<Array<{ value: ContentSource | ""; label: string }>>(()
       ],
 );
 
-const TYPES = computed<Array<{ value: ContentType | ""; label: string }>>(() => [
+const ALL_TYPES: Array<{ value: ContentType | ""; label: string }> = [
   { value: "", label: MB_KEY + ".typeAll" },
   { value: "behavior_pack", label: MB_KEY + ".typeBehaviorPack" },
   { value: "texture_pack", label: MB_KEY + ".typeTexturePack" },
-  ...(!source.value || source.value === "curseforge"
-    ? [{ value: "world" as const, label: MB_KEY + ".typeWorld" }]
-    : []),
-  ...(isAndroid.value ? [] : [{ value: "shader" as const, label: MB_KEY + ".typeShader" }]),
+  { value: "world", label: MB_KEY + ".typeWorld" },
+  { value: "shader", label: MB_KEY + ".typeShader" },
   { value: "ll_mod", label: MB_KEY + ".typeLlMod" },
-]);
+];
+
+/**
+ * 某来源下可选的类型，必须与后端 `android_query_allowed` 保持一致。
+ *
+ * 安卓端后端只接受「CurseForge + 行为包 / 材质包 / 地图」与「安卓模组 + LL 模组」，
+ * 其它组合直接以 invalid_argument 拒绝。前端若保留上一个来源的类型（例如从
+ * CurseForge 的行为包切到安卓模组），列表与标签请求就会必然失败。
+ */
+function typesFor(src: ContentSource | ""): Array<ContentType | ""> {
+  if (isAndroid.value) {
+    if (src === "lla") return ["", "ll_mod"];
+    if (src === "curseforge") return ["", "behavior_pack", "texture_pack", "world"];
+    return ["", "behavior_pack", "texture_pack", "world", "ll_mod"];
+  }
+  const types: Array<ContentType | ""> = ["", "behavior_pack", "texture_pack"];
+  if (!src || src === "curseforge") types.push("world");
+  types.push("shader", "ll_mod");
+  return types;
+}
+
+const TYPES = computed(() => {
+  const allowed = typesFor(source.value);
+  return ALL_TYPES.filter((option) => allowed.includes(option.value));
+});
 
 const SORTS: ContentSort[] = [
   "downloads_desc",
@@ -240,6 +265,21 @@ function visibleTags(item: ContentItem): string[] {
   return (item.categories ?? []).slice(0, 3);
 }
 
+/** 按内核错误的 kind / context.code 区分失败类别，不解析本地化消息文本。 */
+function classifyListError(e: unknown): ListErrorKind {
+  if (!isKernelApiError(e)) return "generic";
+  if (e.kind === "invalid_argument") return "unsupported";
+  const code = String(e.context?.code ?? "");
+  if (e.kind === "http" || e.kind === "timeout" || code.startsWith("network_") || code === "ipc_timeout") return "network";
+  return "generic";
+}
+
+const LIST_ERROR_KEY: Record<ListErrorKind, string> = {
+  network: MB_KEY + ".loadErrorNetwork",
+  unsupported: MB_KEY + ".loadErrorUnsupported",
+  generic: MB_KEY + ".loadError",
+};
+
 async function fetchPage() {
   translation.reset();
   const seq = ++loadSeq;
@@ -265,6 +305,7 @@ async function fetchPage() {
   } catch (e) {
     if (seq !== loadSeq) return;
     error.value = String(e);
+    errorKind.value = classifyListError(e);
   } finally {
     if (seq === loadSeq) loading.value = false;
   }
@@ -409,8 +450,10 @@ watch([source, contentType, gameVersion, sort, tag], () => {
   });
 });
 
+// 同步纠正：切换来源与类型复位必须落在同一次 watch 触发里，否则会先发出一次
+// 「新来源 + 旧类型」的非法请求。
 watch(source, (value) => {
-  if (contentType.value === "world" && value && value !== "curseforge") contentType.value = "";
+  if (!typesFor(value).includes(contentType.value)) contentType.value = "";
 }, { flush: "sync" });
 
 watch(source, () => void loadTags());
@@ -448,8 +491,10 @@ onMounted(() => {
       const savedSort = settings.get<ContentSort>(SETTING_KEYS.sort, "downloads_desc");
       const savedTag = settings.get<string>(SETTING_KEYS.tag, "");
       const before = [source.value, contentType.value, gameVersion.value, sort.value, tag.value];
-      source.value = SOURCES.value.some((option) => option.value === savedSource) ? savedSource : "";
-      contentType.value = TYPES.value.some((option) => option.value === savedType) ? savedType : "";
+      const restoredSource = SOURCES.value.some((option) => option.value === savedSource) ? savedSource : "";
+      source.value = restoredSource;
+      // 旧版本可能保存过后端不接受的组合（如安卓模组 + 行为包），恢复时按来源校正。
+      contentType.value = typesFor(restoredSource).includes(savedType) ? savedType : "";
       gameVersion.value = isAndroid.value ? "" : savedVersion;
       sort.value = savedSort;
       tag.value = isAndroid.value ? "" : savedTag;
@@ -497,7 +542,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         </div>
 
         <div v-else-if="error" class="list-page__state">
-          <p class="list-page__state-text">{{ t(MB_KEY + ".loadError") }}</p>
+          <p class="list-page__state-text">{{ t(LIST_ERROR_KEY[errorKind]) }}</p>
           <button class="list-page__retry" @click="search">{{ t(MB_KEY + ".retry") }}</button>
         </div>
 

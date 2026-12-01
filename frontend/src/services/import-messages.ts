@@ -1,5 +1,7 @@
 import { useLocaleRef } from '../i18n';
 const en = {
+  bepack: 'BePack', gameVersion: 'Game version', loader: 'Loader', resourceCount: 'Resources', overrides: 'Override files', newInstance: 'New instance name',
+  bepackRisk: 'This BePack includes content that can run code when the instance launches. Only continue if you trust the source.',
   nativeCapabilities: 'Native host capabilities', nativeNone: 'No native host capabilities declared',
   nativeRisk: 'Once enabled, the native backend runs with your operating-system user privileges. Host capabilities do not restrict what native code can do directly. A checksum verifies the package bytes, not its publisher.',
   nativeDisabled: 'This package is installed disabled. Review and enable it separately in Settings → Modules.',
@@ -20,6 +22,8 @@ const en = {
   drop: 'Drop files to inspect and confirm import', failed: 'Import failed. The ticket remains available for retry until it expires.',
 };
 const zh: Record<keyof typeof en, string> = {
+  bepack: 'BePack 整合包', gameVersion: '游戏版本', loader: '加载器', resourceCount: '资源数量', overrides: '覆盖文件数量', newInstance: '新实例名称',
+  bepackRisk: '此整合包包含可在实例启动时执行代码的内容。请仅在信任来源时继续。',
   nativeCapabilities: '原生宿主能力', nativeNone: '未声明原生宿主能力',
   nativeRisk: '启用后，原生后端将以你当前操作系统用户的权限运行。宿主能力无法限制原生代码直接执行的操作。校验和验证的是包内容，并不验证发布者。',
   nativeDisabled: '此模块安装后保持禁用。请在「设置 → 模块」中复核并单独启用。',

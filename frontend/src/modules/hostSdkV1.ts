@@ -5,6 +5,11 @@ export type Cleanup = () => void;
 export type AddonJson = null | boolean | number | string | AddonJson[] | { [key: string]: AddonJson };
 export type AddonTitle = string | (() => string);
 
+export interface AddonBreadcrumbV1 {
+  title: string;
+  navigate?: () => void;
+}
+
 export interface AddonRouteV1 {
   id: string;
   path: string;
@@ -103,6 +108,8 @@ export interface CopperHostSdkV1 {
     addRoute(route: AddonRouteV1): Cleanup;
     addSettingsSection(section: AddonSettingsSectionV1): Cleanup;
     readonly titlebarTarget: string;
+    /** Supplies the active page hierarchy for a view managed inside an addon route. */
+    setBreadcrumbs?(items: readonly AddonBreadcrumbV1[]): Cleanup;
   };
   readonly i18n: {
     readonly locale: Readonly<Ref<string>>;

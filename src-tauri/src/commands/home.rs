@@ -138,7 +138,7 @@ pub async fn home_connect_server(
     }
 }
 
-/// 通过隔离启动链路快速进入本地世界（仅 Windows GDK）。
+/// 通过隔离启动链路快速进入本地世界（Windows GDK 与 Android）。
 #[tauri::command]
 pub async fn home_launch_world(
     kernel: State<'_, KernelContext>,
@@ -160,7 +160,22 @@ pub async fn home_launch_world(
         .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
         .map_err(into_command_error);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::modules::home::launch::launch_game_with_quick_play(
+                &ctx,
+                &instance,
+                true,
+                Some(crate::modules::home::launch::QuickPlayTarget::Singleplayer(world)),
+            )
+        })
+        .await
+        .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
+        .map_err(into_command_error);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
         let _ = (kernel, instance, world);
         Err(into_command_error(KernelError::InvalidArgument("当前平台不支持隔离快速进入世界".into())))

@@ -3,6 +3,7 @@
 //! 当前内置模块：`home`（开始页）、`content-download`（内容下载）、`game-download`（游戏下载）。
 //! 模块契约见 [`crate::registry::modules::Module`]。
 
+pub mod bepack;
 pub mod content_download;
 pub mod game_download;
 pub mod home;

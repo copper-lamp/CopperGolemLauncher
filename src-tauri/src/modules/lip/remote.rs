@@ -193,12 +193,16 @@ impl RemoteClient {
 
     /// 依次尝试候选地址（原始 URL 及其镜像），下载第一个成功的归档。
     pub async fn download_zip(&self, urls: &[String], dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>) -> Result<(), LipError> {
+        self.download_zip_source(urls, dest, cancel, progress).await.map(|_| ())
+    }
+
+    pub(super) async fn download_zip_source(&self, urls: &[String], dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>) -> Result<String, LipError> {
         let mut last_error = String::from("no url");
         for url in urls {
             for candidate in self.asset_candidates(url) {
                 cancel.check()?;
                 match self.download_one(&candidate, dest, cancel, progress).await {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(url.clone()),
                     Err(error) => last_error = format!("{candidate}: {error}"),
                 }
             }
@@ -397,18 +401,34 @@ fn read_manifest_from_dir(directory: &Path) -> Result<String, LipError> {
     Err(LipError::InvalidManifest(format!("{} has no lip.toml or tooth.json", directory.display())))
 }
 
-fn read_manifest_from_archive(archive: &ArchiveView) -> Result<String, LipError> {
+/// 包清单在档案中的位置：(所在目录, 清单路径)。目录为空串表示档案根。
+///
+/// 根目录的 lip.toml / tooth.json 优先；否则接受 GitHub 源码归档的 `<repo>-<ref>/` 外壳。
+fn manifest_location(archive: &ArchiveView) -> Option<(String, String)> {
     for name in [manifest::PACKAGE_FILE, manifest::LEGACY_PACKAGE_FILE] {
         if archive.contains_file(name) {
-            return String::from_utf8(archive.read(name)?).map_err(|_| LipError::InvalidManifest(format!("{name} is not UTF-8")));
+            return Some((String::new(), name.to_string()));
         }
     }
-    // GitHub 归档通常带一层 <repo>-<ref>/ 前缀。
-    if let Some(candidate) = archive.files().iter().find(|file| file.ends_with("/lip.toml") || file.ends_with("/tooth.json")) {
-        let bytes = archive.read(candidate)?;
-        return String::from_utf8(bytes).map_err(|_| LipError::InvalidManifest(format!("{candidate} is not UTF-8")));
+    for name in [manifest::PACKAGE_FILE, manifest::LEGACY_PACKAGE_FILE] {
+        if let Some(candidate) = archive.files().iter().find(|file| file.ends_with(&format!("/{name}"))) {
+            let directory = candidate[..candidate.len() - name.len() - 1].to_string();
+            return Some((directory, candidate.clone()));
+        }
     }
-    Err(LipError::InvalidManifest("archive has no lip.toml or tooth.json".into()))
+    None
+}
+
+/// self 资产的包根目录：place 的 src 相对于它解析。
+pub(super) fn manifest_root(archive: &ArchiveView) -> Option<String> {
+    manifest_location(archive).map(|(directory, _)| directory)
+}
+
+fn read_manifest_from_archive(archive: &ArchiveView) -> Result<String, LipError> {
+    let Some((_, path)) = manifest_location(archive) else {
+        return Err(LipError::InvalidManifest("archive has no lip.toml or tooth.json".into()));
+    };
+    String::from_utf8(archive.read(&path)?).map_err(|_| LipError::InvalidManifest(format!("{path} is not UTF-8")))
 }
 
 fn short_hash(text: &str) -> String {

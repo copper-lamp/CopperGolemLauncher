@@ -167,8 +167,11 @@
           "items": {
             "enum": [
               "filesystem:select",
+              "instance.source.read",
               "browser:open",
-              "credentials:manage"
+              "credentials:manage",
+              "workshop.project.open",
+              "account.display.read"
             ]
           }
         }

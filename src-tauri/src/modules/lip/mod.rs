@@ -109,15 +109,22 @@ pub enum LipEvent {
 }
 
 #[derive(Clone)]
-pub struct Sink(Arc<dyn Fn(LipEvent) + Send + Sync>);
+pub struct Sink(Arc<dyn Fn(LipEvent) + Send + Sync>, Option<Arc<ReceiptCallback>>);
+
+type ReceiptCallback = dyn Fn(&Path, &str, &str, &str) + Send + Sync;
 
 impl Sink {
     pub fn new(callback: impl Fn(LipEvent) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(callback))
+        Self(Arc::new(callback), None)
     }
 
     pub fn noop() -> Self {
-        Self(Arc::new(|_| {}))
+        Self::new(|_| {})
+    }
+
+    pub(crate) fn with_receipts(mut self, callback: impl Fn(&Path, &str, &str, &str) + Send + Sync + 'static) -> Self {
+        self.1 = Some(Arc::new(callback));
+        self
     }
 
     pub fn emit(&self, event: LipEvent) {

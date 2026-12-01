@@ -48,7 +48,12 @@ object CopperGameHostBridge {
             try {
                 val launchIntent = Intent(host, CopperGamePrepareActivity::class.java)
                     .putExtra(CopperGameInstance.EXTRA_INSTANCE, instance)
-                connectUri?.let { launchIntent.data = Uri.parse(it) }
+                // Mojang MainActivity.processIntent 只在 ACTION_VIEW 下解析 minecraft:// URI；
+                // 只设 data 不设 action，快速进入参数会被游戏静默忽略。
+                connectUri?.let {
+                    launchIntent.action = Intent.ACTION_VIEW
+                    launchIntent.data = Uri.parse(it)
+                }
                 host.startActivity(launchIntent)
             } catch (error: Throwable) {
                 failure.set(error)

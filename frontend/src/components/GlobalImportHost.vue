@@ -33,6 +33,8 @@ const conflict = ref(false);
 const errorText = ref('');
 const dragging = ref(false);
 const kernelImportDisabled = computed(() => route.path === '/version-settings/mods' || route.path === '/version-settings/client');
+const bepack = computed(() => current.value?.bepack);
+const name = ref('');
 const modulePackage = computed(() => current.value?.kind === 'module');
 const unsupportedPackage = computed(() => current.value?.kind === 'llomd');
 const versionChange = computed(() => {
@@ -42,7 +44,7 @@ const versionChange = computed(() => {
   return text(comparison === null ? 'versionUnknown' : comparison > 0 ? 'upgrade' : comparison < 0 ? 'downgrade' : 'reinstall');
 });
 const replacementRequired = computed(() => modulePackage.value ? !!current.value?.installedVersion || conflict.value : conflict.value);
-const allowed = computed(() => !!current.value && !unsupportedPackage.value && !busy.value && !loading.value && (modulePackage.value || instances.value.some(item => item.name === instance.value)) && (!replacementRequired.value || replace.value) && (!modulePackage.value || current.value?.publisherVerified || acknowledge.value));
+const allowed = computed(() => !!current.value && !unsupportedPackage.value && !busy.value && !loading.value && (modulePackage.value || (bepack.value ? /^[A-Za-z0-9._-]{1,96}$/.test(name.value) : instances.value.some(item => item.name === instance.value))) && (!bepack.value?.runsCode || acknowledge.value) && (!replacementRequired.value || replace.value) && (!modulePackage.value || current.value?.publisherVerified || acknowledge.value));
 let previousFocus: HTMLElement | null = null;
 let disposed = false;
 let pollBusy = false;
@@ -62,11 +64,12 @@ async function loadInstances() {
   finally { if (current.value?.ticket === ticket) loading.value = false; }
 }
 watch(() => current.value?.ticket, async (ticket, oldTicket) => {
-  replace.value = false; acknowledge.value = false; conflict.value = false; errorText.value = ''; instance.value = ''; loading.value = false;
+  replace.value = false; acknowledge.value = false; conflict.value = false; errorText.value = ''; instance.value = ''; name.value = ''; loading.value = false;
   if (!ticket) { if (!activeModalId.value) previousFocus?.focus(); return; }
   if (!oldTicket) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   await nextTick(); if (isModalActive('global-import')) panel.value?.focus();
-  if (!modulePackage.value) await loadInstances();
+  if (bepack.value) name.value = (current.value?.name ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 90).replace(/[.-]+$/g, '') || 'BePack-' + bepack.value.gameVersion;
+  else if (!modulePackage.value) await loadInstances();
 });
 watch(instance, () => { conflict.value = false; replace.value = false; errorText.value = ''; });
 async function cancel() {
@@ -81,11 +84,11 @@ async function commit() {
   busy.value = true; errorText.value = '';
   try {
     const { ticket, nativeBackend } = current.value;
-    await importsCommit(ticket, modulePackage.value ? null : instance.value, replace.value, acknowledge.value);
+    await importsCommit(ticket, modulePackage.value ? null : bepack.value ? name.value : instance.value, replace.value, acknowledge.value);
     retireImport(ticket); showToast(text(nativeBackend ? 'nativeSuccess' : 'success'), 'success');
   } catch (error) {
     errorText.value = String(error);
-    if (isKernelApiError(error) && error.kind === 'conflict') { conflict.value = true; replace.value = false; }
+    if (isKernelApiError(error) && error.kind === 'conflict' && !bepack.value) { conflict.value = true; replace.value = false; }
   } finally { busy.value = false; }
 }
 function keydown(event: KeyboardEvent) {
@@ -147,6 +150,16 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
           </template>
           <div v-if="!current.publisherVerified" class="import-warning"><strong><ShieldAlert :size="18" />{{ text('unsigned') }}</strong><p>{{ text(current.nativeBackend ? 'nativeRisk' : 'risk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
           <details v-if="current.sha256"><summary>{{ text('hash') }}</summary><code>{{ current.sha256 }}</code></details>
+        </template>
+        <template v-else-if="bepack">
+          <dl>
+            <dt>{{ text('gameVersion') }}</dt><dd>{{ bepack.gameVersion }}</dd>
+            <template v-if="bepack.loaderVersion"><dt>{{ text('loader') }}</dt><dd>LeviLamina {{ bepack.loaderVersion }}</dd></template>
+            <dt>{{ text('resourceCount') }}</dt><dd>{{ bepack.resources }}</dd>
+            <dt>{{ text('overrides') }}</dt><dd>{{ bepack.overrides }}</dd>
+          </dl>
+          <label>{{ text('newInstance') }} <input v-model="name" type="text" maxlength="96" :disabled="busy" /></label>
+          <div v-if="bepack.runsCode" class="import-warning"><p>{{ text('bepackRisk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
         </template>
         <template v-else>
           <CoSelect v-model="instance" :label="text('instance')" :placeholder="text('choose')" :options="instances.map(item => ({ value: item.name, label: `${item.name} — ${item.game_version}` }))" :disabled="busy || loading" />

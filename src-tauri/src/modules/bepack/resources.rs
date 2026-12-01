@@ -1,0 +1,323 @@
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, time::Duration};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
+
+use crate::{error::KernelError, modules::{game_download::extractor::pe_machine, home::{isolate, launch, mods}}};
+use super::{archive::{Archive, MAX_BYTES}, checked_path, invalid, manifest::{self, Kind, Manifest, Source}, path_key, portable};
+
+type Identity = (Uuid, [u64; 3]);
+
+pub struct Resource {
+    kind: Kind,
+    name: String,
+    source: PathBuf,
+    native_machine: Option<u16>,
+}
+
+async fn fetch(url: &str, expected: &str, path: &Path, budget: &mut u64) -> Result<(), KernelError> {
+    let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(180))
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || manifest::https(attempt.url().as_str()).is_err() {
+                attempt.error("BePack redirect must be credential-free HTTPS and within redirect limit")
+            } else { attempt.follow() }
+        })).build().map_err(|e| invalid("download", e.without_url()))?;
+    let mut response = client.get(manifest::https(url)?).send().await
+        .and_then(reqwest::Response::error_for_status).map_err(|e| invalid("download", e.without_url()))?;
+    let limit = MAX_BYTES.min(*budget);
+    if response.content_length().is_some_and(|len| len > limit) { return Err(invalid("download", "size limit exceeded")); }
+    let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(path).await?;
+    let mut digest = Sha256::new();
+    let mut length = 0;
+    while let Some(chunk) = response.chunk().await.map_err(|e| invalid("download", e.without_url()))? {
+        length += chunk.len() as u64;
+        if length > limit { return Err(invalid("download", "size limit exceeded")); }
+        digest.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.sync_all().await?;
+    if format!("{:x}", digest.finalize()) != expected { return Err(invalid("sha256", "download digest mismatch")); }
+    *budget -= length;
+    Ok(())
+}
+
+fn safe_filename(url: &str, digest: &str) -> String {
+    manifest::https(url).ok().and_then(|url| {
+        url.path_segments()?.next_back().filter(|name| portable(name) && !name.contains('/') && name.to_ascii_lowercase().ends_with(".zip")).map(str::to_owned)
+    }).unwrap_or_else(|| format!("{digest}.zip"))
+}
+
+fn external_root(archive: &Archive) -> Result<(&str, String), KernelError> {
+    // CurseForge and Lip can ship the one resource directly at archive root.
+    if archive.files().any(|file| file == "manifest.json") { return Ok(("", String::new())); }
+    let mut roots = archive.names().filter_map(|file| file.split('/').next());
+    let root = roots.next().ok_or_else(|| invalid("ZIP", "missing resource directory"))?;
+    if roots.any(|candidate| candidate != root) { return Err(invalid("ZIP", "expected one resource directory")); }
+    Ok((root, root.into()))
+}
+
+fn json(path: &Path) -> Result<Value, KernelError> {
+    use std::io::Read;
+    let file = fs::File::open(path)?;
+    const LIMIT: u64 = 1024 * 1024;
+    if file.metadata()?.len() > LIMIT { return Err(invalid("resource metadata", "size limit exceeded")); }
+    serde_json::from_reader(file.take(LIMIT + 1)).map_err(|e| invalid("resource metadata", e))
+}
+
+fn version(value: &Value) -> Option<[u64; 3]> {
+    if let Some(numbers) = value.as_array() {
+        if numbers.len() == 3 { return Some([numbers[0].as_u64()?, numbers[1].as_u64()?, numbers[2].as_u64()?]); }
+        return None;
+    }
+    let v = semver::Version::parse(value.as_str()?).ok()?;
+    (v.pre.is_empty() && v.build.is_empty()).then_some([v.major, v.minor, v.patch])
+}
+
+fn identity(value: &Value, key: &str) -> Option<Identity> {
+    let id = Uuid::parse_str(value.get(key)?.as_str()?).ok()?;
+    (!id.is_nil()).then_some((id, version(value.get("version")?)?))
+}
+
+fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<(Identity, Vec<Identity>), KernelError> {
+    let pack = json(&source.join("manifest.json"))?;
+    let header = pack.get("header").ok_or_else(|| invalid("manifest.json", "missing header"))?;
+    let pack_id = identity(header, "uuid").ok_or_else(|| invalid("manifest.json", "invalid pack UUID or version"))?;
+    if let Some(minimum) = header.get("min_engine_version") {
+        let minimum = version(minimum).ok_or_else(|| invalid("manifest.json", "invalid minimum game version"))?;
+        let game = isolate::parse_version(game).ok_or_else(|| invalid("/game_version", "invalid version"))?;
+        if [game[0], game[1], game[2]] < minimum { return Err(invalid("manifest.json", "minimum game version is not met")); }
+    }
+    let modules = pack.get("modules").and_then(Value::as_array).filter(|items| !items.is_empty())
+        .ok_or_else(|| invalid("manifest.json", "missing modules"))?;
+    let mut module_ids = HashSet::new();
+    for module in modules {
+        let allowed = match (kind, module.get("type").and_then(Value::as_str)) {
+            (Kind::ResourcePack, Some("resources" | "client_data")) |
+            (Kind::BehaviorPack, Some("data" | "script")) |
+            (Kind::WorldTemplate, Some("world_template")) => true,
+            _ => false,
+        };
+        let module_id = identity(module, "uuid").ok_or_else(|| invalid("manifest.json", "invalid module identity"))?.0;
+        if !allowed || pack_id.0 == module_id || !module_ids.insert(module_id) {
+            return Err(invalid("manifest.json", "invalid, duplicate or mismatched module type"));
+        }
+    }
+    let mut dependencies = Vec::new();
+    if let Some(declared) = pack.get("dependencies") {
+        for dependency in declared.as_array().ok_or_else(|| invalid("manifest.json", "invalid dependencies"))? {
+            if let Some(module) = dependency.get("module_name") {
+                // Script APIs are provided by the game's runtime, not another installed pack.
+                if !module.as_str().is_some_and(|name| name.starts_with("@minecraft/")) ||
+                    !dependency.get("version").and_then(Value::as_str).is_some_and(|v| semver::Version::parse(v).is_ok()) {
+                    return Err(invalid("manifest.json", "invalid built-in script API dependency"));
+                }
+                continue;
+            }
+            dependencies.push(identity(dependency, "uuid").ok_or_else(|| invalid("manifest.json", "invalid pack dependency"))?);
+        }
+    }
+    Ok((pack_id, dependencies))
+}
+
+fn verify_world(source: &Path, template: bool) -> Result<(), KernelError> {
+    use crate::modules::content_download::install_target;
+    use std::io::Read;
+    let resolved = if template { install_target::resolve_template_root(source)? } else { install_target::resolve_world_root(source)? };
+    if resolved != source || fs::read_dir(source.join("db"))?.next().transpose()?.is_none() { return Err(invalid("world", "expected one world with LevelDB data")); }
+    let mut file = fs::File::open(source.join("level.dat"))?;
+    let mut header = [0; 8];
+    file.read_exact(&mut header)?;
+    let storage_version = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let length = u32::from_le_bytes(header[4..].try_into().unwrap());
+    if !(1..=10).contains(&storage_version) || length == 0 || u64::from(length) != file.metadata()?.len() - 8 {
+        return Err(invalid("world/level.dat", "invalid Bedrock level header"));
+    }
+    Ok(())
+}
+
+fn native(source: &Path, bundled: bool) -> Result<(String, u16), KernelError> {
+    let manifest = json(&source.join("manifest.json"))?;
+    let entry = manifest.get("entry").and_then(Value::as_str).filter(|entry| portable(entry) && entry.to_ascii_lowercase().ends_with(".dll"))
+        .ok_or_else(|| invalid("native-mod/entry", "expected a portable DLL path"))?;
+    if !matches!(manifest.get("type").and_then(Value::as_str), Some("native" | "preload-native")) ||
+        !match manifest.get("platform") {
+            None => bundled,
+            Some(platform) => platform.as_str() == Some("client"),
+        } {
+        return Err(invalid("native-mod", "expected a Windows client mod"));
+    }
+    let name = manifest.get("name").and_then(Value::as_str).filter(|name| portable(name) && !name.contains('/'))
+        .ok_or_else(|| invalid("native-mod/name", "invalid mod name"))?;
+    let binary = source.join(entry);
+    use std::io::{Read, Seek, SeekFrom};
+    let mut binary = fs::File::open(binary)?;
+    let mut dos = [0; 64];
+    binary.read_exact(&mut dos)?;
+    binary.seek(SeekFrom::Start(u32::from_le_bytes(dos[60..64].try_into().unwrap()).into()))?;
+    let mut pe = [0; 24];
+    binary.read_exact(&mut pe)?;
+    let machine = u16::from_le_bytes([pe[4], pe[5]]);
+    let flags = u16::from_le_bytes([pe[22], pe[23]]);
+    if &dos[..2] != b"MZ" || &pe[..4] != b"PE\0\0" || machine != 0x8664 || flags & 0x2000 == 0 {
+        return Err(invalid("native-mod/entry", "expected a Windows x64 DLL"));
+    }
+    Ok((name.into(), machine))
+}
+
+fn debit_expanded_budget(archive: &Archive, budget: &mut u64) -> Result<(), KernelError> {
+    *budget = budget.checked_sub(archive.expanded_size())
+        .ok_or_else(|| invalid("ZIP", "aggregate expanded size exceeds limit"))?;
+    Ok(())
+}
+
+fn verify_shader(path: &Path, budget: &mut u64) -> Result<(), KernelError> {
+    let mut archive = Archive::open(path)?;
+    debit_expanded_budget(&archive, budget)?;
+    if !archive.shader_layout() {
+        return Err(invalid("shader-pack", "archive has no shaders/ content"));
+    }
+    archive.verify()
+}
+
+pub async fn prepare(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> Result<Vec<Resource>, KernelError> {
+    let mut output = Vec::new();
+    let mut packages = HashMap::new();
+    let mut dependencies = Vec::new();
+    let mut budget = 2 * 1024 * 1024 * 1024;
+    let mut expanded_budget = super::archive::MAX_EXPANDED.saturating_sub(bundle.expanded_size());
+    for (index, item) in manifest.resources.iter().enumerate() {
+        let field = format!("/resources/{index}");
+        let result = async {
+            let tree = dir.join(format!("tree-{index}"));
+            let (mut name, source) = match item.source() {
+                Source::Bundled(path) if item.kind == Kind::ShaderPack => {
+                    let file = dir.join(format!("shader-{index}.zip"));
+                    let output = fs::OpenOptions::new().write(true).create_new(true).open(&file)?;
+                    bundle.stream(path, MAX_BYTES, output)?;
+                    verify_shader(&file, &mut expanded_budget)?;
+                    (path.rsplit('/').next().unwrap().to_owned(), file)
+                }
+                Source::Bundled(path) => {
+                    bundle.tree(&format!("{path}/"), &tree)?;
+                    (path.rsplit('/').next().unwrap().to_owned(), tree)
+                }
+                Source::External(url, digest) => {
+                    let file = dir.join(format!("download-{index}.zip"));
+                    fetch(url, digest, &file, &mut budget).await?;
+                    if item.kind == Kind::ShaderPack {
+                        verify_shader(&file, &mut expanded_budget)?;
+                        (safe_filename(url, digest), file)
+                    } else {
+                        let mut zip = Archive::open(&file)?;
+                        debit_expanded_budget(&zip, &mut expanded_budget)?;
+                        let (root, name) = external_root(&zip)?;
+                        let prefix = if root.is_empty() { String::new() } else { format!("{root}/") };
+                        zip.tree(&prefix, &tree)?;
+                        (name, tree)
+                    }
+                },
+            };
+            let mut native_machine = None;
+            match item.kind {
+                Kind::ResourcePack | Kind::BehaviorPack | Kind::WorldTemplate => {
+                    if item.kind == Kind::WorldTemplate { verify_world(&source, true)?; }
+                    let (identity, required) = pack_metadata(&source, item.kind, &manifest.game_version)?;
+                    if packages.insert(identity.0, (identity.1, item.kind)).is_some() {
+                        return Err(invalid("manifest.json", "duplicate pack identity"));
+                    }
+                    dependencies.push((field.clone(), required));
+                    if name.is_empty() { name = identity.0.to_string(); }
+                }
+                Kind::World => verify_world(&source, false)?,
+                Kind::NativeMod => {
+                    let (mod_name, machine) = native(&source, matches!(item.source(), Source::Bundled(_)))?;
+                    if name.is_empty() { name = mod_name; }
+                    native_machine = Some(machine);
+                }
+                Kind::ShaderPack => {}
+            }
+            Ok(Resource { kind: item.kind, name, source, native_machine })
+        }.await.map_err(|e: KernelError| invalid(&field, e))?;
+        output.push(result);
+    }
+    for (field, required) in dependencies {
+        for (id, version) in required {
+            if !packages.get(&id).is_some_and(|(present, _)| *present == version) {
+                return Err(invalid(&field, format!("missing pack dependency {id} version {version:?}")));
+            }
+        }
+    }
+    for item in output.iter().filter(|item| matches!(item.kind, Kind::World | Kind::WorldTemplate)) {
+        for (filename, local, kind) in [("world_resource_packs.json", "resource_packs", Kind::ResourcePack), ("world_behavior_packs.json", "behavior_packs", Kind::BehaviorPack)] {
+            let path = item.source.join(filename);
+            if !path.exists() { continue; }
+            let mut available = packages.clone();
+            let local_root = item.source.join(local);
+            if local_root.is_dir() {
+                for entry in fs::read_dir(local_root)? {
+                    let entry = entry?;
+                    if !entry.file_type()?.is_dir() { continue; }
+                    let (id, _) = pack_metadata(&entry.path(), kind, &manifest.game_version)?;
+                    available.insert(id.0, (id.1, kind));
+                }
+            }
+            let refs = json(&path)?;
+            let refs = refs.as_array().ok_or_else(|| invalid(filename, "expected array of pack references"))?;
+            for reference in refs {
+                let (id, version) = identity(reference, "pack_id").ok_or_else(|| invalid(filename, "invalid pack reference"))?;
+                if available.get(&id) != Some(&(version, kind)) {
+                    return Err(invalid(filename, format!("world {:?} requires {id} version {version:?}", item.name)));
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
+pub fn place(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, items: &[Resource]) -> Result<(), KernelError> {
+    let mut targets = HashSet::new();
+    for (index, item) in items.iter().enumerate().filter(|(_, item)| item.kind != Kind::ShaderPack)
+        .chain(items.iter().enumerate().filter(|(_, item)| item.kind == Kind::ShaderPack))
+    {
+        let field = format!("/resources/{index}");
+        let root = match item.kind {
+            Kind::ResourcePack => roots.com_mojang.join(isolate::RESOURCE_PACKS_DIR),
+            Kind::BehaviorPack => roots.com_mojang.join(isolate::BEHAVIOR_PACKS_DIR),
+            Kind::WorldTemplate => roots.com_mojang.join(isolate::TEMPLATES_DIR),
+            Kind::World => roots.worlds.clone().unwrap_or_else(|| {
+                match xuid {
+                    Some(id) => roots.users_root.join(id).join(isolate::SHARED_GAME_DIR).join(isolate::WORLDS_DIR),
+                    None => roots.com_mojang.join(isolate::WORLDS_DIR),
+                }
+            }),
+            Kind::NativeMod => mods::mods_dir_at(stage),
+            Kind::ShaderPack => mods::mods_dir_at(stage).join("arke/shaderpacks"),
+        };
+        let target = root.join(&item.name);
+        let relative = target.strip_prefix(stage).map_err(|_| invalid(&field, "destination is outside the instance"))?;
+        if !targets.insert(path_key(&relative.to_string_lossy().replace('\\', "/"))) {
+            return Err(invalid(&field, "resource placement collision"));
+        }
+        if let Some(machine) = item.native_machine {
+            if Some(machine) != pe_machine(&launch::game_exe_path(stage)) {
+                return Err(invalid(&field, "native mod architecture differs from the runtime"));
+            }
+        }
+        let parent = relative.parent().ok_or_else(|| invalid(&field, "missing parent directory"))?;
+        let parent = checked_path(stage, parent, false)?;
+        fs::create_dir_all(&parent)?;
+        let target = checked_path(stage, relative, item.kind == Kind::ShaderPack)?;
+        if target.exists() { return Err(invalid(&field, "resource placement conflicts with an existing path")); }
+        fs::rename(&item.source, &target).map_err(|e| invalid(&field, e))?;
+    }
+    if items.iter().any(|item| item.kind == Kind::ShaderPack) {
+        let arke = mods::mods_dir_at(stage).join("arke");
+        if !(arke.join("arke.dll").is_file() || arke.join("manifest.json").is_file()) {
+            return Err(invalid("shader-pack", "Arke must be installed by the declared resources"));
+        }
+    }
+    Ok(())
+}

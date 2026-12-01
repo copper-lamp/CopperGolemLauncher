@@ -1,6 +1,6 @@
 [package]
 name = "copper-core"
-version = "0.0.7"
+version = "0.0.8"
 description = "铜傀儡启动器 · 铜内核"
 authors = ["copper-lamp"]
 edition.workspace = true
@@ -45,12 +45,14 @@ sha2 = "0.10"
 ed25519-dalek = { version = "2", features = ["signature"] }
 openssl = "0.10"
 semver = "1"
+unicode-normalization = "0.1"
 # 内置 LIP：清单 lip.toml 解析、异步下载流与临时目录。
 toml = "0.8"
 futures-util = "0.3"
 tempfile = "3"
 # 内置 LIP 的 git 客户端：解压 packfile 对象与 delta 流。
 flate2 = "1"
+png = "0.17"
 base64 = "0.21"
 quick-xml = "0.41"
 async-trait = "0.1"

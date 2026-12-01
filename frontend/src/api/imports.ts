@@ -4,7 +4,7 @@ import { call } from './core';
 export interface ImportPreview {
   ticket: string;
   filename: string;
-  kind: 'pack' | 'addon' | 'world' | 'template' | 'module' | 'llomd';
+  kind: 'pack' | 'addon' | 'world' | 'template' | 'module' | 'llomd' | 'bepack';
   name: string;
   version: string | null;
   permissions: string[];
@@ -12,6 +12,7 @@ export interface ImportPreview {
   publisherVerified: boolean;
   installedVersion: string | null;
   sha256: string;
+  bepack?: { gameVersion: string; loaderVersion: string | null; resources: number; overrides: number; runsCode: boolean };
   nativeBackend?: boolean;
   nativeCapabilities?: string[];
 }
@@ -20,4 +21,4 @@ export const importsPending = () => call<ImportPreview[]>('imports_pending', und
 export const importsDrop = (paths: string[]) => call<ImportPreview[]>('imports_drop', { paths }, { timeoutMs: 180_000 });
 export const importsCancel = (ticket: string) => call<void>('imports_cancel', { ticket });
 export const importsCommit = (ticket: string, instance: string | null, replace: boolean, acknowledgeRisk: boolean) =>
-  call<void>('imports_commit', { ticket, instance, replace, acknowledgeRisk }, { timeoutMs: 600_000 });
+  call<void>('imports_commit', { ticket, instance, replace, acknowledgeRisk }, { timeoutMs: 3_900_000 });
