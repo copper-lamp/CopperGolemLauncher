@@ -319,11 +319,13 @@ impl<'a> Applier<'a> {
                     let temp = work.path().join("asset.zip");
                     let downloader = byte_reporter(report);
                     let url = self.client.download_zip_source(urls, &temp, self.cancel, Some(&downloader)).await?;
+                    // 单资产、目标落在 mods/<name> 才记回执；`src` 通常是包内子目录
+                    // （例如 `Lamium/`），摘要必须按该子树算，否则与扫描器的目录摘要不一致。
                     let receipt_target = match place.as_slice() {
-                        [entry] if entry.src.is_empty() => {
+                        [entry] => {
                             let dest = entry.dest.trim_end_matches('/');
                             dest.strip_prefix("mods/").filter(|name| copper_native_module_protocol::instance_source::portable_segment(name))
-                                .map(|_| self.workspace.join(dest))
+                                .map(|_| (self.workspace.join(dest), entry.src.trim_end_matches('/').to_owned()))
                         }
                         _ => None,
                     };
@@ -337,8 +339,9 @@ impl<'a> Applier<'a> {
                         Some((file, digest)) => (ArchiveView::from_zip_file(file)?, Some(digest)),
                         None => (ArchiveView::from_zip(&temp)?, None),
                     };
-                    if let (Some(target), Some(sha256), Some(url)) = (receipt_target, digest, canonical) {
-                        if let Some(tree) = crate::registry::instance_source::installed_pack_digest(archive.root()) {
+                    if let (Some((target, subtree)), Some(sha256), Some(url)) = (receipt_target, digest, canonical) {
+                        let root = if subtree.is_empty() { archive.root().to_path_buf() } else { archive.root().join(&subtree) };
+                        if let Some(tree) = crate::registry::instance_source::installed_pack_digest(&root) {
                             receipts.push(Receipt { target, tree, url, sha256 });
                         }
                     }
