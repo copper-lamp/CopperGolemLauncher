@@ -1639,6 +1639,25 @@ fn write_source_receipt(landed: &std::path::Path, tree: &str, remote: &RemoteSou
 ///
 /// 数据库仍是旧数据的读取兜底，但**写入只认实例文件**：实例随目录移动，
 /// 回执跟着走；这也是工坊能解析行为包与加载器模组的唯一可靠来源。
+/// 由落位路径判断资源类型。路径可能深埋在 `Minecraft Bedrock/Users/...` 之下，
+/// 因此按「目录祖先」而不是首段判断。
+fn receipt_kind(key: &str) -> &'static str {
+    let segments: Vec<&str> = key.split('/').collect();
+    if segments.first() == Some(&"mods") {
+        return if segments.iter().any(|segment| *segment == "shaderpacks") { "shader-pack" } else { "native-mod" };
+    }
+    for segment in &segments {
+        match *segment {
+            "resource_packs" | "development_resource_packs" => return "resource-pack",
+            "behavior_packs" | "development_behavior_packs" => return "behavior-pack",
+            "minecraftWorlds" => return "world",
+            "shaderpacks" => return "shader-pack",
+            _ => {}
+        }
+    }
+    ""
+}
+
 pub(crate) fn write_instance_receipt(
     landed: &std::path::Path,
     tree: &str,
@@ -1649,11 +1668,7 @@ pub(crate) fn write_instance_receipt(
     let Ok(canonical) = landed.canonicalize() else { return };
     let Some(instance) = receipts::instance_root(&canonical) else { return };
     let Some(key) = receipts::relative_key(&instance, &canonical) else { return };
-    let kind = match key.split('/').next().unwrap_or_default() {
-        "mods" => "native-mod",
-        "shaderpacks" => "shader-pack",
-        _ => "",
-    };
+    let kind = receipt_kind(&key);
     let receipt = receipts::Receipt {
         kind: kind.to_owned(),
         url,

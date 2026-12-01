@@ -467,7 +467,8 @@ pub(super) fn install_staged_with_evidence(
     transaction::recover(&roots.com_mojang.join(".copper-transactions"))?;
     let extract_root = roots.com_mojang.join(format!("{EXTRACT_DIR}-{}", uuid::Uuid::new_v4()));
     ensure_writable_dir(&extract_root, "内容解包")?;
-    let verified = evidence.filter(|_| matches!(ext, ExtKind::Pack | ExtKind::Zip))
+    // 行为包常以 `.mcaddon` 分发；只对 Pack/Zip 采信证据会让它们永远没有回执。
+    let verified = evidence.filter(|_| matches!(ext, ExtKind::Pack | ExtKind::Zip | ExtKind::Addon | ExtKind::Template | ExtKind::World))
         .and_then(|input| crate::registry::instance_source::snapshot_archive(archive, input.expected_sha256.as_deref()));
     let archive_sha256 = verified.as_ref().map(|(_, sha256)| sha256.clone());
     let extracted = match verified {
@@ -492,6 +493,8 @@ pub(super) fn install_staged_with_evidence(
     // 解包中间态无价值，无论成败都清掉。
     let _ = std::fs::remove_dir_all(&extract_root);
     let placed = outcome?;
+    // 多包 addon 无法用「解包根」算摘要，改由最终落位目录现算，保证回执可用。
+    let tree_sha256 = tree_sha256.or_else(|| crate::registry::instance_source::installed_pack_digest(&placed));
 
     // 归档已成功落位，暂存可以删了（失败时保留便于重试与排查）。
     let _ = std::fs::remove_file(archive);
