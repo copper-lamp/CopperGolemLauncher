@@ -19,6 +19,7 @@
   "sourceAll": "全部来源",
   "sourceCurseforge": "CurseForge",
   "sourceLip": "bedrinth",
+  "sourceBedrockmod": "BedrockMod",
   "sourceLla": "安卓模组 (.so)",
   "type": "类型",
   "typeAll": "全部类型",
@@ -27,6 +28,7 @@
   "typeWorld": "地图",
   "typeShader": "光影包",
   "typeLlMod": "LL 模组",
+  "typePack": "整合包",
   "by": "作者：{name}",
   "latestVersion": "最新版本",
   "adapterVersion": "适配版本",
@@ -58,7 +60,9 @@
     "source_lla": "Android",
     "release": "正式版",
     "beta": "测试版",
-    "alpha": "预览版"
+    "alpha": "预览版",
+    "pack": "整合包",
+    "source_bedrockmod": "BedrockMod"
   },
   "prev": "上一页",
   "next": "下一页",
@@ -140,7 +144,7 @@
   "from": "来自",
   "otherVersions": "其他版本",
   "backToTop": "回到顶部",
-"tags": {
+  "tags": {
     "achievement": "成就",
     "addon": "附加包",
     "addons": "附加包",
@@ -300,5 +304,12 @@
     "x16": "16x",
     "x32": "32x",
     "x64": "64x"
-  }
+  },
+  "packSummary": "整合包信息",
+  "packGameVersion": "游戏版本",
+  "packLoader": "加载器",
+  "packNoLoader": "无加载器",
+  "packMode": "包模式",
+  "packLicense": "许可证",
+  "packInstallSoon": "安装整合包功能随后版本提供。"
 }

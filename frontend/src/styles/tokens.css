@@ -191,6 +191,14 @@
   --copper-badge-source-lip-fg: #f2d4df;
   --copper-badge-source-lla: #0f7b25;
   --copper-badge-source-lla-fg: #d4f2da;
+  --copper-badge-pack: #8a5a1e;
+  --copper-badge-pack-fg: #fbf1e6;
+  --copper-badge-source-bedrockmod: #2f5aa8;
+  --copper-badge-source-bedrockmod-fg: #e6eefb;
+  --copper-badge-pack: #7a4a12;
+  --copper-badge-pack-fg: #f4e3d2;
+  --copper-badge-source-bedrockmod: #2a4d8f;
+  --copper-badge-source-bedrockmod-fg: #d7e2f5;
 
   /* 通用状态（模块管理、设置等）。neutral 也不再是灰：靛紫、低饱和，
    * 既不抢眼又不读成一块脏斑。 */

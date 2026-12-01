@@ -24,6 +24,8 @@ export function typeBadgeTone(ct: ContentType | string): BadgeTone {
       return "shader";
     case "ll_mod":
       return "ll-mod";
+    case "pack":
+      return "pack";
     default:
       return "behavior-pack";
   }
@@ -56,6 +58,8 @@ export function sourceBadgeTone(src: string): BadgeTone {
       return "source-lip";
     case "lla":
       return "source-lla";
+    case "bedrockmod":
+      return "source-bedrockmod";
     default:
       return "source-curseforge";
   }
@@ -63,7 +67,7 @@ export function sourceBadgeTone(src: string): BadgeTone {
 
 /** 来源文案。缺 i18n 键时回落到来源标识本身，不留空徽标。 */
 export function sourceBadgeLabel(src: string): string {
-  const key = `${MB_KEY}.badge.source_${src === "lla" ? "lla" : src === "lip" ? "lip" : "curseforge"}`;
+  const key = `${MB_KEY}.badge.source_${src === "lla" ? "lla" : src === "lip" ? "lip" : src === "bedrockmod" ? "bedrockmod" : "curseforge"}`;
   const label = t(key);
   return label === key ? src.toUpperCase() : label;
 }

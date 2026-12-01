@@ -19,6 +19,7 @@
   "sourceAll": "All sources",
   "sourceCurseforge": "CurseForge",
   "sourceLip": "bedrinth",
+  "sourceBedrockmod": "BedrockMod",
   "sourceLla": "Android Mods (.so)",
   "type": "Type",
   "typeAll": "All types",
@@ -27,6 +28,7 @@
   "typeWorld": "Maps",
   "typeShader": "Shader",
   "typeLlMod": "LL Mod",
+  "typePack": "Integrations",
   "by": "By {name}",
   "latestVersion": "Latest",
   "adapterVersion": "Game version",
@@ -58,7 +60,9 @@
     "source_lla": "Android",
     "release": "Release",
     "beta": "Beta",
-    "alpha": "Alpha"
+    "alpha": "Alpha",
+    "pack": "Integration",
+    "source_bedrockmod": "BedrockMod"
   },
   "prev": "Previous",
   "next": "Next",
@@ -140,7 +144,7 @@
   "from": "By",
   "otherVersions": "Other versions",
   "backToTop": "Back to top",
-"tags": {
+  "tags": {
     "achievement": "Achievement",
     "addon": "Addon",
     "addons": "Addons",
@@ -300,5 +304,12 @@
     "x16": "16x",
     "x32": "32x",
     "x64": "64x"
-  }
+  },
+  "packSummary": "Integration details",
+  "packGameVersion": "Game version",
+  "packLoader": "Loader",
+  "packNoLoader": "No loader",
+  "packMode": "Pack mode",
+  "packLicense": "License",
+  "packInstallSoon": "Installing integrations arrives in the next build."
 }

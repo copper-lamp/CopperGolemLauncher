@@ -134,6 +134,7 @@ const SOURCES = computed<Array<{ value: ContentSource | ""; label: string }>>(()
         { value: "", label: MB_KEY + ".sourceAll" },
         { value: "curseforge", label: MB_KEY + ".sourceCurseforge" },
         { value: "lip", label: MB_KEY + ".sourceLip" },
+        { value: "bedrockmod", label: MB_KEY + ".sourceBedrockmod" },
       ],
 );
 
@@ -144,6 +145,7 @@ const ALL_TYPES: Array<{ value: ContentType | ""; label: string }> = [
   { value: "world", label: MB_KEY + ".typeWorld" },
   { value: "shader", label: MB_KEY + ".typeShader" },
   { value: "ll_mod", label: MB_KEY + ".typeLlMod" },
+  { value: "pack", label: MB_KEY + ".typePack" },
 ];
 
 /**
@@ -159,6 +161,8 @@ function typesFor(src: ContentSource | ""): Array<ContentType | ""> {
     if (src === "curseforge") return ["", "behavior_pack", "texture_pack", "world"];
     return ["", "behavior_pack", "texture_pack", "world", "ll_mod"];
   }
+  // 整合包是独立来源：只在选中该来源时出现，避免默认混排把整合包塞进普通资源列表。
+  if (src === "bedrockmod") return ["", "pack"];
   const types: Array<ContentType | ""> = ["", "behavior_pack", "texture_pack"];
   if (!src || src === "curseforge") types.push("world");
   types.push("shader", "ll_mod");
@@ -452,7 +456,14 @@ watch([source, contentType, gameVersion, sort, tag], () => {
 
 // 同步纠正：切换来源与类型复位必须落在同一次 watch 触发里，否则会先发出一次
 // 「新来源 + 旧类型」的非法请求。
+watch(contentType, (value) => {
+  // 选「整合包」即自动切到 BedrockMod 来源；反之取消该类型时不强制回退来源。
+  if (value === "pack" && source.value !== "bedrockmod") source.value = "bedrockmod";
+});
+
 watch(source, (value) => {
+  // 来源切到 BedrockMod 时类型收敛为整合包，避免出现"该来源 + 普通类型"的空列表。
+  if (value === "bedrockmod" && contentType.value !== "" && contentType.value !== "pack") contentType.value = "pack";
   if (!typesFor(value).includes(contentType.value)) contentType.value = "";
 }, { flush: "sync" });
 

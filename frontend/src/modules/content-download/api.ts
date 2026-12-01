@@ -40,7 +40,7 @@ export interface ContentInstallProgress {
  * `lla` 是安卓专属的 LL 模组源（LeviModHub 目录，`.so` / `.levipack` 直装）：
  * lip 包的资产平台固定为 `win-x64`，安卓无法安装，因此需要独立的来源。
  */
-export type ContentSource = "curseforge" | "lip" | "lla";
+export type ContentSource = "curseforge" | "lip" | "lla" | "bedrockmod";
 
 /** 内容类型（与后端 `TYPE_*` 对应）。 */
 export type ContentType =
@@ -48,7 +48,8 @@ export type ContentType =
   | "texture_pack"
   | "shader"
   | "world"
-  | "ll_mod";
+  | "ll_mod"
+  | "pack";
 
 /** 排序方式（与后端 `SORT_*` 对应）。 */
 export type ContentSort =
@@ -132,6 +133,33 @@ export interface ContentDetail {
   authors: string[];
   files: ContentFile[];
   gameVersions: string[];
+  /** 整合包信息；仅 `bedrockmod` 来源存在。 */
+  pack?: PackInfo | null;
+}
+
+/** 整合包的一个可安装版本（`bedrockmod` 来源）。 */
+export interface PackVersion {
+  version: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  downloadUrl: string;
+  gameVersion: string;
+  loader?: string | null;
+  target: string;
+  publishedAt: string;
+  releaseUrl: string;
+  state: string;
+}
+
+/** 整合包详情块。 */
+export interface PackInfo {
+  repository?: string | null;
+  license?: string | null;
+  mode: string;
+  gameVersion?: string | null;
+  loader?: string | null;
+  versions: PackVersion[];
 }
 
 /** lip 环境探测结果。 */

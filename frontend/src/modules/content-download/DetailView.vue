@@ -782,6 +782,30 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <!-- 整合包信息（仅 bedrockmod 来源） -->
+          <div v-if="detail.pack" class="cd-info__block">
+            <h2 class="cd-block__title">{{ t(`${KB}.packSummary`) }}</h2>
+            <dl class="cd-pack__grid">
+              <div class="cd-pack__cell">
+                <dt>{{ t(`${KB}.packGameVersion`) }}</dt>
+                <dd>{{ detail.pack.gameVersion || "—" }}</dd>
+              </div>
+              <div class="cd-pack__cell">
+                <dt>{{ t(`${KB}.packLoader`) }}</dt>
+                <dd>{{ detail.pack.loader || t(`${KB}.packNoLoader`) }}</dd>
+              </div>
+              <div class="cd-pack__cell">
+                <dt>{{ t(`${KB}.packMode`) }}</dt>
+                <dd>{{ detail.pack.mode }}</dd>
+              </div>
+              <div v-if="detail.pack.license" class="cd-pack__cell">
+                <dt>{{ t(`${KB}.packLicense`) }}</dt>
+                <dd>{{ detail.pack.license }}</dd>
+              </div>
+            </dl>
+            <p class="cd-doc__state">{{ t(`${KB}.packInstallSoon`) }}</p>
+          </div>
+
           <!-- 说明文档 -->
         </section>
 
@@ -1179,6 +1203,33 @@ onUnmounted(() => {
   background: var(--copper-surface-2);
   color: var(--copper-text);
   font-size: var(--copper-font-size-xs);
+}
+
+/* ---- 整合包信息 ---- */
+.cd-pack__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--copper-space-2);
+  margin: var(--copper-space-2) 0 0;
+}
+
+.cd-pack__cell {
+  padding: 8px 10px;
+  border-radius: var(--copper-radius-md);
+  background: var(--copper-surface-2);
+}
+
+.cd-pack__cell dt {
+  margin: 0 0 2px;
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+}
+
+.cd-pack__cell dd {
+  margin: 0;
+  color: var(--copper-text);
+  font-size: var(--copper-font-size-sm);
+  font-weight: 600;
 }
 
 /* ---- 文档 ---- */

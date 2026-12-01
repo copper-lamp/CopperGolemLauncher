@@ -482,6 +482,7 @@ pub async fn detail(kernel: &KernelContext, mod_id: i64) -> Result<ContentDetail
             .collect(),
         files,
         game_versions,
+        pack: None,
     })
 }
 

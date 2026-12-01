@@ -745,6 +745,7 @@ pub async fn detail(_kernel: &KernelContext, id: &str) -> Result<ContentDetail, 
         authors: vec![found.author.clone()],
         files,
         game_versions,
+        pack: None,
     })
 }
 

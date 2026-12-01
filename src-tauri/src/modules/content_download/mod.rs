@@ -35,8 +35,8 @@ use crate::state::KernelContext;
 use self::install_target::{Placement, PlacementKind};
 use self::model::{
     ContentDetail, ContentFile, ContentItem, ContentListPage, ContentListQuery, PAGE_SIZE,
-    SOURCE_CURSEFORGE, SOURCE_LIP, SOURCE_LL_ANDROID, TYPE_BEHAVIOR_PACK, TYPE_LL_MOD,
-    TYPE_SHADER, TYPE_TEXTURE_PACK, TYPE_WORLD,
+    SOURCE_BEDROCKMOD, SOURCE_CURSEFORGE, SOURCE_LIP, SOURCE_LL_ANDROID, TYPE_BEHAVIOR_PACK,
+    TYPE_LL_MOD, TYPE_PACK, TYPE_SHADER, TYPE_TEXTURE_PACK, TYPE_WORLD,
 };
 
 pub use self::install_target::{ArkeStatus, Placement as ContentPlacement};
@@ -78,6 +78,7 @@ pub struct ContentDownloadRecord {
     pub stage: Option<String>,
 }
 
+pub mod bepack_market;
 pub mod curseforge;
 pub mod http;
 pub mod install_target;
@@ -202,7 +203,9 @@ impl ContentDownloadModule {
     async fn list_uncached(kernel:&KernelContext,query:&ContentListQuery)->Result<ContentListPage,KernelError>{
         let source = query.source.as_deref();
         let ctype = query.content_type.as_deref();
-        let result = if ll_mod_requested(source, ctype) {
+        let result = if source == Some(SOURCE_BEDROCKMOD) || ctype == Some(TYPE_PACK) {
+            bepack_market::list(kernel, query).await
+        } else if ll_mod_requested(source, ctype) {
             ll_list(kernel, query).await
         } else if source.is_none() || source == Some("") {
             if ctype.is_none() || ctype == Some("") {
@@ -279,6 +282,7 @@ impl ContentDownloadModule {
             Some(s) if s == SOURCE_CURSEFORGE => {
                 out.extend(curseforge::tags(kernel, content_type).await?)
             }
+            Some(s) if s == SOURCE_BEDROCKMOD => out.extend(bepack_market::tags().await),
             Some(s) if s == SOURCE_LIP => out.extend(lip::tags(kernel).await?),
             Some(s) if s == SOURCE_LL_ANDROID => {
                 out.extend(ll_android::tags(kernel).await?)
@@ -301,7 +305,9 @@ impl ContentDownloadModule {
         if android_ll_source() && !android_id_allowed(id) {
             return Err(KernelError::InvalidArgument(format!("Android content id is not supported: `{id}`")));
         }
-        let kind = if id.starts_with("lip:") {
+        let kind = if id.starts_with("bedrockmod:") {
+            "detail-pack-v1"
+        } else if id.starts_with("lip:") {
             "detail-game-targets-v2"
         } else if id.starts_with("cf:") {
             "detail-project-class-v1"
@@ -321,6 +327,8 @@ impl ContentDownloadModule {
             curseforge::detail(kernel, mod_id).await
         } else if let Some(ident) = id.strip_prefix("lip:") {
             lip::detail(kernel, ident).await
+        } else if id.starts_with("bedrockmod:") {
+            bepack_market::detail(kernel, id).await
         } else if let Some(ident) = ll_android::parse_mod_id(id) {
             ll_android::detail(kernel, ident).await
         } else {
@@ -356,6 +364,8 @@ impl ContentDownloadModule {
             curseforge::description(kernel, mod_id).await
         } else if let Some(ident) = id.strip_prefix("lip:") {
             lip::readme(kernel, ident, locale).await
+        } else if id.starts_with("bedrockmod:") {
+            bepack_market::readme(kernel, id, locale).await
         } else if ll_android::parse_mod_id(id).is_some() {
             // 目录条目的 `homepage_url` 即发布仓库，复用 lip 的抓取器。
             let repo_url = Self::detail_uncached(kernel, id).await?.repo_url;

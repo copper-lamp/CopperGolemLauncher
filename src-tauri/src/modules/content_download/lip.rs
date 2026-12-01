@@ -401,6 +401,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
         },
         files,
         game_versions,
+        pack: None,
     })
 }
 

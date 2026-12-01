@@ -16,6 +16,8 @@ pub const TYPE_TEXTURE_PACK: &str = "texture_pack";
 pub const TYPE_WORLD: &str = "world";
 pub const TYPE_SHADER: &str = "shader";
 pub const TYPE_LL_MOD: &str = "ll_mod";
+/// 整合包（BePack V2 标准包，完整可玩实例）。
+pub const TYPE_PACK: &str = "pack";
 
 /// 内容来源。
 pub const SOURCE_CURSEFORGE: &str = "curseforge";
@@ -25,6 +27,8 @@ pub const SOURCE_LIP: &str = "lip";
 /// 与 [`SOURCE_LIP`] 分开的原因见 `ll_android.rs` 模块文档：lip 依赖 lipd +
 /// BDS，且 lipr 资产全为 `win-x64`，安卓上既不可执行也无产物。
 pub const SOURCE_LL_ANDROID: &str = "lla";
+/// BedrockMod 官方整合包目录（BePack V2 registry 的 catalog 分支）。
+pub const SOURCE_BEDROCKMOD: &str = "bedrockmod";
 
 /// 排序方式：按下载量降序（默认）。
 pub const SORT_DOWNLOADS_DESC: &str = "downloads_desc";
@@ -135,6 +139,54 @@ pub struct ContentDetail {
     pub files: Vec<ContentFile>,
     /// 涉及的全部 MCBE 游戏版本（已去重、降序），供版本分类。
     pub game_versions: Vec<String>,
+    /// 整合包信息。仅 `bedrockmod` 来源填充，其它来源不序列化该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<PackInfo>,
+}
+
+/// 整合包详情（`bedrockmod` 来源专用）。
+///
+/// 与通用 `files` 并存：`files` 供现有详情页渲染版本列表，`pack` 提供安装
+/// 与升级需要的精确字段（游戏版本、加载器、包摘要、发布信息）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackInfo {
+    /// 作者仓库（`owner/name`），用于「快速链接」与文档来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// 包模式（当前只有 `standard`）。
+    pub mode: String,
+    /// 列表展示用：最新版本声明的游戏版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_version: Option<String>,
+    /// 列表展示用：加载器描述（`levilamina 26.51.9`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    /// 可选安装的版本（仅 active，稳定版在前）。
+    pub versions: Vec<PackVersion>,
+}
+
+/// 整合包的一个可安装版本。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackVersion {
+    pub version: String,
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+    pub download_url: String,
+    /// 该版本精确绑定的游戏版本。
+    pub game_version: String,
+    /// 加载器描述（`levilamina 26.51.9`）；无加载器为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    pub target: String,
+    pub published_at: String,
+    pub release_url: String,
+    /// `active` / `yanked` 等目录状态。
+    pub state: String,
 }
 
 /// 列表查询参数（命令层入参，camelCase）。
