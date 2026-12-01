@@ -88,6 +88,7 @@ pub mod lip_queue;
 pub mod ll_android;
 pub mod loader_catalog;
 pub mod model;
+pub mod receipts;
 
 /// 模块唯一标识。
 pub const MODULE_ID: &str = "content-download";
@@ -578,7 +579,7 @@ impl ContentDownloadModule {
         let db = kernel.db().clone();
         let sink = lip_progress_sink(db.clone(), kernel.events().clone(), operation_id.to_string())
             .with_receipts(move |target, tree, url, sha256| {
-                write_source_receipt(&db, target, tree, &RemoteSource { url: url.to_owned(), sha256: sha256.to_owned() });
+                write_source_receipt(target, tree, &RemoteSource { url: url.to_owned(), sha256: sha256.to_owned() });
             });
         // 排队：同一实例串行、跨实例按下载中心的「同时下载」并行。排到之前就把状态
         // 告诉界面，否则用户只看到一条 0% 不动的记录。
@@ -1535,51 +1536,41 @@ fn update_lip_record(
 
 pub(crate) struct SourceReceipt {
     pub tree_sha256: String,
-    pub remote: copper_native_module_protocol::instance_source::RemoteSource,
+    /// 可验证外链；没有（例如 LeviLamina 包引用）时为 `None`，按随包处理。
+    pub remote: Option<copper_native_module_protocol::instance_source::RemoteSource>,
 }
 
-pub(crate) fn instance_source_receipts(kernel: &KernelContext, instance: &std::path::Path) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
-    kernel.db().with_conn(|conn| {
-        let prefix = format!("{}{}", instance.to_string_lossy(), std::path::MAIN_SEPARATOR);
-        let mut statement = conn.prepare(
-            "SELECT path, tree_sha256, url, archive_sha256 FROM module_content_source_receipt
-             WHERE substr(path, 1, length(?1)) = ?1",
-        )?;
-        let rows = statement.query_map([prefix], |row| {
-            Ok((PathBuf::from(row.get::<_, String>(0)?), SourceReceipt {
-                tree_sha256: row.get(1)?,
-                remote: copper_native_module_protocol::instance_source::RemoteSource {
-                    url: row.get(2)?, sha256: row.get(3)?,
-                },
-            }))
-        })?;
-        rows.collect::<Result<_, _>>().map_err(KernelError::from)
-    })
+pub(crate) fn instance_source_receipts(_kernel: &KernelContext, instance: &std::path::Path) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
+    let mut receipts = std::collections::HashMap::new();
+    for (key, receipt) in receipts::read(instance) {
+        let path = instance.join(key.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Some(tree) = receipt.tree_sha256 else { continue };
+        receipts.insert(path, SourceReceipt {
+            tree_sha256: tree,
+            remote: receipt.url.zip(receipt.archive_sha256).map(|(url, sha256)| RemoteSource { url, sha256 }),
+        });
+    }
+    Ok(receipts)
 }
 
 /// Use the receipt primary key for publish checks instead of walking the instance's receipts.
 pub(crate) fn instance_source_selected_receipts(
-    kernel: &KernelContext, paths: &[PathBuf], deadline: std::time::Instant,
+    _kernel: &KernelContext, paths: &[PathBuf], _deadline: std::time::Instant,
 ) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
-    if paths.is_empty() { return Ok(std::collections::HashMap::new()); }
-    kernel.db().with_conn(|conn| {
-        let mut statement = conn.prepare_cached(
-            "SELECT tree_sha256, url, archive_sha256 FROM module_content_source_receipt WHERE path = ?1",
-        )?;
-        let mut receipts = std::collections::HashMap::new();
-        for path in paths {
-            if std::time::Instant::now() >= deadline { break; }
-            let Some(path_text) = path.to_str() else { continue; };
-            let mut rows = statement.query([path_text])?;
-            if let Some(row) = rows.next()? {
-                receipts.insert(path.clone(), SourceReceipt {
-                    tree_sha256: row.get(0)?,
-                    remote: RemoteSource { url: row.get(1)?, sha256: row.get(2)? },
-                });
-            }
-        }
-        Ok(receipts)
-    })
+    let mut receipts = std::collections::HashMap::new();
+    if paths.is_empty() { return Ok(receipts); }
+    let Some(instance) = paths.iter().find_map(|path| receipts::instance_root(path)) else { return Ok(receipts) };
+    let file = receipts::read(&instance);
+    for path in paths {
+        let Some(key) = receipts::relative_key(&instance, path) else { continue };
+        let Some(receipt) = file.get(&key) else { continue };
+        let Some(tree) = receipt.tree_sha256.clone() else { continue };
+        receipts.insert(path.clone(), SourceReceipt {
+            tree_sha256: tree,
+            remote: receipt.url.clone().zip(receipt.archive_sha256.clone()).map(|(url, sha256)| RemoteSource { url, sha256 }),
+        });
+    }
+    Ok(receipts)
 }
 
 pub(crate) fn instance_source_preview_records(
@@ -1598,9 +1589,6 @@ pub(crate) fn instance_source_preview_records(
             "SELECT dest, name FROM module_content_download_record
              WHERE state = 'installed' AND (substr(dest, 1, length(?1)) = ?1 COLLATE {collation}
                 OR substr(dest, 1, length(?2)) = ?2 COLLATE {collation})
-             UNION
-             SELECT path, NULL FROM module_content_source_receipt
-             WHERE substr(path, 1, length(?1)) = ?1 COLLATE {collation}
              ORDER BY 1, 2 DESC"
         );
         let mut statement = conn.prepare(&sql)?;
@@ -1643,19 +1631,40 @@ pub(crate) fn fixed_github_release(url: &reqwest::Url) -> bool {
         if !owner.is_empty() && !repo.is_empty() && !asset.is_empty() && !tag.is_empty() && !tag.eq_ignore_ascii_case("latest"))
 }
 
-fn write_source_receipt(db: &DatabaseService, landed: &std::path::Path, tree: &str, remote: &RemoteSource) {
-    let Ok(canonical) = landed.canonicalize() else { return; };
-    if let Err(error) = db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO module_content_source_receipt (path, tree_sha256, url, archive_sha256)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(path) DO UPDATE SET tree_sha256=excluded.tree_sha256,
-               url=excluded.url, archive_sha256=excluded.archive_sha256",
-            rusqlite::params![canonical.to_string_lossy(), tree, remote.url, remote.sha256],
-        )?;
-        Ok::<_, KernelError>(())
-    }) {
-        log::warn!("[content-download] could not persist source receipt: {error}");
+fn write_source_receipt(landed: &std::path::Path, tree: &str, remote: &RemoteSource) {
+    write_instance_receipt(landed, tree, Some(remote.url.clone()), Some(remote.sha256.clone()), None);
+}
+
+/// 把回执同时写进实例内的单文件。
+///
+/// 数据库仍是旧数据的读取兜底，但**写入只认实例文件**：实例随目录移动，
+/// 回执跟着走；这也是工坊能解析行为包与加载器模组的唯一可靠来源。
+pub(crate) fn write_instance_receipt(
+    landed: &std::path::Path,
+    tree: &str,
+    url: Option<String>,
+    archive_sha256: Option<String>,
+    package: Option<String>,
+) {
+    let Ok(canonical) = landed.canonicalize() else { return };
+    let Some(instance) = receipts::instance_root(&canonical) else { return };
+    let Some(key) = receipts::relative_key(&instance, &canonical) else { return };
+    let kind = match key.split('/').next().unwrap_or_default() {
+        "mods" => "native-mod",
+        "shaderpacks" => "shader-pack",
+        _ => "",
+    };
+    let receipt = receipts::Receipt {
+        kind: kind.to_owned(),
+        url,
+        archive_sha256,
+        tree_sha256: Some(tree.to_owned()),
+        package,
+        name: canonical.file_name().and_then(|name| name.to_str()).map(str::to_owned),
+        installed_at: crate::modules::home::meta::now_rfc3339(),
+    };
+    if let Err(error) = receipts::record(&instance, &key, receipt) {
+        log::warn!("[content-download] could not write instance receipt: {error}");
     }
 }
 
@@ -1817,7 +1826,7 @@ fn apply_download_status(
                     let path = std::path::Path::new(task_dest);
                     if let Some((tree, sha256)) = crate::registry::instance_source::installed_file_evidence(path) {
                         if input.expected_sha256.as_ref().is_none_or(|expected| expected == &sha256) {
-                            write_source_receipt(db, path, &tree, &RemoteSource { url: input.url, sha256 });
+                            write_source_receipt(path, &tree, &RemoteSource { url: input.url, sha256 });
                         }
                     }
                 }
@@ -2011,7 +2020,7 @@ fn install_staged_content(
     match outcome {
         Ok((landed, evidence)) => {
             if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
-                write_source_receipt(db, &landed, &tree, &RemoteSource { url: input.url.clone(), sha256 });
+                write_source_receipt(&landed, &tree, &RemoteSource { url: input.url.clone(), sha256 });
             }
             mark_record_state_by_id(db, &pending.item_id, "installed", None);
             let _ = set_record_dest(db, &pending.item_id, &landed.to_string_lossy());
@@ -2075,7 +2084,7 @@ fn install_ll_android_mod(
     match ll_android::install_archive_with_evidence(&archive, &mod_dir, &display, pending.remote.as_ref()) {
         Ok(evidence) => {
             if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
-                write_source_receipt(db, &mod_dir, &tree, &RemoteSource { url: input.url.clone(), sha256 });
+                write_source_receipt(&mod_dir, &tree, &RemoteSource { url: input.url.clone(), sha256 });
             }
             let _ = std::fs::remove_file(&archive);
             mark_record_state_by_id(

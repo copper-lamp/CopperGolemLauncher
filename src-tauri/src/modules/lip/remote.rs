@@ -50,7 +50,13 @@ pub struct RemoteClient {
 }
 
 impl RemoteClient {
+    /// cache_dir 由本客户端拥有：资产下载与解包临时目录都放在这里。
+    ///
+    /// 必须在这里建目录。安装流程用 tempfile::tempdir_in(cache_dir) 建临时工作目录，
+    /// 父目录不存在会直接以 os error 3 失败；早期实现只拼 cache_dir/<file> 交给下载引擎，
+    /// 父目录由下载引擎顺手创建，因此这个前提从未被显式建立。
     pub fn new(cache_dir: PathBuf, proxy: Option<UrlResolver>) -> Result<Self, LipError> {
+        std::fs::create_dir_all(&cache_dir)?;
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)

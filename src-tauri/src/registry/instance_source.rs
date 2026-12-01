@@ -562,7 +562,7 @@ fn add_resource(
             if publish_remote_kind(&resource.kind) {
                 resource.remote = receipt
                     .filter(|receipt| receipt.tree_sha256 == tree)
-                    .map(|receipt| receipt.remote.clone());
+                    .and_then(|receipt| receipt.remote.clone());
             }
             if resource.remote.is_none() {
                 for (relative, file_path, digest) in files {

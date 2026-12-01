@@ -74,6 +74,8 @@ struct Pack {
     #[serde(default)]
     package: Option<Package>,
     #[serde(default)]
+    icon: Option<PackIcon>,
+    #[serde(default)]
     detail: Option<DetailRef>,
 }
 
@@ -101,6 +103,13 @@ struct Package {
     name: String,
     #[serde(default)]
     url: String,
+}
+
+/// 目录里按内容寻址发布的图标。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PackIcon {
+    #[serde(default)]
+    path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -246,7 +255,7 @@ fn item(pack: &Pack) -> ContentItem {
         name: pack.name.clone(),
         description: pack.description.clone(),
         author: pack.author.as_ref().map(|author| author.name.clone()).filter(|name| !name.is_empty()),
-        icon_url: None,
+        icon_url: pack.icon.as_ref().filter(|icon| !icon.path.is_empty()).map(|icon| canonical(&icon.path)),
         categories: Vec::new(),
         min_game_version: pack.game_version.clone(),
         max_game_version: pack.game_version.clone(),
