@@ -33,7 +33,7 @@ const MAX_SNAPSHOTS: usize = 4;
 // 发布快照要读选中资源的真实字节；资源多、包大时 3 秒必然超时。
 // 这里给的是「绝不无限挂起」的上限，而不是性能目标。
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(180);
-const PUBLISH_WORKERS: usize = 8;
+const PUBLISH_WORKERS: usize = 16;
 static INSTANCE_IDS: Mutex<()> = Mutex::new(());
 // Bound blocking I/O even if multiple sessions make requests or time out at once.
 static PUBLISH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -163,7 +163,10 @@ impl SessionSources {
             (Some(selections), None) => selections,
             _ => return Err(arguments()),
         };
-        let (snapshot, first_page) = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        // 摘要在进入阻塞线程之前取好并移动进去：阻塞闭包要求 'static，
+        // 不能让它借用 `self`。
+        let cached = { let state = self.state.lock(); (*state).back().map(|snapshot| snapshot.digests.clone()).unwrap_or_default() };
+        let (snapshot, first_page) = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async move {
             let permit = PUBLISH_SLOTS.acquire().await.map_err(|_| scan_error())?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
@@ -174,7 +177,7 @@ impl SessionSources {
                 let paths = selections.iter().filter(|row| publish_remote_kind(&row.kind))
                     .map(|row| publish_path(&instance.dir, &row.path)).collect::<Vec<_>>();
                 let receipts = instance_source_selected_receipts(&kernel, &paths, deadline).map_err(|_| scan_error())?;
-                let snapshot = build_publish_snapshot(instance, selections, &receipts, deadline)?;
+                let snapshot = build_publish_snapshot(instance, selections, &receipts, &cached, deadline)?;
                 let first_page = snapshot.page(0)?;
                 Ok((snapshot, first_page))
             }).await.map_err(|_| err("host_failure", "Instance source worker could not finish"))?
@@ -736,7 +739,7 @@ fn parallel_publish_map<T: Sync, U: Send>(
 
 fn build_publish_snapshot(
     instance: ManagedInstance, mut selections: Vec<SnapshotSelection>, receipts: &HashMap<PathBuf, SourceReceipt>,
-    deadline: Instant,
+    cached: &HashMap<PathBuf, FileDigest>, deadline: Instant,
 ) -> Result<Snapshot, NativeError> {
     check_publish_deadline(deadline)?;
     let boundary = &instance.dir;
@@ -805,7 +808,7 @@ fn build_publish_snapshot(
     if file_paths.len() > FILE_LIMIT { return Err(inventory_limit()); }
 
     let file_paths: Vec<_> = file_paths.into_iter().collect();
-    let scanned = parallel_publish_map(&file_paths, deadline, |path| hash_file_before(boundary, path, Some(deadline)))?;
+    let scanned = parallel_publish_map(&file_paths, deadline, |path| hash_file_cached(boundary, path, Some(deadline), cached))?;
     let digests: HashMap<_, _> = file_paths.into_iter().zip(scanned).collect();
     for (resource, path, package) in resources {
         check_publish_deadline(deadline)?;
@@ -1393,6 +1396,22 @@ fn limited_read(boundary: &Path, path: &Path, maximum: u64) -> io::Result<Vec<u8
 
 fn hash_file(boundary: &Path, path: &Path) -> io::Result<FileDigest> {
     hash_file_before(boundary, path, None)
+}
+
+/// 复用上次扫描的摘要：文件的时间戳与大小没变就不再读一遍。
+///
+/// 发布快照与全量扫描读的是同一批文件；没有这一步，选中资源会被完整重读一次，
+/// 大包下就是几秒到几十秒的纯重复 I/O。
+fn hash_file_cached(
+    boundary: &Path, path: &Path, deadline: Option<Instant>, cached: &HashMap<PathBuf, FileDigest>,
+) -> io::Result<FileDigest> {
+    let file = open_scoped(boundary, path)?;
+    let stamp = Stamp::new(&file.metadata()?);
+    if let Some(hit) = cached.get(path).filter(|hit| hit.stamp == stamp && hit.sha256.len() == 64) {
+        return Ok(hit.clone());
+    }
+    drop(file);
+    hash_file_before(boundary, path, deadline)
 }
 
 fn hash_file_before(boundary: &Path, path: &Path, deadline: Option<Instant>) -> io::Result<FileDigest> {
