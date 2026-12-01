@@ -341,6 +341,20 @@
       "overrides": "Applying overrides",
       "verify": "Verifying",
       "done": "Done"
-    }
+    },
+    "panelTitle": "Integration",
+    "resourcesOk": "Installed resources",
+    "checkUpdate": "Check for updates",
+    "checkingUpdate": "Checking…",
+    "checkFailed": "Update check failed, try again later",
+    "hasUpdate": "Version {version} is available",
+    "upToDate": "Already up to date",
+    "needReinstall": "The new version targets another game version; reinstall the integration pack",
+    "upgrade": "Update integration",
+    "upgrading": "Updating…",
+    "failedTitle": "Resources that failed to install",
+    "disabledTitle": "Disabled resources",
+    "disabledNote": "Files stay under .bepack/disabled in the instance and can be deleted manually.",
+    "readonlyNote": "A pack instance takes its mode and resources from the integration pack."
   }
 }

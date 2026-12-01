@@ -389,3 +389,67 @@ export interface PackInstallProgress {
 export function packInstall(request: PackInstallRequest): Promise<PackInstallReport> {
   return call<PackInstallReport>("bepack_install", { request });
 }
+
+/** 实例内的整合包资源项。 */
+export interface BepackResourceState {
+  index: number;
+  path: string;
+  kind: string;
+  name: string;
+  state: string;
+}
+
+/** 安装时未成功的资源。 */
+export interface BepackFailure {
+  field: string;
+  reason: string;
+}
+
+/** 升级时被禁用的旧资源。 */
+export interface BepackDisabled {
+  name: string;
+  path: string;
+  disabledAt: string;
+  reason: string;
+}
+
+/** 整合包实例状态（非整合包实例为 null）。 */
+export interface InstancePackSummary {
+  instance: string;
+  packId: string;
+  version: string;
+  manifestId: string;
+  installedAt: string;
+  packageSha256: string;
+  gameVersion: string;
+  loader?: string | null;
+  resources: BepackResourceState[];
+  failed: BepackFailure[];
+  disabled: BepackDisabled[];
+}
+
+/** 更新检查结果。 */
+export interface PackUpdateInfo {
+  instance: string;
+  currentVersion: string;
+  latestVersion: string | null;
+  available: boolean;
+  requiresReinstall: boolean;
+  gameVersion: string | null;
+  notes: string[];
+}
+
+/** 读取实例的整合包状态。 */
+export function bepackInstance(instance: string): Promise<InstancePackSummary | null> {
+  return call<InstancePackSummary | null>("bepack_instance", { instance });
+}
+
+/** 检查整合包是否有更新。 */
+export function bepackCheckUpdate(instance: string): Promise<PackUpdateInfo> {
+  return call<PackUpdateInfo>("bepack_check_update", { instance });
+}
+
+/** 原地升级整合包。 */
+export function bepackUpgrade(instance: string, version?: string): Promise<PackInstallReport> {
+  return call<PackInstallReport>("bepack_upgrade", { instance, version: version ?? null });
+}

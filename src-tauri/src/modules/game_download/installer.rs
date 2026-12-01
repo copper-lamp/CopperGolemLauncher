@@ -2198,6 +2198,16 @@ async fn install_loader(
     )))
 }
 
+
+/// 只安装/替换加载器（整合包升级用）。
+///
+/// 与整包安装共用同一条 LIP 编排：卸载旧文件、落位新版本与运行时依赖都在引擎内完成，
+/// 因此升级不需要重建游戏运行时，也不会碰世界与用户配置。
+pub(crate) async fn install_bepack_loader(ctx: &Ctx, install_dir: &Path, version: &str) -> Result<(), KernelError> {
+    let mut progress = InstallProgress::new(ctx, None, 1);
+    install_loader(ctx, install_dir, version, &mut progress).await
+}
+
 /// 广播安装失败（供下载中心 / 详情提示）。
 fn publish_failed(
     ctx: &Ctx,

@@ -344,6 +344,29 @@ pub fn place(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, it
     }
 }
 
+/// 资源在实例内的目标绝对路径。安装、升级与元数据记录共用同一份推导。
+fn target_path(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, item: &Resource) -> PathBuf {
+    let root = match item.kind {
+        Kind::ResourcePack => roots.com_mojang.join(isolate::RESOURCE_PACKS_DIR),
+        Kind::BehaviorPack => roots.com_mojang.join(isolate::BEHAVIOR_PACKS_DIR),
+        Kind::WorldTemplate => roots.com_mojang.join(isolate::TEMPLATES_DIR),
+        Kind::World => roots.worlds.clone().unwrap_or_else(|| match xuid {
+            Some(id) => roots.users_root.join(id).join(isolate::SHARED_GAME_DIR).join(isolate::WORLDS_DIR),
+            None => roots.com_mojang.join(isolate::WORLDS_DIR),
+        }),
+        Kind::NativeMod => mods::mods_dir_at(stage),
+        Kind::ShaderPack => mods::mods_dir_at(stage).join("arke/shaderpacks"),
+    };
+    root.join(&item.name)
+}
+
+/// 资源相对实例根的路径（反斜杠归一为正斜杠），用于元数据与升级比对。
+pub fn target_relative(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, item: &Resource) -> Option<String> {
+    let target = target_path(stage, roots, xuid, item);
+    let relative = target.strip_prefix(stage).ok()?;
+    Some(relative.to_string_lossy().replace(char::from(92), "/"))
+}
+
 /// 容错模式：逐项落位，失败项单独返回。
 ///
 /// 与 [`prepare_tolerant`] 配套：整合包安装把失败项汇总给用户，实例照常提交。
@@ -357,20 +380,7 @@ pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<
         let field = format!("/resources/{index}");
         if item.kind == Kind::ShaderPack { shader_seen = true; }
         let result = (|| -> Result<(), KernelError> {
-            let root = match item.kind {
-                Kind::ResourcePack => roots.com_mojang.join(isolate::RESOURCE_PACKS_DIR),
-                Kind::BehaviorPack => roots.com_mojang.join(isolate::BEHAVIOR_PACKS_DIR),
-                Kind::WorldTemplate => roots.com_mojang.join(isolate::TEMPLATES_DIR),
-                Kind::World => roots.worlds.clone().unwrap_or_else(|| {
-                    match xuid {
-                        Some(id) => roots.users_root.join(id).join(isolate::SHARED_GAME_DIR).join(isolate::WORLDS_DIR),
-                        None => roots.com_mojang.join(isolate::WORLDS_DIR),
-                    }
-                }),
-                Kind::NativeMod => mods::mods_dir_at(stage),
-                Kind::ShaderPack => mods::mods_dir_at(stage).join("arke/shaderpacks"),
-            };
-            let target = root.join(&item.name);
+            let target = target_path(stage, roots, xuid, item);
             let relative = target.strip_prefix(stage).map_err(|_| invalid(&field, "destination is outside the instance"))?;
             if !targets.insert(path_key(&relative.to_string_lossy().replace('\\', "/"))) {
                 return Err(invalid(&field, "resource placement collision"));

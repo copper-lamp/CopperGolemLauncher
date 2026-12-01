@@ -341,6 +341,20 @@
       "overrides": "应用覆盖文件",
       "verify": "核对安装结果",
       "done": "完成"
-    }
+    },
+    "panelTitle": "整合包",
+    "resourcesOk": "已装资源",
+    "checkUpdate": "检查更新",
+    "checkingUpdate": "检查中…",
+    "checkFailed": "检查更新失败，可稍后重试",
+    "hasUpdate": "有新版本 v{version}",
+    "upToDate": "已是最新版本",
+    "needReinstall": "新版本需要不同的游戏版本，请重新安装整合包",
+    "upgrade": "更新整合包",
+    "upgrading": "更新中…",
+    "failedTitle": "安装时未完成的资源",
+    "disabledTitle": "已禁用资源",
+    "disabledNote": "文件保留在实例目录的 .bepack/disabled 下，可手动删除。",
+    "readonlyNote": "整合包实例的模式与资源由整合包决定，不能单独修改。"
   }
 }

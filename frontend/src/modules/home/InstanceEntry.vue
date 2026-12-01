@@ -28,6 +28,8 @@ import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import { usePlatform } from "../../composables/usePlatform";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
+import InstancePackPanel from "./InstancePackPanel.vue";
+import type { InstancePackSummary } from "../content-download/api";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import IconEditDialog from "./IconEditDialog.vue";
 import InstanceEditDialog from "./InstanceEditDialog.vue";
@@ -125,6 +127,9 @@ const typeLabel = computed(() => {
 // ---------------------------------------------------------------- 模式
 
 const compatText = useCompatibilityText();
+/** 当前实例的整合包状态；非空即锁定为整合包模式。 */
+const packState = ref<InstancePackSummary | null>(null);
+
 const modeOptions = computed(() => {
   if (current.value?.compatibility) return [{ value: 'original', label: compatText('bound') }];
   const options = [
@@ -396,7 +401,7 @@ function onUpdated(updated: VersionView) {
             <CoSegmented
               :model-value="current.mode"
               :options="modeOptions"
-              :disabled="switching || !!current.compatibility"
+              :disabled="switching || !!current.compatibility || !!packState"
               @update:model-value="changeMode"
             />
           </div>
@@ -413,6 +418,8 @@ function onUpdated(updated: VersionView) {
             </button>
           </div>
         </div>
+
+        <InstancePackPanel :instance="current.name" @loaded="packState = $event" />
 
         <div class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.options.label") }}</span>

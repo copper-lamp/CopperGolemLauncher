@@ -129,6 +129,9 @@ impl UwpVersionMeta {
 #[serde(rename_all = "camelCase")]
 pub struct BepackResourceState {
     pub index: u32,
+    /// 资源落位后相对实例根的路径；升级用它判断"哪些旧资源不再被声明"。
+    #[serde(default)]
+    pub path: String,
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,

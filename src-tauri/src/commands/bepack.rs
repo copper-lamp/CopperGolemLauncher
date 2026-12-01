@@ -8,7 +8,7 @@ use tauri::State;
 
 use crate::commands::into_command_error;
 use crate::error::CommandResult;
-use crate::modules::bepack::market::{self, InstallReport, InstallRequest};
+use crate::modules::bepack::market::{self, InstallReport, InstallRequest, InstancePackSummary, UpdateInfo};
 use crate::state::KernelContext;
 
 /// 从官方目录安装整合包到新实例。
@@ -18,4 +18,32 @@ pub async fn bepack_install(
     request: InstallRequest,
 ) -> CommandResult<InstallReport> {
     market::install(kernel.inner(), &request).await.map_err(into_command_error)
+}
+
+/// 检查整合包实例是否有更新。
+#[tauri::command]
+pub async fn bepack_check_update(
+    kernel: State<'_, KernelContext>,
+    instance: String,
+) -> CommandResult<UpdateInfo> {
+    market::check_update(kernel.inner(), &instance).await.map_err(into_command_error)
+}
+
+/// 原地升级整合包实例：只替换加载器与新包声明的资源。
+#[tauri::command]
+pub async fn bepack_upgrade(
+    kernel: State<'_, KernelContext>,
+    instance: String,
+    version: Option<String>,
+) -> CommandResult<InstallReport> {
+    market::upgrade(kernel.inner(), &instance, version).await.map_err(into_command_error)
+}
+
+/// 读取实例的整合包状态；非整合包实例返回 `null`。
+#[tauri::command]
+pub async fn bepack_instance(
+    kernel: State<'_, KernelContext>,
+    instance: String,
+) -> CommandResult<Option<InstancePackSummary>> {
+    market::instance_status(kernel.inner(), &instance).map_err(into_command_error)
 }
