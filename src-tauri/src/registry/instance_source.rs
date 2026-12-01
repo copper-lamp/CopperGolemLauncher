@@ -30,7 +30,9 @@ const TREE_DEPTH_LIMIT: usize = 64;
 const OVERRIDE_FILE_SIZE_LIMIT: u64 = 64 * 1024 * 1024;
 const OVERRIDE_HASH_LIMIT: u64 = 1024 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 4;
-const PUBLISH_TIMEOUT: Duration = Duration::from_secs(3);
+// 发布快照要读选中资源的真实字节；资源多、包大时 3 秒必然超时。
+// 这里给的是「绝不无限挂起」的上限，而不是性能目标。
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(180);
 const PUBLISH_WORKERS: usize = 8;
 static INSTANCE_IDS: Mutex<()> = Mutex::new(());
 // Bound blocking I/O even if multiple sessions make requests or time out at once.
