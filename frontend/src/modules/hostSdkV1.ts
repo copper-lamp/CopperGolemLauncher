@@ -117,6 +117,8 @@ export interface CopperHostSdkV1 {
     t(key: string, params?: Record<string, string | number>): string;
   };
   /** Components inherit --copper-* tokens and the resolved data-theme on the host root. */
+  /** 内核吐司：模块与宿主共用同一条提示队列。 */
+  toast?(message: string, kind?: "info" | "success" | "error"): void;
   readonly theme: Readonly<{ mode: "dark" | "light" | "auto" | "time"; accent: string }>;
 }
 

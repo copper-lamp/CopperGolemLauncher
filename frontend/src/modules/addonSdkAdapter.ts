@@ -13,6 +13,7 @@ import type { AddonFrontendDescriptor } from "./addonRuntime";
 import type { AddonScope } from "./addonScope";
 import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1, ModuleBackendErrorV1, NativeCredentialStatusV1, NativeScopeV1 } from "./hostSdkV1";
 import { registerAddonNav, setAddonBreadcrumbs } from "./registry";
+import { showToast } from "../composables/useToast";
 
 const titlebarTarget = "#copper-titlebar-actions";
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -275,6 +276,10 @@ export function activateSdkAddon(
       t: (key, params) => translateAddon(namespace, key, params),
     },
     theme,
+    toast(message, kind) {
+      // 模块与内核共用同一条吐司队列，位置、时长与配色一致。
+      showToast(String(message), kind === "error" || kind === "success" ? kind : "info");
+    },
   };
   const result: unknown = effects.run(() => activate(host));
   if (typeof result === "function") scope.own(result as () => void);
