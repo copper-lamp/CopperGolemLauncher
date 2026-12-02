@@ -296,7 +296,12 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
     })();
     if result.is_ok() {
         kernel.events().publish("imports.completed", serde_json::json!({ "kind": item.preview.kind, "moduleId": item.preview.module_id }));
-        if item.preview.kind == "module" { kernel.events().publish("modules-changed", serde_json::json!({ "id": item.preview.module_id })); }
+        if item.preview.kind == "module" {
+            if let Some(id) = item.preview.module_id.as_deref() {
+                crate::commands::modules::boot_module_after_install(kernel, id);
+            }
+            kernel.events().publish("modules-changed", serde_json::json!({ "id": item.preview.module_id }));
+        }
         else { kernel.events().publish("home.content-changed", serde_json::json!({})); }
     }
     if result.is_ok() || item.created.elapsed() > Duration::from_secs(1800) {

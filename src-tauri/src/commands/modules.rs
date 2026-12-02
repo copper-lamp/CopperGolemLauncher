@@ -49,6 +49,15 @@ pub fn hot_reload_module(
     hot_load(kernel, id)
 }
 
+/// 导入完成后按启用状态热装载（文件关联 / 启动参数导入使用）。
+pub fn boot_module_after_install(kernel: &KernelContext, id: &str) {
+    if !kernel.modules().is_enabled(kernel, id) { return; }
+    let report = hot_load(kernel, id);
+    if !report.loaded {
+        log::warn!("[modules] 导入后热装载失败 {id}：{:?}", report.error);
+    }
+}
+
 /// 手动触发一次模块热重载（安装新版本后由前端调用）。
 #[tauri::command]
 pub fn modules_runtime_reload(
