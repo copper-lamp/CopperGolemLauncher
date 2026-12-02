@@ -1,12 +1,14 @@
 //! 模块命令：模块清单、启用 / 禁用、权限授权与越权留痕。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::str::FromStr;
 
 use tauri::State;
 
 use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
+use crate::registry::loader::{AddonLoadReport, ModuleLoader};
 use crate::registry::modules::ModuleInfo;
 use crate::registry::sandbox::{Grant, ModuleSandbox, Permission, ViolationRecord};
 use crate::state::KernelContext;
@@ -17,7 +19,50 @@ pub fn modules_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec<Modul
     Ok(kernel.inner().modules().list(kernel.inner()))
 }
 
-/// 切换模块启用状态（下次启动生效）。
+/// 构造一个按需装载器：与启动期同源，供热装载/热重载使用。
+fn addon_loader(kernel: &KernelContext) -> ModuleLoader {
+    use crate::registry::helper_backend::HelperBackend;
+    ModuleLoader::new(Arc::new(HelperBackend::new(
+        Arc::clone(kernel.modules()),
+        Arc::clone(kernel.intents()),
+        Arc::clone(kernel.sandbox()),
+        Arc::clone(kernel.events()),
+        Arc::clone(kernel.module_storage()),
+    )))
+}
+
+/// 热装载并启动一个附加模块（不重启应用）。
+fn hot_load(kernel: &KernelContext, id: &str) -> AddonLoadReport {
+    let report = addon_loader(kernel).load_addon(kernel, id);
+    kernel.modules().boot_addons(kernel);
+    report
+}
+
+/// 热重载：先停掉运行中的会话，再按磁盘当前状态重新装载。
+pub fn hot_reload_module(
+    kernel: &KernelContext,
+    native: &crate::registry::native_backend::NativeBackends,
+    id: &str,
+) -> AddonLoadReport {
+    native.retire_blocking(id);
+    kernel.modules().mark_native_stopped(id);
+    hot_load(kernel, id)
+}
+
+/// 手动触发一次模块热重载（安装新版本后由前端调用）。
+#[tauri::command]
+pub fn modules_runtime_reload(
+    kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
+    id: String,
+) -> CommandResult<AddonLoadReport> {
+    let kernel = kernel.inner();
+    let report = hot_reload_module(kernel, &native, &id);
+    kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
+    Ok(report)
+}
+
+/// 切换模块启用状态：附加模块即时热装载/热卸载，内置模块下次启动生效。
 #[tauri::command]
 pub fn modules_set_enabled(
     kernel: State<'_, KernelContext>,
@@ -41,6 +86,16 @@ pub fn modules_set_enabled(
         }
         native_install::set_enabled(kernel, &id, enabled, native_digest.as_deref(), native_approval_id.as_deref())
             .map_err(into_command_error)?;
+        if enabled {
+            let report = hot_load(kernel, &id);
+            if !report.loaded {
+                return Err(into_command_error(KernelError::Module(
+                    report.error.unwrap_or_else(|| "模块热装载失败".into()),
+                )));
+            }
+        } else {
+            addon_loader(kernel).unload_addon(kernel, &id);
+        }
         kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
         return Ok(());
     }
@@ -117,17 +172,29 @@ pub async fn modules_install(
 
 /// 本地导入仅接受原生文件选择结果；调用方不能传入任意路径。
 #[tauri::command]
-pub async fn modules_import_local(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<Option<crate::registry::install::InstallOutcome>> {
+pub async fn modules_import_local(app: tauri::AppHandle, kernel: State<'_, KernelContext>, native: State<'_, crate::registry::native_backend::NativeBackends>) -> CommandResult<Option<crate::registry::install::InstallOutcome>> {
     use tauri_plugin_dialog::DialogExt;
     let selected = app.dialog().file().add_filter("Copper module", &["cglm"]).blocking_pick_file();
     let Some(selected) = selected else { return Ok(None) };
     let selected = selected.into_path().map_err(|e| into_command_error(KernelError::Module(format!("无法读取所选模块包: {e}"))))?;
     let outcome = crate::registry::install::install_local_package(&selected, kernel.paths().modules_dir(), |id| {
-        if kernel.modules().is_registered(id) && (kernel.modules().origin_of(id).is_builtin() || kernel.modules().is_running(id)) {
-            return Err(KernelError::Module("不能替换内置或正在运行的模块，请禁用并重启后重试".into()));
+        if kernel.modules().is_registered(id) && kernel.modules().origin_of(id).is_builtin() {
+            return Err(KernelError::Module("不能替换内置模块".into()));
+        }
+        // 已安装的附加模块可以直接替换：先停掉运行中的会话并注销，
+        // 安装完成后由下面热装载新版本，不需要用户重启应用。
+        if kernel.modules().is_running(id) {
+            native.retire_blocking(id);
+            kernel.modules().mark_native_stopped(id);
+            let _ = kernel.modules().unregister(id);
         }
         Ok(())
     }).map_err(into_command_error)?;
+    let report = hot_load(kernel.inner(), &outcome.id);
+    if !report.loaded {
+        log::warn!("[modules] 导入后热装载失败 {}：{:?}", outcome.id, report.error);
+    }
+    kernel.events().publish("modules-changed", serde_json::json!({ "id": outcome.id }));
     Ok(Some(outcome))
 }
 

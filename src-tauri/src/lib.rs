@@ -493,6 +493,7 @@ pub fn run() {
             commands::updater::updater_status,
             commands::modules::modules_list,
             commands::modules::modules_set_enabled,
+            commands::modules::modules_runtime_reload,
             // 模块隔离：权限授权与越权留痕
             commands::modules::sandbox_permissions,
             commands::modules::sandbox_grants,

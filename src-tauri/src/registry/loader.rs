@@ -90,6 +90,20 @@ impl ModuleLoader {
             .collect()
     }
 
+    /// 热装载：按磁盘当前状态装载一个附加模块（不重启应用）。
+    ///
+    /// 启用、导入新版本之后调用；已注册的同 id 会先注销，避免与内置模块重名检查误伤。
+    pub fn load_addon(&self, kernel: &KernelContext, id: &str) -> AddonLoadReport {
+        let _ = kernel.modules().unregister(id);
+        let modules_dir = kernel.paths().modules_dir().clone();
+        self.load_one(kernel, id, &modules_dir)
+    }
+
+    /// 热卸载：停止并注销一个附加模块（启用关闭、卸载时调用）。
+    pub fn unload_addon(&self, kernel: &KernelContext, id: &str) {
+        let _ = kernel.modules().unregister(id);
+    }
+
     /// 装载单个模块，失败一律转成报告（不 panic、不阻断其它模块）。
     fn load_one(&self, kernel: &KernelContext, id: &str, modules_dir: &Path) -> AddonLoadReport {
         match self.load_one_inner(kernel, id, modules_dir) {

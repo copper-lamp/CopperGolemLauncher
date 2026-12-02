@@ -49,6 +49,12 @@ export function modulesList(): Promise<ModuleInfo[]> {
 }
 
 /** 切换模块启用状态（下次启动生效）。 */
+/** 热重载单个模块（导入新版本或启用后调用，无需重启）。 */
+export function modulesRuntimeReload(id: string): Promise<unknown> {
+  return call<unknown>("modules_runtime_reload", { id });
+}
+
+/** 切换模块启用状态：附加模块即时热装载/热卸载。 */
 export function modulesSetEnabled(id: string, enabled: boolean, install?: NativeInstallView): Promise<void> {
   return call<void>("modules_set_enabled", { id, enabled, nativeDigest: install?.digest, nativeApprovalId: install?.approval_id }, { timeoutMs: 120_000 });
 }

@@ -11,6 +11,9 @@
     "core:window:allow-is-maximized",
     "core:window:allow-start-dragging",
     "dialog:default",
+    "dialog:allow-ask",
+    "dialog:allow-confirm",
+    "dialog:allow-message",
     "opener:default",
     "opener:allow-open-path",
     {

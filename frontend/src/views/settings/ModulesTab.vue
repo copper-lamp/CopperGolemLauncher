@@ -27,7 +27,7 @@ import CoBadge, { type BadgeTone } from "../../components/ui/CoBadge.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { modulesInstall, modulesUninstall, modulesSetEnabled } from "../../api/modules";
+import { modulesInstall, modulesRuntimeReload, modulesUninstall, modulesSetEnabled } from "../../api/modules";
 import { kernelInfo } from "../../api/theme";
 import type { RegistryPermission } from "../../api/registry";
 import {
@@ -73,7 +73,11 @@ async function runInstall(row?: ModuleRowView) {
   actionError.value = "";
   try {
     const result = await modulesInstall(row.id);
-    if (result) { restartRequired.value = result.restart_required; await refresh(); }
+    if (result) {
+      // 安装后立即热装载新版本；内核不支持时回退为提示重启。
+      try { await modulesRuntimeReload(result.id); } catch { restartRequired.value = result.restart_required; }
+      await refresh();
+    }
   } catch (error) { actionError.value = String(error); showToast(String(error), "error"); }
   finally { actionId.value = null; }
 }
@@ -93,7 +97,8 @@ async function uninstall(row: ModuleRowView) {
 let disposed = false;
 let offModulesChanged: (() => void) | undefined;
 onMounted(async () => {
-  const off = await listen('modules-changed', () => { restartRequired.value = true; void refresh(); });
+  // 热重载事件只刷新列表；是否重启由启用路径自行决定。
+  const off = await listen('modules-changed', () => { void refresh(); });
   if (disposed) off(); else offModulesChanged = off;
 });
 /** 初始化：注入启动器版本供兼容性判定，并加载两侧数据。 */
@@ -143,7 +148,9 @@ async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
   try {
     await modulesSetEnabled(local.id, enabled, enabled ? install : undefined);
     enabledOverride.value = { ...enabledOverride.value, [row.id]: enabled };
-    restartRequired.value = true;
+    // 附加模块由内核即时热装载/热卸载，只有内置模块仍需要下次启动生效。
+    if (install || local.native_install) await modulesRuntimeReload(local.id);
+    else restartRequired.value = true;
   } catch (e) {
     enabledOverride.value = { ...enabledOverride.value, [row.id]: previous };
     actionError.value = String(e);
