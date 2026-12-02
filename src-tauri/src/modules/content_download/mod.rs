@@ -306,9 +306,14 @@ impl ContentDownloadModule {
         if android_ll_source() && !android_id_allowed(id) {
             return Err(KernelError::InvalidArgument(format!("Android content id is not supported: `{id}`")));
         }
-        let kind = if id.starts_with("bedrockmod:") {
-            "detail-pack-v1"
-        } else if id.starts_with("lip:") {
+        if id.starts_with("bedrockmod:") {
+            // The catalog points to an immutable version history by content hash.
+            // A cache keyed only by pack ID would hide changes to that reference.
+            let mut detail = bepack_market::detail(kernel, id).await?;
+            proxy_icons(kernel, std::slice::from_mut(&mut detail.item));
+            return Ok(detail);
+        }
+        let kind = if id.starts_with("lip:") {
             "detail-game-targets-v2"
         } else if id.starts_with("cf:") {
             "detail-project-class-v1"
@@ -328,8 +333,6 @@ impl ContentDownloadModule {
             curseforge::detail(kernel, mod_id).await
         } else if let Some(ident) = id.strip_prefix("lip:") {
             lip::detail(kernel, ident).await
-        } else if id.starts_with("bedrockmod:") {
-            bepack_market::detail(kernel, id).await
         } else if let Some(ident) = ll_android::parse_mod_id(id) {
             ll_android::detail(kernel, ident).await
         } else {
