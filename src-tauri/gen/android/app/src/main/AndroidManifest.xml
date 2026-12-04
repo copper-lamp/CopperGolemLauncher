@@ -112,6 +112,13 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
             android:theme="@style/Theme.copper_core" />
 
+        <!-- Google 账号登录：WebView 承载 Google 自有登录页，结果写文件信箱交给 Rust。 -->
+        <activity
+            android:name=".play.CopperGoogleSignInActivity"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
+            android:theme="@style/Theme.copper_core" />
+
         <!-- 启动准备：解压原生库、镜像重写、加载 so，全部有进度与错误日志。 -->
         <activity
             android:name=".game.CopperGamePrepareActivity"

@@ -286,6 +286,31 @@
     "removed": "Native module removed",
     "filters": { "all": "All", "enabled": "Enabled", "disabled": "Disabled" }
   },
+  "loader": {
+    "title": "Loader",
+    "installed": "Installed {version}",
+    "not_installed": "Not installed",
+    "version": "Version",
+    "version_placeholder": "Select a version",
+    "no_versions": "No versions available",
+    "install": "Install",
+    "update": "Update",
+    "install_local": "Install local package",
+    "uninstall": "Uninstall",
+    "uninstall_confirm": "Uninstall the loader from this instance? Mods that depend on it will stop loading.",
+    "recover": "Recover",
+    "pending_recovery": "A previous install/uninstall did not finish and must be recovered first",
+    "recovered": "Recovered the interrupted loader operation",
+    "installed_toast": "Loader installed",
+    "uninstalled": "Loader uninstalled",
+    "refresh": "Refresh",
+    "working": "Working…",
+    "local_filter": "Loader package",
+    "reason": {
+      "no_android_build": "Upstream has no Android build yet; you can install a locally built client package",
+      "catalog_unavailable": "Version list is temporarily unavailable; try again later"
+    }
+  },
   "toast": {
     "launch_failed": "Launch failed: {message}",
     "stopped": "Game closed",

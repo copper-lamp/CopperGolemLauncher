@@ -24,10 +24,12 @@ use crate::registry::modules::Module;
 use crate::state::KernelContext;
 
 pub mod apk;
+pub mod import;
 pub mod axml;
 pub mod extractor;
 pub mod installer;
 pub mod manifest;
+pub mod play;
 pub mod meta_bridge;
 pub mod play_catalog;
 pub mod msixvc;

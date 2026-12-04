@@ -39,12 +39,13 @@ export function onAccountLoginState(
   );
 }
 
-/** 订阅账户变化。 */
+/** 订阅账户变化；事件同时携带完整列表，避免前端自行猜测顺序。 */
 export function onAccountChanged(
-  handler: (account: AccountInfo | null) => void,
+  handler: (account: AccountInfo | null, accounts: AccountInfo[]) => void,
 ): Promise<Unlisten> {
-  return listen<{ account: AccountInfo | null }>("account-changed", (e) =>
-    handler(e.payload.account),
+  return listen<{ account: AccountInfo | null; accounts?: AccountInfo[] }>(
+    "account-changed",
+    (e) => handler(e.payload.account, e.payload.accounts ?? []),
   );
 }
 

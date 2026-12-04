@@ -25,6 +25,31 @@ const STATE_FILE: &str = ".lip/state.json";
 const STATE_TMP: &str = ".lip/state.json.tmp";
 const BACKUP_DIR: &str = ".lip/backup";
 
+/// Whether the workspace has an unfinished install/uninstall journal.
+///
+/// Callers use this to surface "pending recovery" in the UI without taking the
+/// workspace lock or touching any file.
+pub fn has_pending(workspace: &Path) -> bool {
+    workspace.join(JOURNAL).is_file()
+}
+
+/// Replay or roll back an interrupted operation.
+///
+/// Returns `true` when a journal existed and was processed. Taking the
+/// workspace lock here means a concurrent install/uninstall surfaces as
+/// [`LipError::WorkspaceLocked`] instead of corrupting both operations.
+pub fn recover_pending(workspace: &Path) -> Result<bool, LipError> {
+    if !workspace.is_dir() {
+        return Err(LipError::InvalidWorkspace);
+    }
+    if !has_pending(workspace) {
+        return Ok(false);
+    }
+    let _lock = super::acquire_workspace_lock(workspace)?;
+    Journal::recover(workspace)?;
+    Ok(true)
+}
+
 /// 把「已下载字节 / 总字节」换算成包内进度（下载段占 90%）。
 fn byte_reporter<'a>(report: &'a (dyn Fn(f64, &str) + Sync)) -> impl Fn(u64, Option<u64>) + Send + Sync + 'a {
     move |done, total| {

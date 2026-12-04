@@ -16,6 +16,8 @@ pub mod i18n;
 pub mod intents;
 pub mod imports;
 pub mod kernel;
+pub mod loader;
+pub mod play;
 pub mod storage;
 pub mod levi_preferences;
 pub mod llm;

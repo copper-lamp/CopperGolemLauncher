@@ -4,6 +4,8 @@
 //! 但不允许反向依赖命令层。
 
 pub mod account;
+pub mod bedrock_auth;
+pub mod xal_export;
 pub mod game_prerequisites;
 pub mod github_proxy;
 pub mod system_runtime;

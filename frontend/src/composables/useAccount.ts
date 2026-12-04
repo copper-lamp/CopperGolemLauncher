@@ -8,8 +8,11 @@ import { readonly, ref } from "vue";
 import {
   accountBeginLogin,
   accountCurrent,
+  accountList,
   accountLogout,
   accountRefreshAvatar,
+  accountRemove,
+  accountSelect,
   accountWamSignIn,
   type AccountInfo,
 } from "../api/account";
@@ -23,8 +26,18 @@ import { useI18n } from "../i18n";
 import { showToast } from "./useToast";
 
 const account = ref<AccountInfo | null>(null);
+const accounts = ref<AccountInfo[]>([]);
 const loginWaiting = ref(false);
 const profileMismatch = ref<ProfileMismatch | null>(null);
+
+/** 重新拉取账户列表（事件未携带列表时的兜底）。 */
+async function refreshAccounts(): Promise<void> {
+  try {
+    accounts.value = await accountList();
+  } catch {
+    // 列表拉取失败时保留现有内容，不把界面清空。
+  }
+}
 
 /** 初始化：拉取当前账户并订阅事件。 */
 /**
@@ -45,14 +58,21 @@ async function ensureAvatar(): Promise<void> {
 
 export async function initAccount(): Promise<void> {
   try {
-    account.value = await accountCurrent();
+    const [current, list] = await Promise.all([accountCurrent(), accountList()]);
+    account.value = current;
+    accounts.value = list;
   } catch {
     // 内核未就绪时视为未登录。
   }
   const { t } = useI18n();
   await Promise.all([
-    onAccountChanged((a) => {
+    onAccountChanged((a, list) => {
       account.value = a;
+      if (list.length > 0) {
+        accounts.value = list;
+      } else {
+        void refreshAccounts();
+      }
     }),
     onProfileMismatch((payload) => {
       profileMismatch.value = payload;
@@ -111,7 +131,29 @@ async function beginWamSignIn() {
   async function logout() {
     try {
       await accountLogout();
+      await refreshAccounts();
       showToast(t("common.success"), "success");
+    } catch (e) {
+      showToast(String(e), "error");
+    }
+  }
+
+  /** 切换当前启动账户。 */
+  async function selectAccount(accountId: string) {
+    try {
+      account.value = await accountSelect(accountId);
+      await refreshAccounts();
+    } catch (e) {
+      showToast(String(e), "error");
+    }
+  }
+
+  /** 删除账户；删掉当前账户时内核会自动切到下一个。 */
+  async function removeAccount(accountId: string) {
+    try {
+      await accountRemove(accountId);
+      account.value = await accountCurrent();
+      await refreshAccounts();
     } catch (e) {
       showToast(String(e), "error");
     }
@@ -119,6 +161,7 @@ async function beginWamSignIn() {
 
   return {
     account: readonly(account),
+    accounts: readonly(accounts),
     loginWaiting: readonly(loginWaiting),
     profileMismatch: readonly(profileMismatch),
     clearProfileMismatch: () => {
@@ -127,5 +170,7 @@ async function beginWamSignIn() {
     beginLogin,
     beginWamSignIn,
     logout,
+    selectAccount,
+    removeAccount,
   };
 }

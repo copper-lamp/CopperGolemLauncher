@@ -251,7 +251,11 @@
       "after_game_exit_hint": "What the launcher window does once the game closes",
       "after_exit_keep": "Leave as is",
       "after_exit_reopen": "Show again",
-      "after_exit_close": "Quit launcher"
+      "after_exit_close": "Quit launcher",
+      "use_launcher_account": "Sign in to the game with the launcher account",
+      "use_launcher_account_hint": "Writes the selected account's credentials into the game directory at launch so the in-game Xbox sign-in prompt is skipped. Turn off to let the game sign in by itself.",
+      "android_native_mods": "Load native mods",
+      "android_native_mods_hint": "Loads preload-native mods from the instance's mods/ directory at launch. When off, the native mod loader is not loaded and mods stay inactive."
     },
     "appearance": {
       "theme_section": "Theme",
@@ -451,6 +455,11 @@
       "license": "License",
       "license_text": "Copper Golem Launcher is released under the GPL-3.0 license.",
       "open_source": "Open source",
+      "third_party": "Third-party components",
+      "third_party_preloader": "Android native mod loader",
+      "third_party_preloader_hint": "The upstream repository declares no license. Built from a pinned commit; the release page provides the source archive, binary, and SHA-256. Not affiliated with the upstream organization.",
+      "third_party_remove": "How to remove",
+      "third_party_remove_hint": "Build the APK without this component, or disable native mods for the instance; no other feature is affected.",
       "dev_preview": "Dev preview",
       "dev_preview_hint": "Step through every state of the update button and dialog with a fake update (dev builds only; real updates are unaffected)"
     }
@@ -599,7 +608,16 @@
       "xbox_title": "Minecraft / Xbox account",
       "signed_in": "Signed in",
       "xuid": "Xbox user ID",
-      "xbox_sign_in": "Sign in to Microsoft / Xbox"
+      "xbox_sign_in": "Sign in to Microsoft / Xbox",
+      "signed_count": "{count} account(s) signed in",
+      "add_account": "Add account",
+      "logout_all": "Sign out all accounts",
+      "logout_all_confirm": "Sign out of all Microsoft accounts?",
+      "remove_confirm": "Remove account {name}? Its local credentials will be cleared.",
+      "switch": "Switch to this account",
+      "remove": "Remove account",
+      "current": "Current launch account",
+      "empty": "No Microsoft account signed in"
     }
   },
   "toast": {

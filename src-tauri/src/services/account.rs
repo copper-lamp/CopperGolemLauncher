@@ -23,16 +23,19 @@ use uuid::Uuid;
 
 use crate::error::KernelError;
 use crate::registry::events::EventBus;
+use crate::services::bedrock_auth::{self, BedrockAuth};
 use crate::services::database::DatabaseService;
+use crate::services::paths::Paths;
+use crate::services::xal_export::{self, XalAccountEntry};
 
 /// Microsoft 应用客户端 ID。
 /// 默认使用公开的 Minecraft: Bedrock Android 客户端 ID（社区设备码流程通用），
 /// 正式发布前应替换为自注册的 Azure 应用 ID。
-const MS_CLIENT_ID: &str = "0000000048183522";
+const MS_CLIENT_ID: &str = bedrock_auth::MS_CLIENT_ID;
 const MSA_DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
-const MSA_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-const XBOX_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
-const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+const MSA_TOKEN_URL: &str = bedrock_auth::MSA_TOKEN_URL;
+const XBOX_AUTH_URL: &str = bedrock_auth::XBOX_AUTH_URL;
+const XSTS_AUTH_URL: &str = bedrock_auth::XSTS_AUTH_URL;
 /// Xbox 档案接口（取头像 `GameDisplayPicRaw`）。需要 XSTS 票据 + 用户 uhs。
 const XBOX_PROFILE_URL: &str = "https://profile.xboxlive.com/users/xuid({xuid})/profile/settings";
 /// 头像请求的上限：登录主流程在等它，宁可没有头像也不能卡住登录。
@@ -45,6 +48,11 @@ const KEYRING_SERVICE: &str = "copper-golem";
 /// 键位与既有密钥环布局保持一致，升级后已登录用户无需重新登录。
 fn access_service() -> String {
     format!("{KEYRING_SERVICE}:access")
+}
+
+/// 完整认证链的存储命名空间（按账户 ID 存一个加密 JSON）。
+fn bedrock_service() -> String {
+    format!("{KEYRING_SERVICE}:bedrock")
 }
 
 /// 账户公开信息。
@@ -65,6 +73,12 @@ pub struct AccountInfo {
     /// 不允许它把登录流程拖垮，所以所有获取路径都是「尽力而为」。
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// Microsoft 账户对象 ID（XAL 的 `user_id` / `msUserId`）。
+    #[serde(default)]
+    pub msa_user_id: Option<String>,
+    /// 是否为当前启动账户（同一时刻最多一个）。
+    #[serde(default)]
+    pub active: bool,
 }
 
 /// 设备码信息（前端展示授权链接与用户码）。
@@ -94,8 +108,12 @@ pub struct AccountService {
     secret: SharedSecretStore,
     client: Client,
     runtime: tokio::runtime::Handle,
+    paths: Arc<Paths>,
     /// 当前登录进行中的设备码（避免重复发起；轮询任务结束即清空）。
     pending_device_code: Arc<Mutex<Option<String>>>,
+    /// 刷新单飞：同一时刻只允许一个刷新流程，避免并发轮换 refresh_token
+    /// 导致其中一个写回旧值、另一个的新令牌失效。
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AccountService {
@@ -104,6 +122,7 @@ impl AccountService {
         events: Arc<EventBus>,
         secret: SharedSecretStore,
         runtime: tokio::runtime::Handle,
+        paths: Arc<Paths>,
     ) -> Self {
         let client = http_client::build_client(Duration::from_secs(30));
         Self {
@@ -112,34 +131,129 @@ impl AccountService {
             secret,
             client,
             runtime,
+            paths,
             pending_device_code: Arc::new(Mutex::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
-    /// 当前登录账户（数据库单行）。
-    pub fn current(&self) -> Option<AccountInfo> {
+    /// 全部账户，当前启动账户排在最前。
+    pub fn list(&self) -> Vec<AccountInfo> {
         self.db
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT id, gamertag, xuid, wam_account_id, avatar_url FROM core_account ORDER BY updated_at DESC LIMIT 1",
-                    [],
-                    |r| {
-                        Ok(AccountInfo {
-                            id: r.get(0)?,
-                            gamertag: r.get(1)?,
-                            xuid: r.get(2)?,
-                            wam_account_id: r.get(3)?,
-                            avatar_url: r.get(4)?,
-                        })
-                    },
-                )
-                .map(Some)
-                .or_else(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                    other => Err(KernelError::Database(other)),
-                })
+            .with_conn(|conn| self.query_accounts(conn, None))
+            .unwrap_or_default()
+    }
+
+    /// 当前启动账户。
+    ///
+    /// 正常情况下 `active = 1` 只有一行；历史数据或手工改库导致没有 active 时，
+    /// 回退到最新一行，保证「已登录」与「可启动」不会出现分歧。
+    pub fn current(&self) -> Option<AccountInfo> {
+        self.list().into_iter().next()
+    }
+
+    /// 切换当前启动账户。
+    pub fn select(&self, account_id: &str) -> Result<AccountInfo, KernelError> {
+        let now = bedrock_auth::now_ms();
+        self.db.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let exists: i64 = tx.query_row(
+                "SELECT COUNT(1) FROM core_account WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )?;
+            if exists == 0 {
+                return Err(KernelError::Account("账户不存在或已被删除".into()));
+            }
+            tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?;
+            tx.execute(
+                "UPDATE core_account SET active = 1, updated_at = ?2 WHERE id = ?1",
+                rusqlite::params![account_id, now],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        let account = self
+            .find(account_id)?
+            .ok_or_else(|| KernelError::Account("账户不存在或已被删除".into()))?;
+        self.publish_accounts(Some(account.clone()));
+        Ok(account)
+    }
+
+    /// 删除一个账户：凭证、数据库行与 XAL 目录一起清掉。
+    pub fn remove(&self, account_id: &str) -> Result<(), KernelError> {
+        let Some(account) = self.find(account_id)? else {
+            return Ok(());
+        };
+        for service in [KEYRING_SERVICE.to_string(), access_service(), bedrock_service()] {
+            if let Err(error) = self.secret.delete(&service, account_id) {
+                log::warn!("[account] 删除账户凭证失败（{service}）: {error}");
+            }
+        }
+        let was_active = account.active;
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM core_account WHERE id = ?1", [account_id])?;
+            Ok(())
+        })?;
+        if let Some(msa_user_id) = account.msa_user_id.as_deref() {
+            xal_export::remove_account(&xal_export::xal_root(self.paths.launcher_root()), msa_user_id);
+        }
+        if was_active {
+            let next = self.list().into_iter().next();
+            if let Some(next) = next {
+                self.select(&next.id)?;
+            } else {
+                let _ = xal_export::clear_managed(&xal_export::xal_root(self.paths.launcher_root()));
+                self.publish_accounts(None);
+            }
+        } else {
+            self.publish_accounts(None);
+        }
+        Ok(())
+    }
+
+    fn find(&self, account_id: &str) -> Result<Option<AccountInfo>, KernelError> {
+        self.db
+            .with_conn(|conn| self.query_accounts(conn, Some(account_id)))
+            .map(|accounts| accounts.into_iter().next())
+    }
+
+    fn query_accounts(
+        &self,
+        conn: &mut rusqlite::Connection,
+        account_id: Option<&str>,
+    ) -> Result<Vec<AccountInfo>, KernelError> {
+        let sql = "SELECT id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id, active
+                     FROM core_account
+                    WHERE (?1 IS NULL OR id = ?1)
+                    ORDER BY active DESC, updated_at DESC";
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params![account_id], |row| {
+            Ok(AccountInfo {
+                id: row.get(0)?,
+                gamertag: row.get(1)?,
+                xuid: row.get(2)?,
+                wam_account_id: row.get(3)?,
+                avatar_url: row.get(4)?,
+                msa_user_id: row.get(5)?,
+                active: row.get::<_, i64>(6)? != 0,
             })
-            .unwrap_or(None)
+        })?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            accounts.push(row?);
+        }
+        Ok(accounts)
+    }
+
+    /// 广播账户列表与当前账户。
+    fn publish_accounts(&self, active: Option<AccountInfo>) {
+        let accounts = self.list();
+        let active = active.or_else(|| accounts.iter().find(|item| item.active).cloned());
+        self.events.publish(
+            "account.changed",
+            json!({ "account": active, "accounts": accounts }),
+        );
     }
 
     /// 发起设备码登录：返回授权信息并后台轮询授权结果。
@@ -269,8 +383,13 @@ impl AccountService {
         } else {
             gamertag
         };
-        let account =
-            self.save_account(display_name, Some(xuid), Some(ticket.account_id), avatar_url)?;
+        let account = self.save_account(
+            display_name,
+            Some(xuid),
+            Some(ticket.account_id),
+            avatar_url,
+            None,
+        )?;
         self.publish_login_state(LoginState::Done, None);
         Ok(account)
     }
@@ -280,19 +399,26 @@ impl AccountService {
         // 清除凭证的失败必须留痕：登出的语义是「令牌不再可用」，静默忽略会让
         // 「点了登出但令牌仍留在盘上」这种安全事件完全不可见。
         // 仍继续执行库清理——否则一次密钥环故障会把用户卡在「登不出去」的状态。
-        if let Some(account) = self.current() {
-            if let Err(e) = self.secret.delete(KEYRING_SERVICE, &account.id) {
-                log::warn!("[account] 登出时清除刷新令牌失败: {e}");
+        let accounts = self.list();
+        for account in &accounts {
+            for service in [KEYRING_SERVICE.to_string(), access_service(), bedrock_service()] {
+                if let Err(e) = self.secret.delete(&service, &account.id) {
+                    log::warn!("[account] 登出时清除凭证失败（{service}）: {e}");
+                }
             }
-            if let Err(e) = self.secret.delete(&access_service(), &account.id) {
-                log::warn!("[account] 登出时清除访问令牌失败: {e}");
+            if let Some(msa_user_id) = account.msa_user_id.as_deref() {
+                xal_export::remove_account(
+                    &xal_export::xal_root(self.paths.launcher_root()),
+                    msa_user_id,
+                );
             }
         }
         self.db.with_conn(|conn| {
             conn.execute("DELETE FROM core_account", [])?;
             Ok(())
         })?;
-        self.events.publish("account.changed", json!({ "account": null }));
+        let _ = xal_export::clear_managed(&xal_export::xal_root(self.paths.launcher_root()));
+        self.publish_accounts(None);
         Ok(())
     }
 
@@ -301,7 +427,11 @@ impl AccountService {
         let account = self
             .current()
             .ok_or_else(|| KernelError::Account("未登录".into()))?;
-        self.do_refresh(&account).await
+        if self.load_auth(&account.id)?.is_some() {
+            self.refresh_auth_locked(&account.id).await.map(|_| ())
+        } else {
+            self.do_refresh(&account).await
+        }
     }
 
     /// 补齐头像：只对「已登录但没有头像」的账户跑一次。
@@ -387,10 +517,103 @@ impl AccountService {
             )?;
             Ok(())
         })?;
-        if let Some(account) = self.current() {
-            self.events.publish("account.changed", json!({ "account": account }));
+        if let Some(account) = self.find(account_id)? {
+            self.publish_accounts(Some(account));
         }
         Ok(())
+    }
+
+    /// 启动前准备受管登录。
+    ///
+    /// 顺序：回读游戏可能轮换过的 refresh_token → 需要时刷新整条链 → 导出 XAL。
+    /// `enabled = false` 时只移除接管标记，不动游戏自身的登录数据。
+    pub async fn prepare_launch(&self, enabled: bool) -> Result<(), KernelError> {
+        let root = xal_export::xal_root(self.paths.launcher_root());
+        if !enabled {
+            xal_export::clear_managed(&root)?;
+            return Ok(());
+        }
+        let Some(account) = self.current() else {
+            // 没有账户不是错误：用户可以选择让游戏自己登录。
+            return Ok(());
+        };
+        let msa_user_id = account.msa_user_id.clone().filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                KernelError::Account(
+                    "该账户缺少 Microsoft 账户标识，请重新登录；或在设置中关闭「使用启动器账号登录」".into(),
+                )
+            })?;
+
+        let mut auth = match self.load_auth(&account.id)? {
+            Some(auth) => auth,
+            None => {
+                // 升级自旧版本：只有 refresh_token，补一次完整认证链。
+                let refresh = self
+                    .secret
+                    .get(KEYRING_SERVICE, &account.id)
+                    .map_err(KernelError::Secret)?
+                    .ok_or_else(|| {
+                        KernelError::Account(
+                            "本地凭证缺失，请重新登录 Microsoft 账户；或在设置中关闭「使用启动器账号登录」"
+                                .into(),
+                        )
+                    })?;
+                let msa = bedrock_auth::refresh_msa(&self.client, &refresh).await?;
+                let built =
+                    bedrock_auth::complete(&self.client, msa, Some(msa_user_id.clone())).await?;
+                self.store_auth(&account.id, &built)?;
+                self.persist_msa_tokens(&account.id, &built)?;
+                built
+            }
+        };
+
+        // 游戏启动后会用自己的 XAL 刷新并改写 Msa 文件；不先回读就会用旧令牌
+        // 覆盖掉新令牌，下一次刷新必然失败。
+        if let Some(rotated) = xal_export::read_back_refresh_token(&root, &msa_user_id) {
+            if rotated != auth.msa.refresh_token {
+                auth.msa.refresh_token = rotated.clone();
+                self.store_auth(&account.id, &auth)?;
+                self.persist_msa_tokens(&account.id, &auth)?;
+            }
+        }
+
+        let now = bedrock_auth::now_ms();
+        if auth.needs_refresh(now) {
+            match self.refresh_auth_locked(&account.id).await {
+                Ok(next) => auth = next,
+                Err(error) => {
+                    if auth.can_launch_offline(now) {
+                        log::warn!("[account] 刷新失败，改用仍有效的票据离线启动: {error}");
+                    } else {
+                        return Err(KernelError::Account(format!(
+                            "账号凭证已过期，请重新登录；或在设置中关闭「使用启动器账号登录」后由游戏自行登录：{error}"
+                        )));
+                    }
+                }
+            }
+        }
+
+        let accounts = self
+            .list()
+            .into_iter()
+            .filter_map(|item| {
+                item.msa_user_id.clone().map(|msa_user_id| XalAccountEntry {
+                    local_id: item.id,
+                    msa_user_id,
+                    gamertag: item.gamertag,
+                    xuid: item.xuid,
+                    avatar_url: item.avatar_url,
+                    active: item.active,
+                })
+            })
+            .collect::<Vec<_>>();
+        xal_export::export(&root, &auth, &accounts)?;
+        Ok(())
+    }
+
+    /// 关闭启动器托管（启动设置开关关闭时调用）。
+    pub fn clear_launcher_managed(&self) -> Result<(), KernelError> {
+        xal_export::clear_managed(&xal_export::xal_root(self.paths.launcher_root()))
     }
 
     /// 供游戏启动使用：取当前账户的 MSA + XSTS 凭证（自动刷新）。
@@ -420,6 +643,74 @@ impl AccountService {
         );
     }
 
+    fn store_auth(&self, account_id: &str, auth: &BedrockAuth) -> Result<(), KernelError> {
+        let json = serde_json::to_string(auth)?;
+        self.secret
+            .set(&bedrock_service(), account_id, &json)
+            .map_err(|error| KernelError::Secret(format!("保存认证链失败: {error}")))
+    }
+
+    fn load_auth(&self, account_id: &str) -> Result<Option<BedrockAuth>, KernelError> {
+        let Some(raw) = self
+            .secret
+            .get(&bedrock_service(), account_id)
+            .map_err(KernelError::Secret)?
+        else {
+            return Ok(None);
+        };
+        // 解析失败按「需要重新认证」处理：宁可多走一次刷新，也不要拿半个结构
+        // 去导出 XAL 文件。
+        Ok(serde_json::from_str(&raw).ok())
+    }
+
+    /// 同步旧键位（登录接口与部分历史逻辑仍读它们）。
+    fn persist_msa_tokens(
+        &self,
+        account_id: &str,
+        auth: &BedrockAuth,
+    ) -> Result<(), KernelError> {
+        // refresh_token 轮换后旧值立即失效，写入失败必须上抛。
+        self.secret
+            .set(KEYRING_SERVICE, account_id, &auth.msa.refresh_token)
+            .map_err(|error| {
+                KernelError::Secret(format!("保存轮换后的刷新令牌失败: {error}"))
+            })?;
+        if let Err(error) = self
+            .secret
+            .set(&access_service(), account_id, &auth.msa.access_token)
+        {
+            log::warn!("[account] 写入 access_token 失败（不影响登录状态）: {error}");
+        }
+        Ok(())
+    }
+
+    /// 单飞刷新整条认证链，并把公开身份写回数据库。
+    async fn refresh_auth_locked(&self, account_id: &str) -> Result<BedrockAuth, KernelError> {
+        let _guard = self.refresh_lock.lock().await;
+        let existing = self
+            .load_auth(account_id)?
+            .ok_or_else(|| KernelError::Account("本地认证链缺失，请重新登录".into()))?;
+        let next = bedrock_auth::refresh(&self.client, &existing).await?;
+        self.store_auth(account_id, &next)?;
+        self.persist_msa_tokens(account_id, &next)?;
+
+        let (xuid, gamertag) = next.identity();
+        let now = bedrock_auth::now_ms();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE core_account
+                    SET gamertag = ?1, xuid = COALESCE(?2, xuid), updated_at = ?3
+                  WHERE id = ?4",
+                rusqlite::params![gamertag, xuid, now, account_id],
+            )?;
+            Ok(())
+        })?;
+        if let Some(account) = self.find(account_id)? {
+            self.publish_accounts(Some(account));
+        }
+        Ok(next)
+    }
+
     /// 写入账户记录并广播 `account.changed`。
     fn save_account(
         &self,
@@ -427,35 +718,70 @@ impl AccountService {
         xuid: Option<String>,
         wam_account_id: Option<String>,
         avatar_url: Option<String>,
+        msa_user_id: Option<String>,
     ) -> Result<AccountInfo, KernelError> {
+        let now_ms = bedrock_auth::now_ms();
+        // 同一 Xbox 账户重复登录必须复用同一行：否则多账号列表会出现两个
+        // 看起来一样的条目，而凭证只挂在其中一行上。
+        let existing = self.list().into_iter().find(|item| {
+            (xuid.is_some() && item.xuid == xuid)
+                || (msa_user_id.is_some() && item.msa_user_id == msa_user_id)
+        });
         let account = AccountInfo {
-            id: Uuid::new_v4().to_string(),
+            id: existing
+                .as_ref()
+                .map(|item| item.id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
             gamertag,
             xuid,
             wam_account_id,
             avatar_url,
+            msa_user_id,
+            active: true,
         };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
         self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO core_account
-                     (id, gamertag, xuid, wam_account_id, avatar_url, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                rusqlite::params![
-                    account.id,
-                    account.gamertag,
-                    account.xuid,
-                    account.wam_account_id,
-                    account.avatar_url,
-                    now_ms
-                ],
-            )?;
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?;
+            match existing {
+                Some(_) => {
+                    tx.execute(
+                        "UPDATE core_account
+                            SET gamertag = ?1, xuid = ?2, wam_account_id = ?3,
+                                avatar_url = ?4, msa_user_id = ?5, active = 1, updated_at = ?6
+                          WHERE id = ?7",
+                        rusqlite::params![
+                            account.gamertag,
+                            account.xuid,
+                            account.wam_account_id,
+                            account.avatar_url,
+                            account.msa_user_id,
+                            now_ms,
+                            account.id
+                        ],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO core_account
+                             (id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id,
+                              active, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
+                        rusqlite::params![
+                            account.id,
+                            account.gamertag,
+                            account.xuid,
+                            account.wam_account_id,
+                            account.avatar_url,
+                            account.msa_user_id,
+                            now_ms
+                        ],
+                    )?;
+                }
+            }
+            tx.commit()?;
             Ok(())
         })?;
-        self.events.publish("account.changed", json!({ "account": account.clone() }));
+        self.publish_accounts(Some(account.clone()));
         Ok(account)
     }
 
@@ -568,11 +894,24 @@ async fn poll_login_completion(
         };
 
         if let Some(access) = body.get("access_token").and_then(Value::as_str) {
+            let oid = body
+                .get("id_token")
+                .and_then(Value::as_str)
+                .and_then(|token| {
+                    let payload = decode_jwt_payload(token)?;
+                    payload
+                        .get("oid")
+                        .or_else(|| payload.get("sub"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
             break (
                 access.to_string(),
                 body.get("refresh_token")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                oid,
+                body.get("expires_in").and_then(Value::as_i64).unwrap_or(3600).max(60),
             );
         }
         // 错误处理：authorization_pending 继续等待，其余失败终止。
@@ -590,95 +929,161 @@ async fn poll_login_completion(
         }
     };
 
-    // Xbox Live 用户认证 + XSTS。
-    let result = async {
-        let xbl = exchange_xbox(&client, &ms_token.0).await?;
-        let xsts = exchange_xsts_with_identity(&client, &xbl).await?;
-        let XstsAuth { token, uhs, xuid, gamertag } = xsts;
-        let avatar = fetch_avatar(&client, &token, uhs.as_deref(), xuid.as_deref()).await;
-        Ok::<_, KernelError>((xuid, gamertag, avatar))
-    }
+    let (access, refresh, oid, expires_in) = ms_token;
+    let Some(refresh) = refresh.filter(|value| !value.is_empty()) else {
+        finish_login(
+            &events,
+            &pending,
+            LoginState::Failed,
+            Some("Microsoft 未返回刷新令牌，无法保持登录"),
+        );
+        return;
+    };
+    let msa = bedrock_auth::MsaCredentials {
+        access_token: access,
+        refresh_token: refresh,
+        expires_at_ms: bedrock_auth::now_ms() + expires_in * 1000,
+        user_id: oid.clone().unwrap_or_default(),
+    };
+
+    // 完整认证链：XBL → 三个 XSTS → Minecraft 证书链。
+    let auth = match bedrock_auth::complete(&client, msa, oid.clone()).await {
+        Ok(auth) => auth,
+        Err(error) => {
+            finish_login(&events, &pending, LoginState::Failed, Some(&error.friendly()));
+            return;
+        }
+    };
+    let (xuid, gamertag) = auth.identity();
+    let msa_user_id = auth.msa.user_id.clone();
+    let avatar_url = fetch_avatar(
+        &client,
+        &auth.xsts_live.token,
+        Some(auth.xsts_live.uhs.as_str()),
+        xuid.as_deref(),
+    )
     .await;
 
-    match result {
-        Ok((xuid, gamertag, avatar_url)) => {
-            let id = Uuid::new_v4().to_string();
-            let account = AccountInfo {
-                id: id.clone(),
-                gamertag,
-                xuid,
-                wam_account_id: None,
-                avatar_url,
-            };
-            // 先把凭证写进安全存储，**写失败即视为登录失败**。
-            //
-            // 此前这里用 `let _ =` 吞掉写入错误，再照常往数据库插账户行：结果是界面
-            // 显示「已登录」，但 `core_account` 有行、安全存储里没令牌，用户重启后
-            // 掉登录且没有任何线索（本仓库的「假成功」问题）。
-            // 顺序上先写 refresh_token（唯一不可再生的一条），再写 access_token：
-            // access_token 可用 refresh_token 重新换发，反之不成立。
-            let mut stored_refresh = false;
-            if let Some(refresh) = &ms_token.1 {
-                if let Err(e) = secret.set(KEYRING_SERVICE, &id, refresh) {
-                    finish_login(
-                        &events,
-                        &pending,
-                        LoginState::Failed,
-                        Some(&format!("保存登录凭证失败: {e}")),
-                    );
-                    return;
-                }
-                stored_refresh = true;
+    // 同一 Xbox 账户复用已有行：重复登录不应产生两个一模一样的账户。
+    let existing_id: Option<String> = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT id FROM core_account
+                  WHERE (?1 IS NOT NULL AND xuid = ?1)
+                     OR (?2 IS NOT NULL AND msa_user_id = ?2)
+                  ORDER BY updated_at DESC LIMIT 1",
+                rusqlite::params![xuid, msa_user_id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(KernelError::Database(other)),
+            })
+        })
+        .unwrap_or(None);
+    let id = existing_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+    let account = AccountInfo {
+        id: id.clone(),
+        gamertag,
+        xuid,
+        wam_account_id: None,
+        avatar_url,
+        msa_user_id: Some(msa_user_id),
+        active: true,
+    };
+
+    // 先把凭证写进安全存储，**写失败即视为登录失败**：否则界面显示已登录、
+    // 安全存储里却没有令牌，用户重启后掉登录且没有任何线索。
+    let auth_json = match serde_json::to_string(&auth) {
+        Ok(json) => json,
+        Err(error) => {
+            finish_login(
+                &events,
+                &pending,
+                LoginState::Failed,
+                Some(&format!("序列化认证链失败: {error}")),
+            );
+            return;
+        }
+    };
+    let mut written: Vec<String> = Vec::new();
+    for (service, value) in [
+        (bedrock_service(), auth_json.as_str()),
+        (KEYRING_SERVICE.to_string(), auth.msa.refresh_token.as_str()),
+        (access_service(), auth.msa.access_token.as_str()),
+    ] {
+        if let Err(error) = secret.set(&service, &id, value) {
+            for service in &written {
+                let _ = secret.delete(service.as_str(), &id);
             }
-            if let Err(e) = secret.set(&access_service(), &id, &ms_token.0) {
-                // 回滚已写入的 refresh_token：宁可让用户重新登录，也不留下「半套
-                // 凭证」——那会在下次刷新时以「本地凭证缺失」的形式误导排查。
-                let _ = secret.delete(&access_service(), &id);
-                if stored_refresh {
-                    let _ = secret.delete(KEYRING_SERVICE, &id);
-                }
-                finish_login(
-                    &events,
-                    &pending,
-                    LoginState::Failed,
-                    Some(&format!("保存登录凭证失败: {e}")),
-                );
-                return;
+            finish_login(
+                &events,
+                &pending,
+                LoginState::Failed,
+                Some(&format!("保存登录凭证失败: {error}")),
+            );
+            return;
+        }
+        written.push(service);
+    }
+
+    let now_ms = bedrock_auth::now_ms();
+    let saved = db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?;
+        match existing_id {
+            Some(_) => {
+                tx.execute(
+                    "UPDATE core_account
+                        SET gamertag = ?1, xuid = ?2, wam_account_id = NULL,
+                            avatar_url = ?3, msa_user_id = ?4, active = 1, updated_at = ?5
+                      WHERE id = ?6",
+                    rusqlite::params![
+                        account.gamertag,
+                        account.xuid,
+                        account.avatar_url,
+                        account.msa_user_id,
+                        now_ms,
+                        account.id
+                    ],
+                )?;
             }
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            let result = db.with_conn(|conn| {
-                conn.execute(
+            None => {
+                tx.execute(
                     "INSERT INTO core_account
-                         (id, gamertag, xuid, wam_account_id, avatar_url, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                         (id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id,
+                          active, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
                     rusqlite::params![
                         account.id,
                         account.gamertag,
                         account.xuid,
                         account.wam_account_id,
                         account.avatar_url,
+                        account.msa_user_id,
                         now_ms
                     ],
                 )?;
-                Ok(())
-            });
-            if let Err(e) = result {
-                // 库写入失败同样不能留下孤儿凭证。
-                let _ = secret.delete(KEYRING_SERVICE, &account.id);
-                let _ = secret.delete(&access_service(), &account.id);
-                finish_login(&events, &pending, LoginState::Failed, Some(&format!("保存账户失败: {e}")));
-                return;
             }
-            finish_login(&events, &pending, LoginState::Done, None);
-            events.publish("account.changed", json!({ "account": account }));
         }
-        Err(e) => {
-            finish_login(&events, &pending, LoginState::Failed, Some(&e.friendly()));
+        tx.commit()?;
+        Ok(())
+    });
+    if let Err(error) = saved {
+        for service in &written {
+            let _ = secret.delete(service.as_str(), &id);
         }
+        finish_login(
+            &events,
+            &pending,
+            LoginState::Failed,
+            Some(&format!("保存账户失败: {error}")),
+        );
+        return;
     }
+    finish_login(&events, &pending, LoginState::Done, None);
+    events.publish("account.changed", json!({ "account": account }));
 }
 
 /// 结束登录流程：清空进行中标记并广播最终状态。

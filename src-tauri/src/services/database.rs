@@ -185,4 +185,30 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
         name: "core_account_avatar",
         sql: "ALTER TABLE core_account ADD COLUMN avatar_url TEXT;",
     },
+    // v5：多账户。
+    //
+    // 原模型没有「当前启动账户」的概念（`current()` 取更新时间最新的一行），
+    // 也无法保存 XAL 需要的 Microsoft 账户对象 ID。这里补两列，并在迁移时
+    // 收敛历史数据：
+    // - `msa_user_id`：XAL 的 `user_id` / `Xal.Accounts.json` 的 `msUserId`；
+    // - `active`：同一时刻只允许一个为 1，启动注入读取它。
+    //
+    // 去重按「XUID > MSA 用户 ID > 本地行 ID」的优先级分组，每组保留最新一行：
+    // 重复登录同一账户会留下多行，若不收敛，切换/删除都会出现「删了一行还在」。
+    Migration {
+        version: 5,
+        name: "core_account_multi",
+        sql: "ALTER TABLE core_account ADD COLUMN msa_user_id TEXT;
+              ALTER TABLE core_account ADD COLUMN active INTEGER NOT NULL DEFAULT 0;
+              DELETE FROM core_account WHERE rowid NOT IN (
+                SELECT MAX(rowid) FROM core_account
+                 GROUP BY COALESCE(NULLIF(xuid, ''), NULLIF(msa_user_id, ''), id)
+              );
+              UPDATE core_account SET active = 1 WHERE rowid = (
+                SELECT rowid FROM core_account ORDER BY updated_at DESC, rowid DESC LIMIT 1
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS idx_core_account_xuid
+                ON core_account(xuid) WHERE xuid IS NOT NULL AND xuid <> '';
+              CREATE INDEX IF NOT EXISTS idx_core_account_active ON core_account(active);",
+    },
 ];

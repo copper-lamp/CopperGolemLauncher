@@ -35,41 +35,131 @@ data class CopperGameInstance(
 
     fun gameCacheDir(): File = CopperGameLayout.gameCacheDir(root)
 
-    /** Load enabled Android preload-native modules from this trusted instance. */
-    fun loadEnabledNativeModules(listener: CopperGameRuntimePreparer.ProgressListener) {
+    /**
+     * Load enabled Android preload-native modules from this trusted instance.
+     *
+     * Order: load the preloader shared object, configure signature rules, copy
+     * every module shared object into an immutable instance cache, load each
+     * one, then let the preloader enable the modules. When [enabled] is false or
+     * the instance has no native modules this is a no-op, so the launcher can
+     * still start a game without the preloader inside the APK.
+     */
+    fun loadEnabledNativeModules(
+        listener: CopperGameRuntimePreparer.ProgressListener,
+        enabled: Boolean,
+        signatureRules: (String) -> String
+    ) {
         val modsDir = File(root, "mods")
         if (!modsDir.exists()) return
-        require(!android.system.Os.lstat(modsDir.absolutePath).let { (it.st_mode and android.system.OsConstants.S_IFMT) == android.system.OsConstants.S_IFLNK }) { "实例 mods 路径不能是符号链接" }
+        requireNotSymlink(modsDir, "实例 mods 路径")
         require(modsDir.isDirectory) { "实例 mods 路径不是目录" }
         val modules = modsDir.listFiles() ?: throw IOException("无法读取实例 mods 目录")
-        for (moduleDir in modules.sortedBy { it.name }) {
-            if (!moduleDir.exists()) continue
-            require(!android.system.Os.lstat(moduleDir.absolutePath).let { (it.st_mode and android.system.OsConstants.S_IFMT) == android.system.OsConstants.S_IFLNK }) { "模组目录不能是符号链接: ${moduleDir.name}" }
-            if (!moduleDir.isDirectory) continue
-            val manifestFile = File(moduleDir, "manifest.json")
-            if (!manifestFile.exists()) continue
-            require(manifestFile.isFile) { "模组 ${moduleDir.name} 的 manifest.json 不是文件" }
-            val manifest = try { JSONObject(manifestFile.readText()) } catch (error: Exception) {
-                throw IllegalStateException("模组 ${moduleDir.name} 的 manifest.json 无效: ${error.message}", error)
+        val nativeModules = modules
+            .sortedBy { it.name }
+            .mapNotNull { moduleDir -> readNativeModule(moduleDir) }
+        if (nativeModules.isEmpty()) return
+        if (!enabled) {
+            listener.onLog("原生模组加载已关闭，跳过 ${nativeModules.size} 个模组")
+            return
+        }
+        check(CopperPreloaderBridge.ensureLoaded()) {
+            "缺少原生模组加载器（Preloader），无法加载已启用的原生模组。请重新安装包含该组件的启动器，或在设置中关闭原生模组。"
+        }
+        val rulesPath = signatureRules(versionCode)
+        CopperPreloaderBridge.configureSignatureRules(rulesPath, versionCode)
+        listener.onLog("Preloader 已就绪，开始加载 ${nativeModules.size} 个原生模组")
+
+        val cacheRoot = File(root, "cache/native-mods")
+        for (module in nativeModules) {
+            val cachedLibrary = stageModuleLibrary(module, cacheRoot)
+            listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
+            System.load(cachedLibrary.absolutePath)
+            check(CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, module.dir.absolutePath)) {
+                "原生模组 ${module.dir.name} 加载失败"
             }
-            if (manifest.optString("type") != "preload-native") continue
-            val entry = manifest.optString("entry").trim()
-            require(entry.isNotEmpty() && entry.endsWith(".so", ignoreCase = true)) {
-                "模组 ${moduleDir.name} 的 entry 必须是 .so 文件"
+        }
+        CopperPreloaderBridge.enableLoadedMods()
+        listener.onLog("原生模组已启用")
+    }
+
+    private data class NativeModule(
+        val dir: File,
+        val entry: String
+    )
+
+    private fun readNativeModule(moduleDir: File): NativeModule? {
+        if (!moduleDir.exists()) return null
+        requireNotSymlink(moduleDir, "模组目录 ${moduleDir.name}")
+        if (!moduleDir.isDirectory) return null
+        val manifestFile = File(moduleDir, "manifest.json")
+        if (!manifestFile.exists()) return null
+        require(manifestFile.isFile) { "模组 ${moduleDir.name} 的 manifest.json 不是文件" }
+        val manifest = try {
+            JSONObject(manifestFile.readText())
+        } catch (error: Exception) {
+            throw IllegalStateException("模组 ${moduleDir.name} 的 manifest.json 无效: ${error.message}", error)
+        }
+        if (manifest.optString("type") != "preload-native") return null
+        val entry = manifest.optString("entry").trim()
+        require(entry.isNotEmpty() && entry.endsWith(".so", ignoreCase = true)) {
+            "模组 ${moduleDir.name} 的 entry 必须是 .so 文件"
+        }
+        val canonicalModule = moduleDir.canonicalFile
+        var cursor = canonicalModule
+        for (part in entry.replace('\\', '/').split('/')) {
+            cursor = File(cursor, part)
+            requireNotSymlink(cursor, "模组 entry")
+        }
+        val canonicalEntry = File(canonicalModule, entry).canonicalFile
+        val modulePath = canonicalModule.path + File.separator
+        require(canonicalEntry.path.startsWith(modulePath) && canonicalEntry.isFile) {
+            "模组 ${moduleDir.name} 的 entry 非法或不在模组目录内: $entry"
+        }
+        return NativeModule(canonicalModule, entry)
+    }
+
+    /**
+     * Copy the module shared objects into `<instance>/cache/native-mods` before
+     * loading. Loading from the user-writable mod directory would let anything
+     * that can write there swap the library under a running process; the cache
+     * copy is made read-only and rebuilt for every launch.
+     */
+    private fun stageModuleLibrary(module: NativeModule, cacheRoot: File): File {
+        val targetDir = File(cacheRoot, module.dir.name)
+        if (targetDir.exists()) {
+            targetDir.deleteRecursively()
+        }
+        check(targetDir.mkdirs()) { "无法创建原生模组缓存目录: ${targetDir.absolutePath}" }
+        copySharedObjects(module.dir, module.dir, targetDir)
+        val entryName = module.entry.replace('\\', '/')
+        val cachedEntry = File(targetDir, entryName)
+        require(cachedEntry.isFile && cachedEntry.length() > 0L) {
+            "原生模组 ${module.dir.name} 的入口文件未复制成功"
+        }
+        return cachedEntry
+    }
+
+    private fun copySharedObjects(moduleDir: File, current: File, targetDir: File) {
+        val children = current.listFiles() ?: throw IOException("无法读取模组目录: ${current.absolutePath}")
+        for (child in children) {
+            requireNotSymlink(child, "模组文件 ${child.name}")
+            if (child.isDirectory) {
+                copySharedObjects(moduleDir, child, targetDir)
+                continue
             }
-            val canonicalModule = moduleDir.canonicalFile
-            var cursor = canonicalModule
-            for (part in entry.replace('\\', '/').split('/')) {
-                cursor = File(cursor, part)
-                require(!android.system.Os.lstat(cursor.absolutePath).let { (it.st_mode and android.system.OsConstants.S_IFMT) == android.system.OsConstants.S_IFLNK }) {"模组 entry 不能经过符号链接: $entry"}
-            }
-            val canonicalEntry = File(canonicalModule, entry).canonicalFile
-            val modulePath = canonicalModule.path + File.separator
-            require(canonicalEntry.path.startsWith(modulePath) && canonicalEntry.isFile) {
-                "模组 ${moduleDir.name} 的 entry 非法或不在模组目录内: $entry"
-            }
-            listener.onLog("加载原生模组: ${moduleDir.name}/${canonicalModule.toPath().relativize(canonicalEntry.toPath())}")
-            System.load(canonicalEntry.path)
+            if (!child.isFile || !child.name.endsWith(".so", ignoreCase = true)) continue
+            val relative = child.relativeTo(moduleDir)
+            val target = File(targetDir, relative.path)
+            target.parentFile?.mkdirs()
+            child.copyTo(target, overwrite = true)
+            target.setReadOnly()
+        }
+    }
+
+    private fun requireNotSymlink(file: File, label: String) {
+        val mode = android.system.Os.lstat(file.absolutePath).st_mode
+        require((mode and android.system.OsConstants.S_IFMT) != android.system.OsConstants.S_IFLNK) {
+            "$label 不能是符号链接"
         }
     }
 
@@ -85,6 +175,9 @@ data class CopperGameInstance(
         const val EXTRA_VERSION_HINT = "com.copperlamp.coppergolem.extra.VERSION_HINT"
 
         const val EXTRA_PACKAGE = "com.copperlamp.coppergolem.extra.PACKAGE"
+
+        /** Whether the launcher should load enabled preload-native modules. */
+        const val EXTRA_NATIVE_MODS = "com.copperlamp.coppergolem.extra.NATIVE_MODS"
 
         /**
          * 从 Intent 解析实例并校验磁盘布局。

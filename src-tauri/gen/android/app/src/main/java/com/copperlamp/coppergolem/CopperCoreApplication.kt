@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.copperlamp.coppergolem.game.CopperGameProcess
 import android.util.Log
+import com.copperlamp.coppergolem.play.CopperPlayBridge
 import com.copperlamp.coppergolem.secret.SecretStoreBridge
 
 /**
@@ -52,6 +53,10 @@ class CopperCoreApplication : Application() {
         }
 
         SecretStoreBridge.initialize(this)
+
+        // Play 桥同样依赖已加载的原生库：它的 `init` 块要交接对象给 Rust。
+        // 必须在库加载之后调用；Application 上下文足够启动登录 Activity。
+        CopperPlayBridge.initialize(this)
 
         // 更新通道：系统安装器需要 Application 上下文（内核在 Rust 工作线程触发，
         // 拿不到 Activity），见 CopperApkInstaller。

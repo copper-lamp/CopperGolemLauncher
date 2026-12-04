@@ -15,18 +15,34 @@ import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 
 public class Storage {
-    @NotNull
-    public static String getStoragePath(@NotNull Context context) {
-        boolean takeover = false;
+    /**
+     * 是否由启动器接管登录。
+     *
+     * 优先看启动器写入的标记文件：它只在凭证确实导出成功后才出现，比设置开关
+     * 更接近事实。旧版的 feature_settings 判定保留为兼容回退。
+     */
+    private static boolean isLauncherManaged(@NotNull Context context) {
+        try {
+            File marker = new File(
+                    context.getApplicationContext().getFilesDir(), "xal/.copper-managed.json");
+            if (marker.isFile()) return true;
+        } catch (Throwable ignored) {
+        }
         try {
             SharedPreferences sp = context.getSharedPreferences("feature_settings", Context.MODE_PRIVATE);
             String json = sp.getString("settings_json", null);
             if (json != null) {
                 JSONObject obj = new JSONObject(json);
-                takeover = obj.optBoolean("launcherManagedMcLoginEnabled", false);
+                return obj.optBoolean("launcherManagedMcLoginEnabled", false);
             }
         } catch (Throwable ignored) {
         }
+        return false;
+    }
+
+    @NotNull
+    public static String getStoragePath(@NotNull Context context) {
+        boolean takeover = isLauncherManaged(context);
 
         File xalRoot;
         if (takeover) {

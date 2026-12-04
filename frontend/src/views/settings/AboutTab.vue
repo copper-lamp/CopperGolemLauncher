@@ -12,12 +12,14 @@ import SettingSection from "./SettingSection.vue";
 import SettingRow from "./SettingRow.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import { useUpdate } from "../../composables/useUpdate";
+import { usePlatform } from "../../composables/usePlatform";
 import { showToast } from "../../composables/useToast";
 import { clearPreviewUpdateState, nextPreviewLabelKey, previewNextUpdateState } from "../../updatePreview";
 import { useI18n } from "../../i18n";
 
 const { t } = useI18n();
 const { status } = useUpdate();
+const { isAndroid } = usePlatform();
 const isDev = import.meta.env.DEV;
 const onboardingPreview = ref(false);
 
@@ -53,6 +55,19 @@ async function openSponsor(): Promise<void> {
       <SettingRow label-key="settings.about.open_source">
         <span>{{ t("settings.about.license_text") }}</span>
       </SettingRow>
+    </SettingSection>
+
+    <SettingSection v-if="isAndroid" title-key="settings.about.third_party">
+      <SettingRow
+        label-key="settings.about.third_party_preloader"
+        hint-key="settings.about.third_party_preloader_hint"
+      >
+        <span>preloader-android · cc08b40</span>
+      </SettingRow>
+      <SettingRow
+        label-key="settings.about.third_party_remove"
+        hint-key="settings.about.third_party_remove_hint"
+      />
     </SettingSection>
 
     <SettingSection v-if="isDev" title-key="settings.about.dev_preview">

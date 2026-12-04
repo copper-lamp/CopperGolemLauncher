@@ -14,6 +14,10 @@ export interface AccountInfo {
   wam_account_id?: string | null;
   /** Xbox 档案头像 URL；未取到时为 null，界面回退成 gamertag 首字母。 */
   avatar_url?: string | null;
+  /** Microsoft 账户对象 ID（XAL 使用）。 */
+  msa_user_id?: string | null;
+  /** 是否为当前启动账户。 */
+  active?: boolean;
 }
 
 /** 设备码信息（前端展示授权链接与用户码）。 */
@@ -28,9 +32,24 @@ export interface DeviceCodeInfo {
 /** 登录流程状态。 */
 export type LoginState = "waiting" | "done" | "failed";
 
-/** 当前登录账户。 */
+/** 当前启动账户。 */
 export function accountCurrent(): Promise<AccountInfo | null> {
   return call<AccountInfo | null>("account_current");
+}
+
+/** 全部已登录账户（当前启动账户排在最前）。 */
+export function accountList(): Promise<AccountInfo[]> {
+  return call<AccountInfo[]>("account_list");
+}
+
+/** 切换当前启动账户。 */
+export function accountSelect(accountId: string): Promise<AccountInfo> {
+  return call<AccountInfo>("account_select", { accountId });
+}
+
+/** 删除一个账户（凭证、数据库记录与 XAL 目录一起清除）。 */
+export function accountRemove(accountId: string): Promise<void> {
+  return call<void>("account_remove", { accountId });
 }
 
 /** 发起设备码登录：返回授权信息，后台自动轮询。 */

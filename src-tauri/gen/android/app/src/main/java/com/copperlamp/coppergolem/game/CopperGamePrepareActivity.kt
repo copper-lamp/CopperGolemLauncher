@@ -21,6 +21,9 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.microsoft.xal.crypto.Ecdsa
+import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -232,6 +235,7 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
                 // 先把 AGDK 宿主契约验掉：声明缺失或不存在的库会让游戏在
                 // onCreate 里 UnsatisfiedLinkError 秒退，事后无从定位。
                 verifyHostContract()
+                ensureManagedDeviceKey()
                 val game = CopperGameInstance.fromIntent(applicationContext, intent)
                 trace?.milestone("实例已解析，APK 已验证: ${game.name} (${game.versionCode})")
 
@@ -248,7 +252,10 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
                 CopperGameRuntimePreparer.loadNativeLibraries(game, manager, this)
                 trace?.milestone("原生库加载完成")
                 onProgress(92, "加载原生模组")
-                game.loadEnabledNativeModules(this)
+                val nativeModsEnabled = intent.getBooleanExtra(CopperGameInstance.EXTRA_NATIVE_MODS, true)
+                game.loadEnabledNativeModules(this, nativeModsEnabled) { version ->
+                    CopperPreloaderRules.prepare(applicationContext, version) { onLog(it) }
+                }
                 trace?.milestone("原生模组加载完成")
 
                 onProgress(100, "正在进入游戏")
@@ -284,6 +291,36 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
         val libName = "lib${CopperGameLayout.DECLARED_NATIVE_LIBRARY}.so"
         check(CopperNativeBridge.ensureGxCoreLoaded()) { "无法加载 $libName（AGDK 宿主契约要求）" }
         trace?.mark("宿主契约自检通过: $libName")
+    }
+
+    /**
+     * 启动器托管登录时，确保 XAL 设备密钥与导出凭证中的 deviceId 一致。
+     *
+     * 游戏只从 SharedPreferences 读取密钥对，而凭证文件由 Rust 侧导出；
+     * 两者不一致时游戏会在登录阶段失败且没有可读原因，因此必须在进入游戏前
+     * 对齐。生成失败直接中止启动，错误会显示在准备界面。
+     */
+    private fun ensureManagedDeviceKey() {
+        val xalRoot = File(filesDir, "xal")
+        if (!File(xalRoot, ".copper-managed.json").isFile) return
+        val deviceId = try {
+            JSONObject(File(xalRoot, ".copper-device.json").readText()).optString("id").trim()
+        } catch (_: Exception) {
+            ""
+        }
+        check(deviceId.isNotEmpty()) { "启动器凭证缺少设备标识，请重新登录账户" }
+        val expected = "{$deviceId}"
+        val prefs = getSharedPreferences("org.levimc.xal.crypto", MODE_PRIVATE)
+        if (prefs.getString("id", "") == expected &&
+            !prefs.getString("public", "").isNullOrEmpty() &&
+            !prefs.getString("private", "").isNullOrEmpty()
+        ) {
+            return
+        }
+        onLog("生成游戏设备密钥")
+        val ecdsa = Ecdsa()
+        ecdsa.generateKey(expected)
+        check(ecdsa.storeKeyPairAndId(this, expected)) { "无法保存游戏设备密钥" }
     }
 
     /** 读取 Manifest 中 `<application>` 上的 `android.app.lib_name`。 */

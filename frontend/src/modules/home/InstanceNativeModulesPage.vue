@@ -7,6 +7,7 @@ import { useVersionInstance } from "./useVersionInstance";
 import { androidNativeModulesList, androidNativeModuleRemove, androidNativeModuleSetEnabled, type ModView } from "../../api/home";
 import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 import InstanceSearchBox from "./InstanceSearchBox.vue";
+import InstanceLoaderPanel from "./InstanceLoaderPanel.vue";
 
 const { t } = useI18n();
 const { currentName } = useVersionInstance();
@@ -69,6 +70,7 @@ async function remove(mod: ModView) {
 <template>
   <div class="native-modules">
     <section class="native-modules__main">
+      <InstanceLoaderPanel v-if="currentName" :instance="currentName" />
       <div class="native-modules__toolbar">
         <button type="button" class="filter-trigger" :aria-expanded="filtersOpen" aria-controls="native-module-filters" :title="t('module.home.native_modules.open_filters')" @click="filtersOpen = true"><SlidersHorizontal :size="18" /><span class="sr-only">{{ t("module.home.native_modules.open_filters") }}</span></button>
       </div>

@@ -275,6 +275,7 @@ pub fn run() {
                     events.clone(),
                     platform::as_secret(&backends),
                     runtime.clone(),
+                    paths.clone(),
                 ));
             // LLM 配置：非敏感项走设置，密钥走密钥环（内核唯一的 AI 接入读取点）。
             let llm = Arc::new(LlmConfigService::new(
@@ -480,6 +481,9 @@ pub fn run() {
             commands::download::download_concurrency,
             commands::download::download_set_concurrency,
             commands::account::account_current,
+            commands::account::account_list,
+            commands::account::account_select,
+            commands::account::account_remove,
             commands::account::account_begin_login,
             commands::account::account_wam_sign_in,
             commands::account::account_logout,
@@ -613,6 +617,23 @@ pub fn run() {
             commands::game_download::android_apk_pick_result,
             commands::game_download::android_apk_pick_progress,
             commands::game_download::android_apk_cancel_pick,
+            // 实例加载器（LeviLamina 客户端 workspace）
+            commands::loader::loader_status,
+            commands::loader::loader_versions,
+            commands::loader::loader_install,
+            commands::loader::loader_uninstall,
+            commands::loader::loader_recover,
+            // Google Play 正版下载（Android）
+            commands::play::play_account_status,
+            commands::play::play_sign_in,
+            commands::play::play_sign_out,
+            commands::play::play_details,
+            commands::play::play_downloaded,
+            commands::play::play_download,
+            commands::play::play_cancel_download,
+            commands::play::play_delete_download,
+            commands::play::play_install,
+            commands::play::play_account_snapshot,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

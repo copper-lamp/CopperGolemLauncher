@@ -14,10 +14,40 @@ use crate::state::KernelContext;
 #[cfg(windows)]
 const MAIN_WINDOW: &str = "main";
 
-/// 当前登录账户。
+/// 当前启动账户。
 #[tauri::command]
 pub fn account_current(kernel: State<'_, KernelContext>) -> CommandResult<Option<AccountInfo>> {
     Ok(kernel.account().current())
+}
+
+/// 全部已登录账户（当前启动账户排在最前）。
+#[tauri::command]
+pub fn account_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec<AccountInfo>> {
+    Ok(kernel.account().list())
+}
+
+/// 切换当前启动账户。
+#[tauri::command]
+pub fn account_select(
+    kernel: State<'_, KernelContext>,
+    account_id: String,
+) -> CommandResult<AccountInfo> {
+    kernel
+        .account()
+        .select(&account_id)
+        .map_err(into_command_error)
+}
+
+/// 删除一个账户（凭证、数据库行与 XAL 目录一起清除）。
+#[tauri::command]
+pub fn account_remove(
+    kernel: State<'_, KernelContext>,
+    account_id: String,
+) -> CommandResult<()> {
+    kernel
+        .account()
+        .remove(&account_id)
+        .map_err(into_command_error)
 }
 
 /// 发起设备码登录：返回授权信息（前端展示链接与用户码），后台自动轮询。

@@ -42,6 +42,7 @@ import { initGameDownload, useGameDownload } from "./useGameDownload";
 import type { GameVersionView } from "./api";
 import VersionCard from "./VersionCard.vue";
 import ApkImportCard from "./ApkImportCard.vue";
+import PlayDownloadPanel from "./PlayDownloadPanel.vue";
 
 const { t } = useI18n();
 const gd = useGameDownload();
@@ -289,6 +290,9 @@ function cancelInstanceName() {
     </div>
     <ApkImportCard />
 
+    <!-- Android：Google Play 正版下载；GDK 清单只服务桌面端。 -->
+    <PlayDownloadPanel v-if="canImport" />
+
     <!-- 实例命名：模态确认。取消即终止导入，不留下半份事务目录。 -->
     <div v-if="nameDialogOpen" class="gd-page__name-dialog" role="dialog" aria-modal="true" aria-labelledby="apk-import-title">
       <div class="gd-page__name-card">
@@ -323,6 +327,7 @@ function cancelInstanceName() {
       <button v-if="gd.manifest.value" class="gd-page__retry" :disabled="localLoading || gd.loading.value" @click="refresh">{{ t(`${MB_KEY}.actions.retry`) }}</button>
     </p>
 
+    <template v-if="!canImport">
     <!-- 骨架 -->
     <div v-if="gd.loading.value && !gd.manifest.value" class="gd-page__scope">
       <CoSkeleton variant="list" :rows="4" :label="t('common.loading')" />
@@ -503,6 +508,7 @@ function cancelInstanceName() {
         {{ t(`${MB_KEY}.match_count`, { n: matchCount }) }}
       </p>
     </div>
+    </template>
     <button v-if="showBackToTop" class="gd-page__back-to-top" type="button" :aria-label="t(`${MB_KEY}.back_to_top`)" :title="t(`${MB_KEY}.back_to_top`)" @click="backToTop"><ArrowUp :size="22" /></button>
   </div>
 </template>

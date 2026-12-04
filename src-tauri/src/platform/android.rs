@@ -34,6 +34,12 @@ static ANDROID_HOST: OnceLock<RwLock<Option<GlobalRef>>> = OnceLock::new();
 #[cfg(target_os = "android")]
 static ANDROID_BRIDGE: OnceLock<GlobalRef> = OnceLock::new();
 
+/// Process-wide JavaVM for platform bridges that live outside this module.
+#[cfg(target_os = "android")]
+pub(crate) fn android_vm() -> Option<&'static JavaVM> {
+    ANDROID_VM.get()
+}
+
 #[cfg(target_os = "android")]
 pub(crate) fn register_android_vm(vm: &JavaVM) {
     // SAFETY: this pointer is owned by the process-wide JVM and remains valid for its lifetime.
@@ -125,7 +131,11 @@ pub fn minecraft_connect_uri(address: &str, port: u16) -> Result<String, KernelE
 }
 
 #[cfg(target_os = "android")]
-fn launch_host_prepare(instance: &str, activation_uri: Option<&str>) -> Result<(), KernelError> {
+fn launch_host_prepare(
+    instance: &str,
+    activation_uri: Option<&str>,
+    native_mods: bool,
+) -> Result<(), KernelError> {
     let host = ANDROID_HOST
         .get_or_init(|| RwLock::new(None))
         .read()
@@ -140,16 +150,16 @@ fn launch_host_prepare(instance: &str, activation_uri: Option<&str>) -> Result<(
         .map(|raw| env.new_string(raw))
         .transpose()
         .map_err(|error| KernelError::Config(format!("创建 Android 快速进入参数失败: {error}")))?;
-    let args = match uri.as_ref() {
-        Some(uri) => vec![JValue::Object(&value), JValue::Object(uri)],
-        None => vec![JValue::Object(&value)],
-    };
-    let signature = if uri.is_some() {
-        "(Ljava/lang/String;Ljava/lang/String;)V"
-    } else {
-        "(Ljava/lang/String;)V"
-    };
-    env.call_static_method(bridge, "prepare", signature, &args)
+    let null_uri = JObject::null();
+    let args = vec![
+        JValue::Object(&value),
+        match uri.as_ref() {
+            Some(uri) => JValue::Object(uri),
+            None => JValue::Object(&null_uri),
+        },
+        JValue::Bool(u8::from(native_mods)),
+    ];
+    env.call_static_method(bridge, "prepare", "(Ljava/lang/String;Ljava/lang/String;Z)V", &args)
         .map_err(|error| KernelError::Config(format!("请求 Android 启动界面失败: {error}")))?;
     Ok(())
 }
@@ -166,19 +176,23 @@ pub fn request_prepare(
     package_name: &str,
     version_name: &str,
 ) -> Result<(), KernelError> {
-    request_prepare_with_activation(events, instance, package_name, version_name, None)
+    request_prepare_with_activation(events, instance, package_name, version_name, None, true)
 }
 
 /// 请求 Java 宿主启动实例，并可附带一条 Bedrock 激活 URI（快速进入世界或服务器）。
 ///
 /// URI 只作为同一启动 Intent 的 `data` 透传到游戏 Activity，由 Mojang 的
 /// `processIntent` 解析；实例目录与原生库加载顺序仍完全由宿主从实例推导。
+///
+/// `native_mods` 控制宿主是否加载实例 `mods/` 下的原生模组；关闭时既不加载
+/// Preloader，也不触碰模组目录。
 pub fn request_prepare_with_activation(
     events: &EventBus,
     instance: &str,
     package_name: &str,
     version_name: &str,
     activation_uri: Option<&str>,
+    native_mods: bool,
 ) -> Result<(), KernelError> {
     if instance.is_empty() || package_name.is_empty() {
         return Err(KernelError::InvalidArgument("Android 游戏启动参数为空".into()));
@@ -194,7 +208,7 @@ pub fn request_prepare_with_activation(
         }
     }
     #[cfg(target_os = "android")]
-    launch_host_prepare(instance, activation_uri)?;
+    launch_host_prepare(instance, activation_uri, native_mods)?;
 
     events.publish(
         PREPARE_EVENT,
@@ -203,6 +217,7 @@ pub fn request_prepare_with_activation(
             "package_name": package_name,
             "version_name": version_name,
             "activation_uri": activation_uri,
+            "native_mods": native_mods,
         }),
     );
     Ok(())

@@ -164,6 +164,12 @@ pub fn defaults() -> HashMap<String, Value> {
     m.insert("launch.env_vars".into(), Value::String(String::new()));
     m.insert("launch.after_launch".into(), Value::String("keep".into()));
     m.insert("launch.after_game_exit".into(), Value::String("keep".into()));
+    // 安卓：启动游戏时写入当前账户的 XAL 凭证，让游戏静默登录。
+    // 默认开启；关闭后启动器不写/不启用受管凭证，游戏走自身登录。
+    m.insert("launch.use_launcher_account".into(), Value::Bool(true));
+    // 安卓：启动时加载实例 mods/ 下的原生模组（需要内置 Preloader）。
+    // 关闭后宿主不加载 Preloader，也不读取模组目录。
+    m.insert("launch.android_native_mods".into(), Value::Bool(true));
     // 个性：动画预设 fast / smooth / silky（以 smooth 为基准倍率）。
     m.insert("appearance.motion_preset".into(), Value::String("smooth".into()));
     m.insert("appearance.list_density".into(), Value::String("comfortable".into()));

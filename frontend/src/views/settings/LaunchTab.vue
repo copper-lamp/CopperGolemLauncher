@@ -10,6 +10,7 @@ import SettingSection from "./SettingSection.vue";
 import SettingRow from "./SettingRow.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoSelect from "../../components/ui/CoSelect.vue";
+import CoSwitch from "../../components/ui/CoSwitch.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
 import { usePlatform } from "../../composables/usePlatform";
 import { useSettings } from "../../composables/useSettings";
@@ -63,6 +64,18 @@ const afterGameExit = computed({
   set: (value: string) => void set("launch.after_game_exit", value),
 });
 
+// 安卓专属：启动时把当前账户的 XAL 凭证写入游戏目录，实现静默登录。
+const useLauncherAccount = computed({
+  get: () => get<boolean>("launch.use_launcher_account", true),
+  set: (value: boolean) => void set("launch.use_launcher_account", value),
+});
+
+// 安卓专属：启动时加载实例 mods/ 下的原生模组。关闭后不加载 Preloader。
+const androidNativeMods = computed({
+  get: () => get<boolean>("launch.android_native_mods", true),
+  set: (value: boolean) => void set("launch.android_native_mods", value),
+});
+
 const afterLaunchOptions = computed(() => [
   { value: "keep", label: t("settings.launch.after_launch_keep") },
   { value: "minimize", label: t("settings.launch.after_launch_minimize") },
@@ -103,6 +116,20 @@ const afterGameExitOptions = computed(() => [
           rows="4"
           @input="envVars = ($event.target as HTMLTextAreaElement).value"
         />
+      </SettingRow>
+      <SettingRow
+        v-if="isAndroid"
+        label-key="settings.launch.use_launcher_account"
+        hint-key="settings.launch.use_launcher_account_hint"
+      >
+        <CoSwitch v-model="useLauncherAccount" />
+      </SettingRow>
+      <SettingRow
+        v-if="isAndroid"
+        label-key="settings.launch.android_native_mods"
+        hint-key="settings.launch.android_native_mods_hint"
+      >
+        <CoSwitch v-model="androidNativeMods" />
       </SettingRow>
       <SettingRow
         v-if="!isAndroid"

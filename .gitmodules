@@ -1,0 +1,3 @@
+[submodule "native/preloader-android"]
+	path = native/preloader-android
+	url = https://github.com/LiteLDev/preloader-android

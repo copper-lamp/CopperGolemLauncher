@@ -1549,7 +1549,7 @@ mod tests {
         fs::hard_link(publish_path(&boundary, "author/unselected.txt"), publish_path(&boundary, "author/linked.txt")).unwrap();
         let receipts = HashMap::from([(first.clone(), SourceReceipt {
             tree_sha256: installed_pack_digest(&first).unwrap(),
-            remote: RemoteSource { url: "https://example.org/immutable.zip".into(), sha256: "a".repeat(64) },
+            remote: Some(RemoteSource { url: "https://example.org/immutable.zip".into(), sha256: "a".repeat(64) }),
         })]);
         let run = || {
             let selections = vec![
@@ -1559,7 +1559,7 @@ mod tests {
                 selection("author/SELECTED.txt", "override"), selection("author", "override"),
             ];
             validate_publish_selections(&selections).unwrap();
-            build_publish_snapshot(publish_instance(&boundary), selections, &receipts, Instant::now() + PUBLISH_TIMEOUT).unwrap()
+            build_publish_snapshot(publish_instance(&boundary), selections, &receipts, &HashMap::new(), Instant::now() + PUBLISH_TIMEOUT).unwrap()
         };
         let snapshot = run();
         assert_eq!(snapshot.revision, run().revision);

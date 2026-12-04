@@ -11,6 +11,7 @@ import org.jetbrains.annotations.Contract;
 import org.spongycastle.jce.provider.BouncyCastleProvider;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.security.*;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
@@ -35,13 +36,20 @@ public class Ecdsa {
     private static SharedPreferences getCryptoPrefs(@NonNull Context context) {
         boolean takeover = false;
         try {
-            SharedPreferences sp = context.getSharedPreferences("feature_settings", 0);
-            String json = sp.getString("settings_json", null);
-            if (json != null) {
-                org.json.JSONObject obj = new org.json.JSONObject(json);
-                takeover = obj.optBoolean("launcherManagedMcLoginEnabled", false);
-            }
+            File marker = new File(context.getApplicationContext().getFilesDir(),
+                    "xal/.copper-managed.json");
+            takeover = marker.isFile();
         } catch (Throwable ignored) {}
+        if (!takeover) {
+            try {
+                SharedPreferences sp = context.getSharedPreferences("feature_settings", 0);
+                String json = sp.getString("settings_json", null);
+                if (json != null) {
+                    org.json.JSONObject obj = new org.json.JSONObject(json);
+                    takeover = obj.optBoolean("launcherManagedMcLoginEnabled", false);
+                }
+            } catch (Throwable ignored) {}
+        }
         String name = takeover ? "org.levimc.xal.crypto" : "com.microsoft.xal.crypto";
         return context.getSharedPreferences(name, 0);
    }

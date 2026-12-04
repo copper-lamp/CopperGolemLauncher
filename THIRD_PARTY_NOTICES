@@ -72,3 +72,61 @@ registration constraints were reproduced, not upstream source code.
 Upstream catalog updates must be carried over with the upstream notice above
 kept intact; the corresponding source distribution requirement of GPL-3.0-only
 already applies to this repository.
+
+== Android native mod preloader ==
+
+Component: preloader-android
+Source repository: https://github.com/LiteLDev/preloader-android
+Source checkout commit: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+Vendored path: CopperCore/native/preloader-android (git submodule)
+License: no license file is provided by the upstream repository at the pinned
+commit. This project does not claim any license for that source and does not
+relicense it. The source is included and built only because the user requests
+native mod loading on Android.
+
+This repository adds its own JNI wrapper source
+(gen/android/app/src/main/cpp/preloader_jni.cpp) which calls the upstream
+public C++ interfaces. That wrapper is original CopperCore code and is covered
+by the repository LICENSE. No upstream Java/Kotlin files are copied.
+
+Embedded runtime data:
+  gen/android/app/src/main/assets/preloader/preloader_signature_rules_source.json
+  Source URL:
+    https://raw.githubusercontent.com/LiteLDev/LeviLauncher-Android/refs/heads/main/resources/preloader/preloader_signature_rules_source.json
+  Snapshot revision: 5
+  Snapshot SHA-256:
+    b6579341b1315f771e3220ab9d42008e3d681b13acab6f292a38f8d263aef533
+  The file is a factual table of version ranges and native byte signatures
+  required to locate game functions. It contains no executable code. The
+  launcher may refresh it at runtime from the same URL when the snapshot does
+  not cover the installed Minecraft version; a failed refresh keeps the
+  embedded snapshot.
+
+The preloader target links the following prebuilt static library shipped in
+the upstream repository, whose provenance and license are not declared
+upstream:
+
+  lib/ARM64/libGlossHook.a
+  lib/ARM/libGlossHook.a
+
+Build-time dependencies fetched by the upstream CMake project keep their own
+licenses:
+  nlohmann/json  v3.11.3   MIT
+  boostorg/pfr   boost-1.88.0   Boost Software License 1.0
+  Neargye/magic_enum v0.9.7   MIT
+  fmtlib/fmt     11.2.0   MIT
+  sammycage/lunasvg v3.5.0   MIT
+
+Distribution policy:
+  - Every release that ships the preloader attaches the built
+    libpreloader-arm64-v8a.so, its SHA-256, and the corresponding source
+    archive of the pinned submodule.
+  - The APK can be built without the preloader; in that mode native mods are
+    unavailable and the launcher reports the reason instead of failing
+    silently.
+  - Users and distributors can remove the submodule and the native build
+    without affecting any other launcher functionality.
+
+This project is not affiliated with Mojang, Microsoft, or LiteLDev. Minecraft
+is a trademark of Mojang Synergies AB. Users must own a legitimate copy of the
+game.

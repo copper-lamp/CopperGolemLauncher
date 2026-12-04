@@ -251,7 +251,11 @@
       "after_game_exit_hint": "游戏关闭后启动器自己的窗口怎么处理",
       "after_exit_keep": "保持现状",
       "after_exit_reopen": "重新显示",
-      "after_exit_close": "关闭启动器"
+      "after_exit_close": "关闭启动器",
+      "use_launcher_account": "使用启动器账号登录游戏",
+      "use_launcher_account_hint": "启动时把当前账户的凭证写入游戏目录，游戏内不再弹出 Xbox 登录。关闭后由游戏自己登录。",
+      "android_native_mods": "加载原生模组",
+      "android_native_mods_hint": "启动时加载实例 mods/ 目录中的原生模组。关闭后不会加载原生模组加载器，模组不生效。"
     },
     "appearance": {
       "theme_section": "主题",
@@ -451,6 +455,11 @@
       "license": "许可证",
       "license_text": "铜傀儡启动器遵循 GPL-3.0 开源许可证发布。",
       "open_source": "开源信息",
+      "third_party": "第三方组件",
+      "third_party_preloader": "Android 原生模组加载器",
+      "third_party_preloader_hint": "上游仓库未声明许可证；按固定提交构建，发布页同时提供源码包、构建产物与 SHA-256。与上游组织无隶属关系。",
+      "third_party_remove": "移除方式",
+      "third_party_remove_hint": "重新构建 APK 时不打包该组件，或在实例中关闭原生模组；其余功能不受影响。",
       "dev_preview": "开发预览",
       "dev_preview_hint": "用假的更新状态依次预览更新按钮与弹窗的全部形态（仅开发构建可用，不影响真实更新）"
     }
@@ -599,7 +608,16 @@
       "xbox_title": "Minecraft / Xbox 账户",
       "signed_in": "已登录",
       "xuid": "Xbox 用户 ID",
-      "xbox_sign_in": "登录 Microsoft / Xbox"
+      "xbox_sign_in": "登录 Microsoft / Xbox",
+      "signed_count": "已登录 {count} 个账户",
+      "add_account": "添加账户",
+      "logout_all": "退出全部账户",
+      "logout_all_confirm": "确定退出全部 Microsoft 账户？",
+      "remove_confirm": "确定删除账户 {name}？该账户的本地凭证会一并清除。",
+      "switch": "切换到此账户",
+      "remove": "删除账户",
+      "current": "当前启动账户",
+      "empty": "尚未登录任何 Microsoft 账户"
     }
   },
   "toast": {

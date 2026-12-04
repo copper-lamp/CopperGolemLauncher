@@ -164,5 +164,38 @@
     "copyDiagnostic": "Copy diagnostics",
     "copied": "Copied",
     "close": "Close device limit help"
+  },
+  "play": {
+    "title": "Official Google Play",
+    "signed_in_as": "Signed in as {email}",
+    "not_signed_in": "No Google account connected",
+    "sign_in": "Sign in with Google",
+    "sign_out": "Sign out",
+    "sign_in_hint": "Sign in with the Google account that owns Minecraft to download the official copy you purchased. Your password never reaches the launcher.",
+    "sign_in_success": "Google account connected",
+    "latest": "Available to this account",
+    "download": "Download",
+    "resolving": "Resolving download",
+    "verifying": "Verifying",
+    "cancel": "Cancel download",
+    "download_done": "Download complete",
+    "downloaded": "Downloaded versions",
+    "install": "Install as instance",
+    "delete_confirm": "Delete the downloaded {version}? Installed instances are not affected.",
+    "deleted": "Download deleted",
+    "instance_name": "Instance name",
+    "confirm": "Install",
+    "cancel_action": "Cancel",
+    "installed": "Instance {name} installed",
+    "errors": {
+      "not_purchased": "This Google account has not purchased Minecraft.",
+      "unauthorized": "Google authorization expired. Sign in again.",
+      "not_available": "Google Play does not offer this version to this account or device.",
+      "unsupported": "Google Play downloads are only available on Android.",
+      "network": "Network request failed. Check your connection and retry.",
+      "rate_limited": "Google Play is rate limiting requests. Try again later.",
+      "sign_in_timeout": "Google sign-in timed out. Try again.",
+      "sign_in_failed": "Google sign-in did not complete. Try again."
+    }
   }
 }

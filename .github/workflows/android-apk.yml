@@ -19,9 +19,74 @@ on:
         default: android-apk
 
 jobs:
+  # 原生模组加载器：从固定子模块提交构建 arm64 产物。
+  # 单独成 job 的原因：CMake 的 FetchContent 需要外网与数分钟时间，
+  # 且构建失败只应影响安卓产物，不应拖垮复用本工作流的桌面构建。
+  preloader:
+    name: 构建 Preloader
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 准备 Android SDK 与 NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+
+      - name: 安装 CMake 与 NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "cmake;3.22.1" "ndk;27.3.13750724"
+
+      - name: 记录子模块提交
+        id: source
+        run: |
+          set -e
+          commit=$(git -C src-tauri/native/preloader-android rev-parse --short=12 HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: 构建 libpreloader.so
+        run: |
+          set -euxo pipefail
+          ANDROID_NDK_ROOT="${ANDROID_SDK_ROOT}/ndk/27.3.13750724"
+          cmake -S src-tauri/gen/android/app/src/main/cpp -B build/preloader \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/preloader --target preloader -j"$(nproc)"
+          mkdir -p dist/preloader
+          cp build/preloader/preloader/libpreloader.so dist/preloader/libpreloader-arm64-v8a.so
+          cp "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" dist/preloader/
+          (cd dist/preloader && sha256sum libpreloader-arm64-v8a.so > libpreloader-arm64-v8a.so.sha256)
+          ls -l dist/preloader
+
+      - name: 打包对应源码归档
+        run: |
+          set -euxo pipefail
+          mkdir -p src-archive
+          cp -R src-tauri/native/preloader-android src-archive/preloader-android
+          rm -rf src-archive/preloader-android/.git
+          cp -R src-tauri/gen/android/app/src/main/cpp src-archive/cpp
+          cp THIRD_PARTY_NOTICES src-archive/
+          tar -czf "dist/preloader/preloader-${{ steps.source.outputs.commit }}-src.tar.gz" -C src-archive .
+          ls -l dist/preloader
+
+      - name: 上传 Preloader 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: preloader-libs
+          path: dist/preloader/
+          if-no-files-found: error
+
   build:
     name: 打包 APK
     runs-on: ubuntu-latest
+    needs: preloader
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +154,22 @@ jobs:
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: 下载 Preloader 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: preloader-libs
+          path: preloader-libs
+
+      - name: 接入 Preloader 产物
+        run: |
+          set -eu
+          lib_dir=src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$lib_dir"
+          # Gradle 检测到该文件存在时不再走 CMake，直接复用本 job 的产物。
+          cp preloader-libs/libpreloader-arm64-v8a.so "$lib_dir/libpreloader.so"
+          cp preloader-libs/libc++_shared.so "$lib_dir/libc++_shared.so"
+          ls -l "$lib_dir"
+
       - name: 检查 Android 游戏运行库输入
         run: |
           set -eu
@@ -134,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           apk=dist/CopperGolem-android-arm64-debug.apk
-          for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so; do
+          for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so libpreloader.so libc++_shared.so; do
             entry="lib/arm64-v8a/$lib"
             if ! size=$(unzip -p "$apk" "$entry" | wc -c) || [ "$size" -eq 0 ]; then
               echo "::error file=$apk::APK 缺少有效的 $entry"

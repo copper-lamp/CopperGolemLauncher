@@ -120,6 +120,13 @@ jobs:
           name: android-apk
           path: dist
 
+      # Preloader 参与 APK 构建，同时按第三方组件声明单独发布 .so、校验和与源码包。
+      - name: 下载 Preloader 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: preloader-libs
+          path: dist/preloader
+
       # 与桌面 job 同一个事实源：Release 正文一律取 CHANGELOG.md 对应版本段。
       - name: 读取 CHANGELOG 发布说明
         id: changelog
@@ -155,11 +162,21 @@ jobs:
           TAG_NAME: ${{ steps.changelog.outputs.tag }}
         run: |
           set -e
-          gh release upload "$TAG_NAME" dist/*.apk --clobber
+          gh release upload "$TAG_NAME" \
+            dist/*.apk \
+            dist/preloader/libpreloader-arm64-v8a.so \
+            dist/preloader/libpreloader-arm64-v8a.so.sha256 \
+            dist/preloader/preloader-*-src.tar.gz \
+            --clobber
           {
             echo "## Android APK"
             echo ""
             echo "Release \`$TAG_NAME\` 的资产（发布后即为直链下载）："
             echo "\`CopperGolem-$TAG_NAME-android-arm64-debug.apk\`"
+            echo ""
+            echo "## Preloader 第三方组件"
+            echo ""
+            echo "\`libpreloader-arm64-v8a.so\`、其 SHA-256 与对应源码归档随附发布；"
+            echo "许可与移除方式见 THIRD_PARTY_NOTICES。"
           } >> "$GITHUB_STEP_SUMMARY"
           gh release view "$TAG_NAME" --json assets --jq '.assets[].name'

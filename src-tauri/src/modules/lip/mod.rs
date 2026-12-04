@@ -67,6 +67,13 @@ pub fn default_platform() -> String {
         } else {
             "osx-x64".into()
         }
+    } else if cfg!(target_os = "android") {
+        // Lip uses .NET RID names; Android builds only ship arm64-v8a.
+        if cfg!(target_arch = "aarch64") {
+            "android-arm64".into()
+        } else {
+            "android-x64".into()
+        }
     } else if cfg!(target_arch = "aarch64") {
         "linux-arm64".into()
     } else {

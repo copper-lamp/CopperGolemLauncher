@@ -286,6 +286,31 @@
     "removed": "原生模块已删除",
     "filters": { "all": "全部", "enabled": "启用", "disabled": "停用" }
   },
+  "loader": {
+    "title": "加载器",
+    "installed": "已安装 {version}",
+    "not_installed": "未安装",
+    "version": "版本",
+    "version_placeholder": "选择版本",
+    "no_versions": "没有可用版本",
+    "install": "安装",
+    "update": "更新",
+    "install_local": "安装本地包",
+    "uninstall": "卸载",
+    "uninstall_confirm": "确定卸载该实例的加载器吗？依赖它的模组将无法加载。",
+    "recover": "恢复",
+    "pending_recovery": "上次安装/卸载未完成，需要先恢复",
+    "recovered": "已恢复中断的加载器操作",
+    "installed_toast": "加载器已安装",
+    "uninstalled": "加载器已卸载",
+    "refresh": "刷新",
+    "working": "处理中…",
+    "local_filter": "加载器包",
+    "reason": {
+      "no_android_build": "上游当前没有 Android 构建，可安装本地构建的客户端包",
+      "catalog_unavailable": "暂时无法获取版本列表，请稍后重试"
+    }
+  },
   "toast": {
     "launch_failed": "启动失败：{message}",
     "stopped": "游戏已退出",

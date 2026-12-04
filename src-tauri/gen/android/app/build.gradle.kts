@@ -13,9 +13,17 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Native mod loading requires libpreloader.so. Local builds compile it from the
+// `native/preloader-android` submodule. CI builds it once and copies
+// libpreloader-arm64-v8a.so into jniLibs; when that file is already present the
+// CMake build is skipped so the two paths never build the same artifact twice.
+val prebuiltPreloader = file("src/main/jniLibs/arm64-v8a/libpreloader.so").isFile
+val preloaderEnabled = (findProperty("copper.preloader") as? String)?.toBoolean() ?: !prebuiltPreloader
+
 android {
     compileSdk = 36
     namespace = "com.copperlamp.coppergolem"
+    ndkVersion = "27.3.13750724"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.copperlamp.coppergolem"
@@ -23,6 +31,18 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        ndk {
+            // The preloader currently ships arm64-v8a only; keep the APK aligned.
+            abiFilters += "arm64-v8a"
+        }
+    }
+    if (preloaderEnabled) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
     // 固定 debug 签名：CI 与本地共用仓库内的 copper-debug.keystore。
     // 不固定的后果是每次 CI runner 用随机生成的 debug key 重新签名，
@@ -68,6 +88,11 @@ android {
         buildConfig = true
     }
     packaging {
+        jniLibs {
+            // Keep the packaged libpreloader.so mapped by the standard Android
+            // linker (no compressed/renamed native libraries).
+            useLegacyPackaging = true
+        }
         resources {
             // :minecraft 拉入的 httpclient / httpcore / spongycastle 等 jar 各自带一份
             // META-INF 元数据，不去重时 :app:mergeJavaResource 会因重复条目直接失败。

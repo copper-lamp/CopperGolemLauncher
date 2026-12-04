@@ -260,8 +260,7 @@ pub async fn game_download_import_apk(
 ) -> CommandResult<apk::ApkImportResult> {
     // 单飞：导入会写 `.import/<uuid>` 与最终实例目录，两个并发导入会互相踩目录。
     let _guard = ApkImportGuard::acquire().map_err(into_command_error)?;
-    let ctx = Ctx::from_kernel(&kernel);
-    let root = ctx.versions_root();
+    let root = kernel.versions_root();
     // 先规整再校验：调用方给的名字带空格 / 中文时在这里统一收敛，而不是
     // 让安卓宿主在定位目录时再改一次名字。
     let name = meta::sanitize_instance_name(&name);
@@ -314,121 +313,27 @@ pub async fn game_download_import_apk(
         return Err(into_command_error(error));
     }
 
-    let imported = match apk::import_file_with_progress(
-        &source,
+    // 落位前切到收尾阶段：此后没有字节进度，前端画不确定进度条。
+    let imported = crate::modules::game_download::import::finalize_import(
+        &root,
+        &name,
         &staging,
+        &source,
+        || {
+            APK_IMPORT_STAGE.store(STAGE_INSTALLING, Ordering::Release);
+            APK_IMPORT_DONE.store(0, Ordering::Release);
+            APK_IMPORT_TOTAL.store(0, Ordering::Release);
+        },
         &|stage, done, total| report_import_progress(stage, done, total),
         &|| import_cancelled(),
-    ) {
-        Ok(info) => info,
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(into_command_error(error));
-        }
-    };
-
-    let instance_dir = root.join(&name);
-    if instance_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(into_command_error(KernelError::Conflict(format!(
-            "实例 `{name}` 已存在，请先删除或重命名"
-        ))));
-    }
-    // 落位前切到收尾阶段：此后没有字节进度，前端画不确定进度条。
-    APK_IMPORT_STAGE.store(STAGE_INSTALLING, Ordering::Release);
-    APK_IMPORT_DONE.store(0, Ordering::Release);
-    APK_IMPORT_TOTAL.store(0, Ordering::Release);
-    // 原子落位：先 rename 再写元数据，中断时不会留下「有目录无元数据」的
-    // 半成品实例（`scan_versions` 只认带 version.json 的目录）。
-    std::fs::rename(&staging, &instance_dir).map_err(|error| {
-        let _ = std::fs::remove_dir_all(&staging);
-        into_command_error(KernelError::Io(error))
-    })?;
-
-    let meta = VersionMeta {
-        name: name.clone(),
-        game_version: imported.version_name.clone(),
-        version_type: "release".into(),
-        enable_isolation: true,
-        created_at: meta::now_rfc3339(),
-        android: Some(AndroidVersionMeta {
-            package_name: imported.package_name.clone(),
-            version_code: imported.version_code,
-            version_name: imported.version_name.clone(),
-            abi: imported.abi.clone(),
-            package_dir: name.clone(),
-            lib_cache_dir: format!("runtime_libs/{name}"),
-        }),
-        ..Default::default()
-    };
-    if let Err(error) = VersionMeta::write(&instance_dir, &meta) {
-        // 元数据写失败即视为导入失败：没有 version.json 的目录不会被识别为实例。
-        let _ = std::fs::remove_dir_all(&instance_dir);
-        return Err(into_command_error(error));
-    }
-
-    // 导入后自检：目录名 / 元数据 / 安卓宿主定位规则三者必须一致。
-    // 这一步失败必须回滚——留着它只会让实例在列表里可见却永远起不来。
-    if let Err(error) = verify_imported_instance(&instance_dir, &name) {
-        let _ = std::fs::remove_dir_all(&instance_dir);
-        return Err(into_command_error(error));
-    }
+    )
+    .map_err(into_command_error)?;
 
     kernel.events().publish(
         "version.installed",
-        serde_json::json!({ "name": name, "platform": "android" }),
+        serde_json::json!({ "name": imported.instance_name, "platform": "android" }),
     );
-    Ok(apk::ApkImportResult {
-        instance_name: name,
-        package_info: imported,
-    })
-}
-
-/// 导入落位后的自检：目录名与 `version.json` 必须互相印证。
-///
-/// 覆盖三类真实故障：
-/// - 元数据里的 `name` / `packageDir` 与目录名不一致：安卓宿主按目录名
-///   定位、内核按元数据展示，两者一旦分叉就会指向不同实例；
-/// - 原生库缓存路径不按 `runtime_libs/<实例名>` 约定：宿主下一次启动
-///   会另建一份缓存目录，等于白解压一遍；
-/// - 缺 `android.versionName` / `packageName`：安卓运行时靠版本号决定
-///   原生库加载顺序、靠包名校验游戏包身份，缺了只能静默降级。
-fn verify_imported_instance(instance_dir: &std::path::Path, name: &str) -> Result<(), KernelError> {
-    let meta = VersionMeta::read(instance_dir).ok_or_else(|| {
-        KernelError::InvalidArgument(format!("实例 `{name}` 的 version.json 无法读取"))
-    })?;
-    if meta.name != name {
-        return Err(KernelError::InvalidArgument(format!(
-            "实例元数据名 `{}` 与目录名 `{name}` 不一致",
-            meta.name
-        )));
-    }
-    let android = meta.android.ok_or_else(|| {
-        KernelError::InvalidArgument(format!("实例 `{name}` 缺少安卓元数据，无法作为安卓实例启动"))
-    })?;
-    if android.package_dir != name {
-        return Err(KernelError::InvalidArgument(format!(
-            "实例 `{name}` 的 packageDir `{}` 与目录名不一致",
-            android.package_dir
-        )));
-    }
-    if android.lib_cache_dir != format!("runtime_libs/{name}") {
-        return Err(KernelError::InvalidArgument(format!(
-            "实例 `{name}` 的原生库缓存路径 `{}` 不符合 runtime_libs/<实例名> 约定",
-            android.lib_cache_dir
-        )));
-    }
-    if apk::missing_version_name(&android.version_name) {
-        return Err(KernelError::InvalidArgument(format!(
-            "实例 `{name}` 缺少版本号，无法确定原生库加载顺序"
-        )));
-    }
-    if android.package_name.trim().is_empty() {
-        return Err(KernelError::InvalidArgument(format!(
-            "实例 `{name}` 缺少包名，无法校验游戏包身份"
-        )));
-    }
-    Ok(())
+    Ok(imported)
 }
 
 /// 取走安卓游戏退出记录（文件信箱，take 语义）。
