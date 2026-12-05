@@ -7,16 +7,13 @@ import {
   Check,
   Trash2,
   Plus,
-  Copy,
-  ExternalLink,
 } from "@lucide/vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { showToast } from "../composables/useToast";
 import { useAccount } from "../composables/useAccount";
 import { useAccountPanel } from "../composables/useAccountPanel";
 import { useI18n } from "../i18n";
 import { useNetworkStatus } from "../composables/useNetworkStatus";
+import AndroidLoginSheet from "./AndroidLoginSheet.vue";
 import {
   playAccountStatus,
   playErrorKey,
@@ -31,7 +28,6 @@ const {
   account,
   accounts,
   loginWaiting,
-  deviceCode,
   beginLogin,
   logout,
   selectAccount,
@@ -103,25 +99,6 @@ watch(avatarUrl, () => { broken.value = {}; });
 
 function initialOf(gamertag: string): string {
   return gamertag.trim().charAt(0).toUpperCase();
-}
-
-async function openDevicePage() {
-  if (!deviceCode.value) return;
-  try {
-    await openUrl(deviceCode.value.verification_uri);
-  } catch (error) {
-    showToast(String(error).replace(/^Error:\s*/, ""), "error");
-  }
-}
-
-async function copyDeviceCode() {
-  if (!deviceCode.value) return;
-  try {
-    await navigator.clipboard.writeText(deviceCode.value.user_code);
-    showToast(t("account.login_code_copied"), "success");
-  } catch {
-    showToast(t("account.login_copy_failed"), "error");
-  }
 }
 
 function toggle() {
@@ -237,22 +214,6 @@ async function remove(itemId: string, name: string) {
             <Plus v-else :size="16" />
             <span>{{ t("account.android.add_account") }}</span>
           </button>
-          <div v-if="deviceCode" class="android-account__device">
-            <p class="android-account__device-hint">{{ t("account.login_device_hint") }}</p>
-            <button class="android-account__device-code" type="button" @click="copyDeviceCode">
-              {{ deviceCode.user_code }}
-            </button>
-            <div class="android-account__device-actions">
-              <button class="android-account__action android-account__action--primary" type="button" @click="openDevicePage">
-                <ExternalLink :size="16" />
-                <span>{{ t("account.login_open_browser") }}</span>
-              </button>
-              <button class="android-account__action" type="button" @click="copyDeviceCode">
-                <Copy :size="16" />
-                <span>{{ t("account.login_copy_code") }}</span>
-              </button>
-            </div>
-          </div>
           <button v-if="accounts.length" class="android-account__action" :disabled="loginWaiting" @click="signOut">
             <LogOut :size="16" />
             <span>{{ t("account.android.logout_all") }}</span>
@@ -260,6 +221,7 @@ async function remove(itemId: string, name: string) {
         </section>
       </section>
     </Transition>
+    <AndroidLoginSheet />
   </div>
 </template>
 
@@ -298,9 +260,6 @@ async function remove(itemId: string, name: string) {
 .android-account__action:hover { background: var(--copper-hover); }
 .android-account__action--primary { background: var(--copper-surface-3); font-weight: 550; }
 .android-account__action:disabled { opacity: .55; cursor: default; }
-.android-account__device { margin-top: var(--copper-space-2); padding: var(--copper-space-3); border-radius: var(--copper-radius-md); background: var(--copper-surface-2); box-shadow: var(--copper-shadow-inset); }
-.android-account__device-hint { margin: 0; color: var(--copper-text-secondary); font-size: var(--copper-font-size-xs); line-height: 1.5; }
-.android-account__device-code { display: block; width: 100%; margin-top: var(--copper-space-2); padding: var(--copper-space-2); border: 0; border-radius: var(--copper-radius-sm); background: var(--copper-surface); color: var(--copper-text); font: 600 20px/1.2 var(--copper-font-mono, monospace); letter-spacing: .14em; text-align: center; cursor: pointer; box-shadow: var(--copper-shadow-raised); }
 .spin { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }

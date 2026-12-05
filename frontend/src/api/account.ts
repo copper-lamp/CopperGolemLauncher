@@ -25,12 +25,14 @@ export interface DeviceCodeInfo {
   device_code: string;
   user_code: string;
   verification_uri: string;
+  /** 带一次性代码的完整授权链接（浏览器打开后自动填入用户码）。 */
+  verification_uri_complete: string;
   message: string;
   expires_in_sec: number;
 }
 
 /** 登录流程状态。 */
-export type LoginState = "waiting" | "done" | "failed";
+export type LoginState = "waiting" | "done" | "failed" | "cancelled";
 
 /** 当前启动账户。 */
 export function accountCurrent(): Promise<AccountInfo | null> {
@@ -55,6 +57,20 @@ export function accountRemove(accountId: string): Promise<void> {
 /** 发起设备码登录：返回授权信息，后台自动轮询。 */
 export function accountBeginLogin(): Promise<DeviceCodeInfo> {
   return call<DeviceCodeInfo>("account_begin_login");
+}
+
+/**
+ * 重新打开当前登录流程的授权页。
+ *
+ * `inApp` 为 true 时在应用内 WebView 打开，用于系统浏览器不可用的情况。
+ */
+export function accountOpenLoginPage(inApp: boolean): Promise<void> {
+  return call<void>("account_open_login_page", { inApp });
+}
+
+/** 取消当前设备码登录；后台轮询会在下一个检查点退出。 */
+export function accountCancelLogin(): Promise<void> {
+  return call<void>("account_cancel_login");
 }
 
 /** Microsoft 账户授权（WAM）：弹出系统账户界面，返回选定账户身份。 */

@@ -6,7 +6,7 @@ use tauri::{AppHandle, State};
 use tauri::Manager;
 
 use crate::commands::into_command_error;
-use crate::error::CommandResult;
+use crate::error::{CommandResult, KernelError};
 use crate::services::account::{AccountInfo, DeviceCodeInfo};
 use crate::state::KernelContext;
 
@@ -59,14 +59,62 @@ pub async fn account_begin_login(
     app: AppHandle,
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<DeviceCodeInfo> {
-    use tauri_plugin_opener::OpenerExt;
-
     let info = kernel.account().begin_login().await.map_err(into_command_error)?;
-    if let Err(error) = app.opener().open_url(info.verification_uri.as_str(), None::<&str>) {
-        // 自动打开失败不是登录失败：前端仍会展示用户码与链接供手动打开。
-        log::warn!("[account] 打开微软授权页失败: {error}");
+    let url = info.verification_uri_complete.as_str();
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = &app;
+        if let Err(error) = crate::platform::android::open_auth_url(url, false) {
+            // 自动打开失败不是登录失败：前端仍会展示用户码与链接供手动打开。
+            log::warn!("[account] 打开微软授权页失败: {error}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        if let Err(error) = app.opener().open_url(url, None::<&str>) {
+            log::warn!("[account] 打开微软授权页失败: {error}");
+        }
     }
     Ok(info)
+}
+
+/// 重新打开当前登录流程的授权页。
+///
+/// `in_app` 为 true 时跳过 Custom Tabs 与系统浏览器，直接使用应用内 WebView；
+/// 用于系统浏览器被禁用或用户明确要求留在启动器内的场景。
+#[tauri::command]
+pub fn account_open_login_page(
+    app: AppHandle,
+    kernel: State<'_, KernelContext>,
+    in_app: bool,
+) -> CommandResult<()> {
+    let url = kernel
+        .account()
+        .pending_auth_uri()
+        .ok_or_else(|| into_command_error(KernelError::Account("没有进行中的登录流程".into())))?;
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = &app;
+        crate::platform::android::open_auth_url(&url, in_app).map_err(into_command_error)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = in_app;
+        app.opener().open_url(url.as_str(), None::<&str>).map_err(|error| {
+            into_command_error(KernelError::Account(format!("打开授权页失败: {error}")))
+        })?;
+    }
+    Ok(())
+}
+
+/// 取消当前设备码登录：后台轮询会在下一个检查点退出。
+#[tauri::command]
+pub fn account_cancel_login(kernel: State<'_, KernelContext>) -> CommandResult<()> {
+    kernel.account().cancel_login().map_err(into_command_error)
 }
 
 /// Microsoft 账户授权（WAM）：把系统账户界面归属到主窗口，返回选定账户身份。

@@ -3,7 +3,9 @@ package com.copperlamp.coppergolem.game
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import com.copperlamp.coppergolem.MainActivity
+import com.copperlamp.coppergolem.auth.CopperAuthBrowser
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -66,6 +68,53 @@ object CopperGameHostBridge {
             throw IllegalStateException("等待 Android 启动界面超时")
         }
         failure.get()?.let { throw IllegalStateException("无法打开游戏准备界面", it) }
+    }
+
+    /**
+     * 打开 Microsoft 授权页：先尝试 Custom Tabs（临时会话，不复用浏览器登录态），
+     * 再回退系统浏览器，最后回退应用内 WebView。
+     */
+    @JvmStatic
+    fun openAuthUrl(url: String) {
+        launchOnUi { host -> CopperAuthBrowser.open(host, url) }
+    }
+
+    /** 跳过外部浏览器，直接在应用内 WebView 打开授权页。 */
+    @JvmStatic
+    fun openAuthUrlInApp(url: String) {
+        launchOnUi { host -> CopperAuthBrowser.openInApp(host, url) }
+    }
+
+    /**
+     * 在 UI 线程执行启动页动作，并同步等待结果。
+     *
+     * Rust 调用发生在任意线程，而 Activity 启动必须在主线程；等待上限只用于
+     * 发现「主线程卡死」这种异常，不会把正常启动拖慢。
+     */
+    private fun launchOnUi(action: (MainActivity) -> Unit) {
+        val host = activity.get()
+            ?: throw IllegalStateException("启动器 Activity 不可用")
+        if (host.isFinishing || host.isDestroyed) {
+            throw IllegalStateException("启动器 Activity 正在关闭")
+        }
+        val failure = AtomicReference<Throwable?>(null)
+        val completed = CountDownLatch(1)
+        val launch = {
+            try {
+                action(host)
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) launch()
+        else host.runOnUiThread(launch)
+
+        if (!completed.await(10, TimeUnit.SECONDS)) {
+            throw IllegalStateException("等待 Android 打开授权页超时")
+        }
+        failure.get()?.let { throw IllegalStateException("无法打开授权页", it) }
     }
 
     @JvmStatic private external fun nativeRegisterHost(host: Activity)

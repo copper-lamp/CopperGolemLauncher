@@ -88,6 +88,8 @@ pub struct DeviceCodeInfo {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
+    /// 带一次性代码的授权链接：浏览器打开后自动填入用户码，用户只需确认。
+    pub verification_uri_complete: String,
     pub message: String,
     pub expires_in_sec: u64,
 }
@@ -99,6 +101,17 @@ pub enum LoginState {
     Waiting,
     Done,
     Failed,
+    Cancelled,
+}
+
+/// 一次进行中的设备码登录。
+///
+/// 保存完整授权链接是为了让「重新打开授权页」不必重新请求设备码；保存 device_code
+/// 则是轮询任务判断自己是否仍是当前流程的唯一依据——用户取消后立即重试时，旧任务
+/// 必须在下一个检查点自行退出，不能把新流程的状态覆盖掉。
+struct PendingLogin {
+    device_code: String,
+    verification_uri_complete: String,
 }
 
 /// 账户服务。
@@ -109,8 +122,8 @@ pub struct AccountService {
     client: Client,
     runtime: tokio::runtime::Handle,
     paths: Arc<Paths>,
-    /// 当前登录进行中的设备码（避免重复发起；轮询任务结束即清空）。
-    pending_device_code: Arc<Mutex<Option<String>>>,
+    /// 当前登录进行中的设备码流程（避免重复发起；轮询任务结束或取消即清空）。
+    pending_login: Arc<Mutex<Option<PendingLogin>>>,
     /// 刷新单飞：同一时刻只允许一个刷新流程，避免并发轮换 refresh_token
     /// 导致其中一个写回旧值、另一个的新令牌失效。
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -132,7 +145,7 @@ impl AccountService {
             client,
             runtime,
             paths,
-            pending_device_code: Arc::new(Mutex::new(None)),
+            pending_login: Arc::new(Mutex::new(None)),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -258,7 +271,7 @@ impl AccountService {
 
     /// 发起设备码登录：返回授权信息并后台轮询授权结果。
     pub async fn begin_login(&self) -> Result<DeviceCodeInfo, KernelError> {
-        if self.pending_device_code.lock().is_some() {
+        if self.pending_login.lock().is_some() {
             return Err(KernelError::Account("已有进行中的登录流程".into()));
         }
         let params = [
@@ -288,18 +301,29 @@ impl AccountService {
             .and_then(Value::as_str)
             .ok_or_else(|| KernelError::Account("设备码响应缺少 device_code".into()))?
             .to_string();
+        let verification_uri = resp
+            .get("verification_uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let user_code = resp
+            .get("user_code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        // 微软部分客户端会直接返回完整链接；没有时按同一约定补上 `otc`，
+        // 浏览器打开后代码已填好，用户只需确认账户。
+        let verification_uri_complete = resp
+            .get("verification_uri_complete")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| complete_verification_uri(&verification_uri, &user_code));
         let info = DeviceCodeInfo {
             device_code: device_code.clone(),
-            user_code: resp
-                .get("user_code")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            verification_uri: resp
-                .get("verification_uri")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            user_code,
+            verification_uri,
+            verification_uri_complete: verification_uri_complete.clone(),
             message: resp
                 .get("message")
                 .and_then(Value::as_str)
@@ -308,12 +332,15 @@ impl AccountService {
             expires_in_sec: resp.get("expires_in").and_then(Value::as_u64).unwrap_or(900),
         };
 
-        *self.pending_device_code.lock() = Some(device_code.clone());
+        *self.pending_login.lock() = Some(PendingLogin {
+            device_code: device_code.clone(),
+            verification_uri_complete,
+        });
         self.publish_login_state(LoginState::Waiting, None);
 
         let (db, events, client) = self.clone_handles();
         let secret = self.secret.clone();
-        let pending = self.pending_device_code.clone();
+        let pending = self.pending_login.clone();
         let interval = resp.get("interval").and_then(Value::as_u64).unwrap_or(5);
         let expires = info.expires_in_sec;
         self.runtime.spawn(async move {
@@ -328,6 +355,27 @@ impl AccountService {
         });
 
         Ok(info)
+    }
+
+    /// 当前进行中登录的完整授权链接（供「重新打开授权页」与内置页面使用）。
+    pub fn pending_auth_uri(&self) -> Option<String> {
+        self.pending_login
+            .lock()
+            .as_ref()
+            .map(|pending| pending.verification_uri_complete.clone())
+    }
+
+    /// 取消当前设备码登录：清空进行中标记并广播 `cancelled`。
+    ///
+    /// 轮询任务在每个检查点比对 device_code，发现不是当前流程就静默退出，
+    /// 因此这里不需要持有任务句柄，也不会出现「取消后又写入账户」的结果。
+    pub fn cancel_login(&self) -> Result<(), KernelError> {
+        let pending = self.pending_login.lock().take();
+        if pending.is_none() {
+            return Err(KernelError::Account("没有进行中的登录流程".into()));
+        }
+        self.publish_login_state(LoginState::Cancelled, Some("已取消登录"));
+        Ok(())
     }
 
     /// Xbox Live 账户登录（WAM 交互路径）。
@@ -857,6 +905,17 @@ impl AccountService {
     }
 }
 
+/// 判断轮询任务是否仍是当前登录流程。
+///
+/// 用户取消或重新发起登录时 `pending` 会被替换/清空，旧任务据此在下一个检查点
+/// 静默退出，不广播任何状态，也不写入账户。
+fn login_is_current(pending: &Arc<Mutex<Option<PendingLogin>>>, device_code: &str) -> bool {
+    pending
+        .lock()
+        .as_ref()
+        .is_some_and(|current| current.device_code == device_code)
+}
+
 /// 后台轮询授权并完成登录。`pending` 用于在流程结束时清空"进行中"标记，
 /// 以便用户失败后能再次发起登录。
 async fn poll_login_completion(
@@ -866,7 +925,7 @@ async fn poll_login_completion(
         Client,
         SharedSecretStore,
     ),
-    pending: Arc<Mutex<Option<String>>>,
+    pending: Arc<Mutex<Option<PendingLogin>>>,
     device_code: String,
     interval_sec: u64,
     expires_in_sec: u64,
@@ -875,11 +934,17 @@ async fn poll_login_completion(
     let interval = Duration::from_secs(interval_sec.max(1));
 
     let ms_token = loop {
+        if !login_is_current(&pending, &device_code) {
+            return;
+        }
         if Instant::now() >= deadline {
             finish_login(&events, &pending, LoginState::Failed, Some("授权超时，请重试"));
             return;
         }
         tokio::time::sleep(interval).await;
+        if !login_is_current(&pending, &device_code) {
+            return;
+        }
 
         let resp = client
             .post(MSA_TOKEN_URL)
@@ -894,10 +959,17 @@ async fn poll_login_completion(
         let body: Value = match resp {
             Ok(r) => r.json().await.unwrap_or(Value::Null),
             Err(e) => {
+                if !login_is_current(&pending, &device_code) {
+                    return;
+                }
                 finish_login(&events, &pending, LoginState::Failed, Some(&format!("网络错误: {e}")));
                 return;
             }
         };
+        // 请求期间用户可能已取消并重新发起：旧响应必须丢弃。
+        if !login_is_current(&pending, &device_code) {
+            return;
+        }
 
         if let Some(access) = body.get("access_token").and_then(Value::as_str) {
             // Live Connect 不返回 id_token，只返回 PUID（`user_id`）。
@@ -962,10 +1034,17 @@ async fn poll_login_completion(
     let auth = match bedrock_auth::complete(&client, msa, oid.clone()).await {
         Ok(auth) => auth,
         Err(error) => {
+            if !login_is_current(&pending, &device_code) {
+                return;
+            }
             finish_login(&events, &pending, LoginState::Failed, Some(&error.friendly()));
             return;
         }
     };
+    // 认证链耗时较长，期间用户可能已经取消：取消后不再落库。
+    if !login_is_current(&pending, &device_code) {
+        return;
+    }
     let (xuid, gamertag) = auth.identity();
     let msa_user_id = auth.msa.user_id.clone();
     let avatar_url = fetch_avatar(
@@ -975,6 +1054,9 @@ async fn poll_login_completion(
         xuid.as_deref(),
     )
     .await;
+    if !login_is_current(&pending, &device_code) {
+        return;
+    }
 
     // 同一 Xbox 账户复用已有行：重复登录不应产生两个一模一样的账户。
     let existing_id: Option<String> = db
@@ -1098,10 +1180,39 @@ async fn poll_login_completion(
     events.publish("account.changed", json!({ "account": account }));
 }
 
+/// 把一次性代码补进授权链接。
+///
+/// 微软设备码页面接受 `otc` 查询参数，打开后自动填入用户码；用户只需确认账户，
+/// 不再需要手工抄写代码。忽略空值，避免生成一个只有 `?otc=` 的无效链接。
+fn complete_verification_uri(verification_uri: &str, user_code: &str) -> String {
+    if verification_uri.trim().is_empty() || user_code.trim().is_empty() {
+        return verification_uri.to_string();
+    }
+    let separator = if verification_uri.contains('?') { '&' } else { '?' };
+    format!(
+        "{verification_uri}{separator}otc={}",
+        encode_query_component(user_code)
+    )
+}
+
+/// 按 RFC 3986 对查询参数值做百分号编码。
+fn encode_query_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 /// 结束登录流程：清空进行中标记并广播最终状态。
 fn finish_login(
     events: &EventBus,
-    pending: &Arc<Mutex<Option<String>>>,
+    pending: &Arc<Mutex<Option<PendingLogin>>>,
     state: LoginState,
     reason: Option<&str>,
 ) {

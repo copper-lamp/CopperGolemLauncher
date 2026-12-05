@@ -17,6 +17,21 @@
     <!-- AndroidTV 支持 -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!--
+        包可见性：账户登录需要探测支持 Custom Tabs 的浏览器，并在没有外部浏览器时
+        回退应用内页面。缺少这些声明时 `CustomTabsClient.getPackageName` 在
+        Android 11+ 上会一律返回 null。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".CopperCoreApplication"
         android:icon="@mipmap/ic_launcher"
@@ -108,6 +123,13 @@
         -->
         <activity
             android:name=".game.CopperApkPickerActivity"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
+            android:theme="@style/Theme.copper_core" />
+
+        <!-- Microsoft 设备码授权：没有可用外部浏览器时的应用内兜底页面。 -->
+        <activity
+            android:name=".auth.CopperAuthWebActivity"
             android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
             android:theme="@style/Theme.copper_core" />

@@ -164,6 +164,40 @@ fn launch_host_prepare(
     Ok(())
 }
 
+/// 打开 Microsoft 授权页。
+///
+/// Android 上交给原生宿主按 Custom Tabs → 系统浏览器 → 应用内 WebView 的顺序
+/// 逐级回退；`in_app` 为 true 时跳过前两级，直接使用应用内页面。桌面端不使用
+/// 这个入口（见命令层的 `tauri_plugin_opener` 分支）。
+#[cfg(target_os = "android")]
+pub fn open_auth_url(url: &str, in_app: bool) -> Result<(), KernelError> {
+    if !url.starts_with("https://") {
+        return Err(KernelError::InvalidArgument("授权链接必须使用 HTTPS".into()));
+    }
+    let vm = ANDROID_VM
+        .get()
+        .ok_or_else(|| KernelError::Config("Android Java 虚拟机尚未就绪".into()))?;
+    let bridge = ANDROID_BRIDGE
+        .get()
+        .ok_or_else(|| KernelError::Config("Android 登录桥尚未注册".into()))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|error| KernelError::Config(format!("连接 Android 登录界面失败: {error}")))?;
+    let value = env
+        .new_string(url)
+        .map_err(|error| KernelError::Config(format!("创建 Android 授权链接失败: {error}")))?;
+    let method = if in_app { "openAuthUrlInApp" } else { "openAuthUrl" };
+    env.call_static_method(bridge, method, "(Ljava/lang/String;)V", &[JValue::Object(&value)])
+        .map_err(|error| KernelError::Config(format!("请求 Android 打开授权页失败: {error}")))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub fn open_auth_url(_url: &str, _in_app: bool) -> Result<(), KernelError> {
+    Err(KernelError::Config("当前平台不支持应用内授权页".into()))
+}
+
 /// Ask the Java host to start an instance.
 ///
 /// `version_name` is passed through because the native library load order is

@@ -7,15 +7,18 @@ import { readonly, ref } from "vue";
 
 import {
   accountBeginLogin,
+  accountCancelLogin,
   accountCurrent,
   accountList,
   accountLogout,
+  accountOpenLoginPage,
   accountRefreshAvatar,
   accountRemove,
   accountSelect,
   accountWamSignIn,
   type AccountInfo,
   type DeviceCodeInfo,
+  type LoginState,
 } from "../api/account";
 import {
   onAccountChanged,
@@ -29,8 +32,32 @@ import { showToast } from "./useToast";
 const account = ref<AccountInfo | null>(null);
 const accounts = ref<AccountInfo[]>([]);
 const loginWaiting = ref(false);
+/** 设备码登录阶段；`idle` 表示当前没有设备码流程。 */
+const loginState = ref<LoginState | "idle">("idle");
+/** 登录失败/取消时后端给出的原因。 */
+const loginReason = ref<string | null>(null);
 const deviceCode = ref<DeviceCodeInfo | null>(null);
 const profileMismatch = ref<ProfileMismatch | null>(null);
+
+/** 成功后短暂展示「登录成功」再收起弹层。 */
+let loginDismissTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearLoginDismissTimer() {
+  if (loginDismissTimer !== undefined) {
+    clearTimeout(loginDismissTimer);
+    loginDismissTimer = undefined;
+  }
+}
+
+function scheduleLoginDismiss() {
+  clearLoginDismissTimer();
+  loginDismissTimer = setTimeout(() => {
+    deviceCode.value = null;
+    loginState.value = "idle";
+    loginReason.value = null;
+    loginDismissTimer = undefined;
+  }, 1500);
+}
 
 /** 重新拉取账户列表（事件未携带列表时的兜底）。 */
 async function refreshAccounts(): Promise<void> {
@@ -81,14 +108,26 @@ export async function initAccount(): Promise<void> {
       showToast(t("account.profile_mismatch_toast"), "error", 8000);
     }),
     onAccountLoginState((state, reason) => {
+      loginState.value = state;
+      loginReason.value = reason;
       if (state === "waiting") {
+        clearLoginDismissTimer();
         loginWaiting.value = true;
+        return;
+      }
+      loginWaiting.value = false;
+      // 失败时保留设备码，让安卓登录弹层能展示失败原因并直接重试；成功时
+      // 短暂展示成功状态，取消则立即关闭。
+      if (state === "done") {
+        scheduleLoginDismiss();
       } else {
-        loginWaiting.value = false;
+        clearLoginDismissTimer();
+      }
+      if (state === "cancelled") {
         deviceCode.value = null;
-        if (state === "failed") {
-          showToast(reason ?? "login failed", "error");
-        }
+      }
+      if (state === "failed") {
+        showToast(reason ?? t("account.login_status_failed"), "error");
       }
     }),
   ]);
@@ -102,14 +141,45 @@ export function useAccount() {
   async function beginLogin() {
     if (loginWaiting.value) return;
     try {
+      loginState.value = "waiting";
+      loginReason.value = null;
       const info = await accountBeginLogin();
       loginWaiting.value = true;
       // 浏览器可能被系统拦截；把用户码留在界面里，用户仍可手动打开授权页。
       deviceCode.value = info;
       showToast(t("account.login_begin_hint"), "info", 6000);
     } catch (e) {
+      loginState.value = "idle";
+      deviceCode.value = null;
       showToast(String(e), "error");
     }
+  }
+
+  /** 取消当前设备码登录：后台轮询会在下一个检查点退出。 */
+  async function cancelLogin() {
+    try {
+      await accountCancelLogin();
+    } catch (e) {
+      showToast(String(e), "error");
+    }
+  }
+
+  /** 重新打开授权页；`inApp` 为 true 时在应用内 WebView 打开。 */
+  async function openLoginPage(inApp: boolean) {
+    try {
+      await accountOpenLoginPage(inApp);
+    } catch (e) {
+      showToast(String(e).replace(/^Error:\s*/, ""), "error");
+    }
+  }
+
+  /** 关闭已结束的登录弹层；流程仍在进行时必须先取消。 */
+  function dismissLogin() {
+    if (loginWaiting.value) return;
+    clearLoginDismissTimer();
+    deviceCode.value = null;
+    loginState.value = "idle";
+    loginReason.value = null;
   }
 
   /**
@@ -166,12 +236,17 @@ async function beginWamSignIn() {
     account: readonly(account),
     accounts: readonly(accounts),
     loginWaiting: readonly(loginWaiting),
+    loginState: readonly(loginState),
+    loginReason: readonly(loginReason),
     deviceCode: readonly(deviceCode),
     profileMismatch: readonly(profileMismatch),
     clearProfileMismatch: () => {
       profileMismatch.value = null;
     },
     beginLogin,
+    cancelLogin,
+    openLoginPage,
+    dismissLogin,
     beginWamSignIn,
     logout,
     selectAccount,
