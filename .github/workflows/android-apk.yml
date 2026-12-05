@@ -45,7 +45,7 @@ jobs:
         id: source
         run: |
           set -e
-          commit=$(git -C src-tauri/native/preloader-android rev-parse --short=12 HEAD)
+          commit=$(git -C native/preloader-android rev-parse --short=12 HEAD)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: 构建 libpreloader.so
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p src-archive
-          cp -R src-tauri/native/preloader-android src-archive/preloader-android
+          cp -R native/preloader-android src-archive/preloader-android
           rm -rf src-archive/preloader-android/.git
           cp -R src-tauri/gen/android/app/src/main/cpp src-archive/cpp
           cp THIRD_PARTY_NOTICES src-archive/
