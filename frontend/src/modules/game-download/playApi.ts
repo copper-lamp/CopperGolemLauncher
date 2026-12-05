@@ -21,6 +21,13 @@ export interface PlayAppDetails {
   offerType: number;
 }
 
+/** Public Bedrock build catalog row. */
+export interface PlayCatalogVersion {
+  versionCode: number;
+  versionName: string;
+  beta: boolean;
+}
+
 export interface PlayDownloadedVersion {
   versionCode: number;
   versionName: string;
@@ -65,12 +72,25 @@ export function playDetails(): Promise<PlayAppDetails> {
   return invoke("play_details");
 }
 
+/** Public catalog: available without a Google account. */
+export function playVersionCatalog(): Promise<PlayCatalogVersion[]> {
+  return invoke("play_version_catalog");
+}
+
 export function playDownloaded(): Promise<PlayDownloadedVersion[]> {
   return invoke("play_downloaded");
 }
 
 export function playDownload(details: PlayAppDetails): Promise<PlayDownloadedVersion> {
   return invoke("play_download", { details });
+}
+
+/** Download a catalog build by version code. */
+export function playDownloadVersion(
+  versionCode: number,
+  versionName: string,
+): Promise<PlayDownloadedVersion> {
+  return invoke("play_download_version", { versionCode, versionName });
 }
 
 export function playCancelDownload(versionCode: number): Promise<void> {

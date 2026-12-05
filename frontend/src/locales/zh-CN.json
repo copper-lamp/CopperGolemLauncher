@@ -546,11 +546,26 @@
       "install_preparing": "正在准备安装目录",
       "install_verifying": "正在校验安装包完整性",
       "install_extracting": "正在解包安装包",
+      "install_loader": "正在安装加载器",
       "install_finalizing": "正在写入版本信息",
       "lip_querying": "正在查询已安装包",
       "lip_preparing": "正在准备 lip 运行环境",
       "lip_installing": "正在安装 LL 模组",
-      "lip_finalizing": "正在收尾"
+      "lip_finalizing": "正在收尾",
+      "loader_preparing": "正在准备加载器",
+      "loader_downloading": "正在下载加载器",
+      "loader_installing": "正在安装 LeviLamina",
+      "loader_done": "加载器安装完成"
+    },
+    "pack": {
+      "stage": {
+        "pack": "下载整合包",
+        "game": "安装游戏与加载器",
+        "content": "下载与落位内容",
+        "overrides": "应用覆盖",
+        "verify": "核对结果",
+        "payload": "安装加载器"
+      }
     },
     "detail_title": "下载详情",
     "detail_name": "文件名",
@@ -602,9 +617,21 @@
     "android": {
       "title": "账户",
       "play_title": "Google Play 账户",
-      "play_status": "Play Games 服务",
-      "play_unavailable": "Google Play Games 登录尚未接入：当前内核没有 Android Play Games 账户查询、登录或退出接口。",
-      "unavailable": "未接入",
+      "play_not_signed_in": "未登录",
+      "play_login_hint": "登录后可下载该账号已购买的正版游戏。",
+      "play_login": "登录 Google 账号",
+      "play_logout": "退出 Google 账号",
+      "play_logout_confirm": "确定退出 Google 账号？已下载的安装包会保留。",
+      "play_errors": {
+        "not_purchased": "此 Google 账号未购买 Minecraft。",
+        "unauthorized": "Google 账号授权已过期，请重新登录。",
+        "not_available": "当前账号或地区无法获取该版本。",
+        "unsupported": "当前环境不支持 Google Play 下载。",
+        "network": "网络不可达，请检查网络后重试。",
+        "rate_limited": "请求过于频繁，请稍后再试。",
+        "sign_in_timeout": "Google 登录超时，请重试。",
+        "sign_in_failed": "Google 登录失败，请重试。"
+      },
       "xbox_title": "Minecraft / Xbox 账户",
       "signed_in": "已登录",
       "xuid": "Xbox 用户 ID",

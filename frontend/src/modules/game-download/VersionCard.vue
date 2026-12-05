@@ -17,7 +17,7 @@ import CoBadge from "../../components/ui/CoBadge.vue";
 import { useI18n } from "../../i18n";
 import type { GameVersionView } from "./api";
 
-const props = defineProps<{ version: GameVersionView }>();
+const props = defineProps<{ version: GameVersionView; subtitle?: string }>();
 
 const { t } = useI18n();
 const router = useRouter();
@@ -43,12 +43,20 @@ function open() {
       tone="downloaded"
       :label="t(`${MB_KEY}.downloaded`)"
     />
+    <CoBadge
+      v-if="version.installed"
+      size="sm"
+      tone="downloaded"
+      :label="t(`${MB_KEY}.installed`)"
+    />
+    <span v-if="subtitle" class="version-card__subtitle">{{ subtitle }}</span>
   </button>
 </template>
 
 <style scoped>
 .version-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   /* 与徽标之间留一点呼吸，版本号与徽标贴太近会读成一行乱码。 */
   gap: var(--copper-space-2);
@@ -70,6 +78,14 @@ function open() {
 
 /* 悬停：只浮起阴影。底色已经是外层卡片的 `--copper-surface`，改成 surface-2 在
  * 浅色主题下就是「整行发灰」，不是高亮。 */
+.version-card__subtitle {
+  flex-basis: 100%;
+  padding-left: calc(32px + var(--copper-space-2));
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+  line-height: 1.5;
+}
+
 .version-card:hover,
 .version-card:focus-visible {
   background: var(--copper-surface);

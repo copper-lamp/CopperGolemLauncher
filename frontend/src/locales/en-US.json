@@ -546,11 +546,26 @@
       "install_preparing": "Preparing the install directory",
       "install_verifying": "Verifying package integrity",
       "install_extracting": "Extracting the package",
+      "install_loader": "Installing the loader",
       "install_finalizing": "Writing version metadata",
       "lip_querying": "Querying installed packages",
       "lip_preparing": "Preparing the lip runtime",
       "lip_installing": "Installing the LL mod",
-      "lip_finalizing": "Finishing up"
+      "lip_finalizing": "Finishing up",
+      "loader_preparing": "Preparing loader",
+      "loader_downloading": "Downloading loader",
+      "loader_installing": "Installing LeviLamina",
+      "loader_done": "Loader installed"
+    },
+    "pack": {
+      "stage": {
+        "pack": "Downloading pack",
+        "game": "Installing game and loader",
+        "content": "Downloading and placing contents",
+        "overrides": "Applying overrides",
+        "verify": "Verifying",
+        "payload": "Installing loader"
+      }
     },
     "detail_title": "Download details",
     "detail_name": "File name",
@@ -602,9 +617,21 @@
     "android": {
       "title": "Accounts",
       "play_title": "Google Play account",
-      "play_status": "Play Games services",
-      "play_unavailable": "Google Play Games sign-in is not connected: the kernel currently has no Android Play Games account query, sign-in, or sign-out API.",
-      "unavailable": "Not connected",
+      "play_not_signed_in": "Not signed in",
+      "play_login_hint": "Sign in to download the official game owned by this account.",
+      "play_login": "Sign in with Google",
+      "play_logout": "Sign out of Google",
+      "play_logout_confirm": "Sign out of this Google account? Downloaded packages stay on disk.",
+      "play_errors": {
+        "not_purchased": "This Google account does not own Minecraft.",
+        "unauthorized": "Google authorization expired. Please sign in again.",
+        "not_available": "This build is not available to the current account or region.",
+        "unsupported": "Google Play downloads are not supported in this environment.",
+        "network": "Network unreachable. Check your connection and try again.",
+        "rate_limited": "Too many requests. Please try again later.",
+        "sign_in_timeout": "Google sign-in timed out. Please try again.",
+        "sign_in_failed": "Google sign-in failed. Please try again."
+      },
       "xbox_title": "Minecraft / Xbox account",
       "signed_in": "Signed in",
       "xuid": "Xbox user ID",

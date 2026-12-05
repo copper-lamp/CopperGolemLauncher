@@ -9,6 +9,7 @@
 //! 前端复用 PC 下载页的版式，不另做一套商店界面；这里只负责把「已购版本」
 //! 变成本地实例。
 
+pub mod catalog;
 pub mod client;
 pub mod device;
 pub mod download;
@@ -75,7 +76,12 @@ pub fn status(kernel: &KernelContext) -> Result<PlayAccountStatus, KernelError> 
 }
 
 pub fn sign_out(kernel: &KernelContext) -> Result<(), KernelError> {
-    session::clear(kernel)
+    session::clear(kernel)?;
+    kernel.events().publish(
+        "play.account.changed",
+        serde_json::json!({ "signedIn": false, "email": null }),
+    );
+    Ok(())
 }
 
 /// Open the Google sign-in page and wait for the oauth token to come back.

@@ -17,6 +17,16 @@ pub fn play_account_status(kernel: State<'_, KernelContext>) -> CommandResult<Pl
     play::status(kernel.inner()).map_err(into_command_error)
 }
 
+/// Public build catalog; unlike `play_details` it does not need a Google account.
+#[tauri::command]
+pub async fn play_version_catalog(
+    kernel: State<'_, KernelContext>,
+) -> CommandResult<Vec<play::catalog::CatalogVersion>> {
+    play::catalog::fetch(kernel.inner())
+        .await
+        .map_err(into_command_error)
+}
+
 #[tauri::command]
 pub async fn play_sign_in(kernel: State<'_, KernelContext>) -> CommandResult<PlayAccountStatus> {
     play::sign_in(kernel.inner())
@@ -46,6 +56,30 @@ pub async fn play_download(
     kernel: State<'_, KernelContext>,
     details: AppDetails,
 ) -> CommandResult<DownloadedVersion> {
+    play::download(kernel.inner(), &details)
+        .await
+        .map_err(into_command_error)
+}
+
+/// Download a build picked from the public catalog.
+///
+/// Catalog rows do not carry Play listing fields; Minecraft is delivered under
+/// the paid offer (`offerType = 1`), matching the catalog's build identity.
+#[tauri::command]
+pub async fn play_download_version(
+    kernel: State<'_, KernelContext>,
+    version_code: u64,
+    version_name: String,
+) -> CommandResult<DownloadedVersion> {
+    let details = AppDetails {
+        package_name: apk::MCBE_PACKAGE.to_string(),
+        title: "Minecraft".into(),
+        version_code,
+        version_name,
+        download_size: 0,
+        updated_on: String::new(),
+        offer_type: 1,
+    };
     play::download(kernel.inner(), &details)
         .await
         .map_err(into_command_error)

@@ -17,7 +17,6 @@ import {
   Search,
   SlidersHorizontal,
   Upload,
-  Play,
   X,
   ArrowUp,
 } from "@lucide/vue";
@@ -42,12 +41,22 @@ import { initGameDownload, useGameDownload } from "./useGameDownload";
 import type { GameVersionView } from "./api";
 import VersionCard from "./VersionCard.vue";
 import ApkImportCard from "./ApkImportCard.vue";
-import PlayDownloadPanel from "./PlayDownloadPanel.vue";
+import { playCancelDownload } from "./playApi";
+import {
+  catalogView,
+  initPlayEvents,
+  loadPlayCatalog,
+  parsePlayVersionId,
+  playCatalogErrorText,
+  refreshPlayLocalState,
+  usePlayCatalog,
+} from "./playCatalog";
 
 const { t } = useI18n();
 const gd = useGameDownload();
 const { account } = useAccount();
-const { platform } = usePlatform();
+const { platform, isAndroid } = usePlatform();
+const play = usePlayCatalog();
 const diagnosticVersion = ref("unknown");
 const diagnosticCopied = ref(false);
 
@@ -86,9 +95,33 @@ async function copyStoreDiagnostic() {
 const MB_KEY = "module.game-download";
 
 const localLoading = ref(false);
-/** 清单错误由 useGameDownload 持有（只读）。 */
 
-const loadError = computed(() => gd.manifestError.value);
+/** Android 用公共构建目录；桌面继续用内核的 GDK/UWP 清单。 */
+const playVersions = computed<GameVersionView[]>(() =>
+  play.catalog.value.map((row) => catalogView({ ...row })),
+);
+const displayReleases = computed<GameVersionView[]>(() =>
+  isAndroid.value
+    ? playVersions.value.filter((version) => version.kind === "release")
+    : (gd.manifest.value?.releases ?? []).map((version) => ({ ...version })),
+);
+const displayPreviews = computed<GameVersionView[]>(() =>
+  isAndroid.value
+    ? playVersions.value.filter((version) => version.kind === "preview")
+    : (gd.manifest.value?.previews ?? []).map((version) => ({ ...version })),
+);
+const releaseTotal = computed(() => displayReleases.value.length);
+const previewTotal = computed(() => displayPreviews.value.length);
+const pageLoading = computed(() => (isAndroid.value ? play.loading.value : gd.loading.value));
+const hasVersions = computed(() =>
+  isAndroid.value ? play.catalog.value.length > 0 : Boolean(gd.manifest.value),
+);
+/** 清单错误由各自事实源持有（只读）。 */
+const loadError = computed(() =>
+  isAndroid.value
+    ? (play.error.value ? playCatalogErrorText() : null)
+    : gd.manifestError.value,
+);
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 /** 搜索关键字：只过滤两个「全部版本」列表，不改动顶部最新区块。 */
 const keyword = ref("");
@@ -171,8 +204,8 @@ function filter(list: readonly GameVersionView[]): GameVersionView[] {
   });
 }
 
-const releases = computed(() => filter(gd.manifest.value?.releases ?? []));
-const previews = computed(() => filter(gd.manifest.value?.previews ?? []));
+const releases = computed(() => filter(displayReleases.value));
+const previews = computed(() => filter(displayPreviews.value));
 const matchCount = computed(() => releases.value.length + previews.value.length);
 
 /**
@@ -184,10 +217,10 @@ const matchCount = computed(() => releases.value.length + previews.value.length)
  * 筛选条件形同虚设。搜索关键字同理（否则搜到的版本和顶部推荐对不上）。
  */
 const latestRelease = computed<GameVersionView | null>(
-  () => releases.value[0] ?? gd.manifest.value?.latest_release ?? null,
+  () => releases.value[0] ?? (isAndroid.value ? null : gd.manifest.value?.latest_release ?? null),
 );
 const latestPreview = computed<GameVersionView | null>(
-  () => previews.value[0] ?? gd.manifest.value?.latest_preview ?? null,
+  () => previews.value[0] ?? (isAndroid.value ? null : gd.manifest.value?.latest_preview ?? null),
 );
 
 /** 是否处于「收窄列表」状态：有关键字或加载器筛选。用于空态文案与自动展开。 */
@@ -199,10 +232,11 @@ const previewExpanded = computed(
 );
 
 async function refresh() {
-  if (localLoading.value || gd.loading.value) return;
+  if (localLoading.value || pageLoading.value) return;
   localLoading.value = true;
   try {
-    await gd.loadManifest(false);
+    if (isAndroid.value) await loadPlayCatalog();
+    else await gd.loadManifest(false);
   } finally {
     localLoading.value = false;
   }
@@ -211,22 +245,64 @@ async function refresh() {
 onMounted(() => {
   // Register synchronously so unmount always clears the mounted-page timer.
   refreshTimer = setInterval(() => {
+    if (isAndroid.value) return;
     if (!gd.loading.value && gd.manifestNeedsValidation()) void refresh();
   }, 60 * 1000);
-  // 导入完成后刷新清单：卡片在下载页收尾时回调，切走过页面也仍然生效。
-  registerApkImportRefresher(async () => { await gd.loadManifest(false); });
+  // 导入完成后刷新：桌面重拉清单，安卓刷新本地下载/安装状态。
+  registerApkImportRefresher(async () => {
+    if (isAndroid.value) await refreshPlayLocalState();
+    else await gd.loadManifest(false);
+  });
   void initGameDownload();
-  if (!gd.manifest.value || gd.manifestNeedsValidation()) void refresh();
+  if (isAndroid.value) {
+    void initPlayEvents();
+    void refresh();
+  } else if (!gd.manifest.value || gd.manifestNeedsValidation()) {
+    void refresh();
+  }
 });
 
-/** 打开 Play 商店详情页（应用内市场不可用时退回网页）。 */
-async function openPlayStore() {
-  if (!canImport.value) return;
-  try {
-    await openExternal("market://details?id=com.mojang.minecraftpe");
-  } catch {
-    await openExternal("https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");
+/** Play 下载任务的顶部进度（与 APK 导入共用搜索框下方的位置）。 */
+const playTask = play.task;
+const playTaskActive = play.taskActive;
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
   }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+/** Android 版本卡片的副标题：版本号 + 已下载大小。 */
+function playSubtitle(version: GameVersionView): string | undefined {
+  if (!isAndroid.value) return undefined;
+  const code = parsePlayVersionId(version.id);
+  if (code === null) return undefined;
+  const local = play.downloaded.value.find((item) => item.versionCode === code);
+  const size = local ? formatBytes(local.size) : "";
+  const codeText = t(`${MB_KEY}.play.version_code`, { code });
+  return size ? `${codeText} · ${size}` : codeText;
+}
+const playTaskPercent = computed(() => {
+  const value = playTask.value;
+  if (!value || value.bytesTotal <= 0) return 0;
+  return Math.min(100, Math.round((value.bytesDone * 100) / value.bytesTotal));
+});
+const playTaskLabel = computed(() => {
+  const value = playTask.value;
+  if (!value) return "";
+  if (value.state === "resolving") return t(`${MB_KEY}.play.resolving`);
+  if (value.state === "verifying") return t(`${MB_KEY}.play.verifying`);
+  return `${playTaskPercent.value}%`;
+});
+
+async function cancelPlayTask() {
+  if (playTask.value) await playCancelDownload(playTask.value.versionCode);
 }
 
 // 命名弹窗：用户要求改回模态确认（不再内联在卡片里）。
@@ -288,11 +364,6 @@ function cancelInstanceName() {
         </div>
       </section>
     </div>
-    <ApkImportCard />
-
-    <!-- Android：Google Play 正版下载；GDK 清单只服务桌面端。 -->
-    <PlayDownloadPanel v-if="canImport" />
-
     <!-- 实例命名：模态确认。取消即终止导入，不留下半份事务目录。 -->
     <div v-if="nameDialogOpen" class="gd-page__name-dialog" role="dialog" aria-modal="true" aria-labelledby="apk-import-title">
       <div class="gd-page__name-card">
@@ -327,16 +398,15 @@ function cancelInstanceName() {
       <button v-if="gd.manifest.value" class="gd-page__retry" :disabled="localLoading || gd.loading.value" @click="refresh">{{ t(`${MB_KEY}.actions.retry`) }}</button>
     </p>
 
-    <template v-if="!canImport">
     <!-- 骨架 -->
-    <div v-if="gd.loading.value && !gd.manifest.value" class="gd-page__scope">
+    <div v-if="pageLoading && !hasVersions" class="gd-page__scope">
       <CoSkeleton variant="list" :rows="4" :label="t('common.loading')" />
       <!-- 清单拉取期间展示内核随机提示，骨架之外再给一点可读内容 -->
       <TipsRotator compact />
     </div>
 
     <!-- 错误态（仅首载失败时） -->
-    <div v-else-if="loadError && !gd.manifest.value" class="gd-page__state">
+    <div v-else-if="loadError && !hasVersions" class="gd-page__state">
       <p class="gd-page__state-text">{{ t(`${MB_KEY}.error.no_manifest`) }}</p>
       <button class="gd-page__retry" @click="refresh">
         <LoaderCircle :size="14" v-if="localLoading" class="spin" />
@@ -345,22 +415,8 @@ function cancelInstanceName() {
     </div>
 
     <!-- 空态 -->
-    <div
-      v-else-if="!gd.manifest.value || gd.manifest.value.releases.length + gd.manifest.value.previews.length === 0"
-      class="gd-page__state"
-    >
+    <div v-else-if="!hasVersions" class="gd-page__state">
       <p class="gd-page__state-text">{{ t(`${MB_KEY}.empty`) }}</p>
-      <div v-if="canImport" class="gd-page__android-actions">
-        <button class="gd-page__play" type="button" @click="openPlayStore"><Play :size="15" /><span>{{ t(`${MB_KEY}.actions.play_store`) }}</span></button>
-        <button v-if="apkImportBusy" class="gd-page__import" type="button" disabled>
-          <LoaderCircle :size="15" class="spin" />
-          <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
-        </button>
-        <button v-else class="gd-page__import" type="button" @click="startApkImport()">
-          <Upload :size="15" />
-          <span>{{ t(`${MB_KEY}.actions.import`) }}</span>
-        </button>
-      </div>
     </div>
 
     <!-- 内容 -->
@@ -385,6 +441,18 @@ function cancelInstanceName() {
               <X :size="14" />
             </button>
           </div>
+
+          <button
+            v-if="canImport"
+            class="gd-import-button"
+            type="button"
+            :disabled="apkImportBusy"
+            @click="startApkImport()"
+          >
+            <LoaderCircle v-if="apkImportBusy" :size="15" class="spin" />
+            <Upload v-else :size="15" />
+            <span>{{ apkImportBusy ? t(`${MB_KEY}.import.card_busy`) : t(`${MB_KEY}.actions.import`) }}</span>
+          </button>
 
           <!-- 加载器筛选：与搜索框同一行的次级控件，展开在按钮自身下方 -->
           <div ref="filterRoot" class="gd-filter" :class="{ 'gd-filter--open': filterOpen }">
@@ -424,26 +492,29 @@ function cancelInstanceName() {
           </div>
         </div>
 
+        <!-- 任务进度：只在有任务时出现，位于搜索框与最新版本之间。 -->
+        <ApkImportCard />
+
+        <section v-if="isAndroid && playTaskActive" class="gd-play-task" aria-live="polite">
+          <div class="gd-play-task__head">
+            <span>{{ t(`${MB_KEY}.play.downloading`) }}</span>
+            <span class="gd-play-task__name">{{ playTask?.versionName }}</span>
+            <span class="gd-play-task__percent">{{ playTaskLabel }}</span>
+            <button class="gd-play-task__cancel" type="button" @click="cancelPlayTask">
+              {{ t(`${MB_KEY}.actions.cancel`) }}
+            </button>
+          </div>
+          <div class="gd-play-task__track">
+            <div class="gd-play-task__fill" :style="{ width: `${playTaskPercent}%` }" />
+          </div>
+        </section>
+
         <p class="gd-top__label">{{ t(`${MB_KEY}.latest_section`) }}</p>
 
         <div class="gd-top__latest">
-          <VersionCard v-if="latestRelease" :version="latestRelease" />
+          <VersionCard v-if="latestRelease" :version="latestRelease" :subtitle="playSubtitle(latestRelease)" />
           <p v-else class="gd-top__empty">{{ t(`${MB_KEY}.empty`) }}</p>
-          <VersionCard v-if="latestPreview" :version="latestPreview" />
-          <div v-if="canImport" class="gd-page__android-actions">
-            <button class="gd-page__play" type="button" @click="openPlayStore">
-              <Play :size="15" />
-              <span>{{ t(`${MB_KEY}.actions.play_store`) }}</span>
-            </button>
-            <button v-if="apkImportBusy" class="gd-page__import" type="button" disabled>
-              <LoaderCircle :size="15" class="spin" />
-              <span>{{ t(`${MB_KEY}.import.card_busy`) }}</span>
-            </button>
-            <button v-else class="gd-page__import" type="button" @click="startApkImport()">
-              <Upload :size="15" />
-              <span>{{ t(`${MB_KEY}.actions.import`) }}</span>
-            </button>
-          </div>
+          <VersionCard v-if="latestPreview" :version="latestPreview" :subtitle="playSubtitle(latestPreview)" />
         </div>
       </section>
 
@@ -458,7 +529,7 @@ function cancelInstanceName() {
           <Layers :size="15" />
           <span class="gd-group__title">{{ t(`${MB_KEY}.kind.release`) }}</span>
           <span class="gd-group__count">
-            {{ t(`${MB_KEY}.versionsCount`, { n: gd.manifest.value.releases.length }) }}
+            {{ t(`${MB_KEY}.versionsCount`, { n: releaseTotal }) }}
           </span>
         </button>
         <div class="gd-group__body" :class="{ 'gd-group__body--open': releaseOpen }">
@@ -468,7 +539,7 @@ function cancelInstanceName() {
                 {{ narrowed ? t(`${MB_KEY}.no_match`) : t(`${MB_KEY}.empty`) }}
               </div>
               <div v-else class="gd-list">
-                <VersionCard v-for="version in releases" :key="version.id" :version="version" />
+                <VersionCard v-for="version in releases" :key="version.id" :version="version" :subtitle="playSubtitle(version)" />
               </div>
             </div>
           </div>
@@ -486,7 +557,7 @@ function cancelInstanceName() {
           <Layers :size="15" />
           <span class="gd-group__title">{{ t(`${MB_KEY}.kind.preview`) }}</span>
           <span class="gd-group__count">
-            {{ t(`${MB_KEY}.versionsCount`, { n: gd.manifest.value.previews.length }) }}
+            {{ t(`${MB_KEY}.versionsCount`, { n: previewTotal }) }}
           </span>
         </button>
         <div class="gd-group__body" :class="{ 'gd-group__body--open': previewExpanded }">
@@ -496,7 +567,7 @@ function cancelInstanceName() {
                 {{ narrowed ? t(`${MB_KEY}.no_match`) : t(`${MB_KEY}.empty`) }}
               </div>
               <div v-else class="gd-list">
-                <VersionCard v-for="version in previews" :key="version.id" :version="version" />
+                <VersionCard v-for="version in previews" :key="version.id" :version="version" :subtitle="playSubtitle(version)" />
               </div>
             </div>
           </div>
@@ -508,7 +579,6 @@ function cancelInstanceName() {
         {{ t(`${MB_KEY}.match_count`, { n: matchCount }) }}
       </p>
     </div>
-    </template>
     <button v-if="showBackToTop" class="gd-page__back-to-top" type="button" :aria-label="t(`${MB_KEY}.back_to_top`)" :title="t(`${MB_KEY}.back_to_top`)" @click="backToTop"><ArrowUp :size="22" /></button>
   </div>
 </template>
@@ -543,66 +613,92 @@ function cancelInstanceName() {
 .gd-page__back-to-top:hover { background: color-mix(in srgb, var(--copper-accent) 88%, #000); transform: translateY(-2px); }
 @media (max-width: 860px) { .gd-page__back-to-top { left: var(--copper-space-4); } }
 
-.gd-page__android-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--copper-space-2);
-  align-items: center;
-}
-
-.gd-page__play {
+.gd-import-button {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
-  justify-content: center;
-  align-self: flex-start;
-  gap: var(--copper-space-2);
-  min-height: var(--copper-control-h-sm);
-  margin-top: var(--copper-space-2);
+  gap: 6px;
+  height: var(--copper-control-h);
   padding: 0 var(--copper-space-3);
   border: 0;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
-  font-size: var(--copper-font-size-sm);
+  background: var(--copper-surface);
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-md);
+  font-family: inherit;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.gd-page__play:hover {
-  background: color-mix(in srgb, var(--copper-accent) 88%, #000);
+.gd-import-button:hover:not(:disabled) {
+  background: var(--copper-hover);
+  color: var(--copper-text);
+}
+
+.gd-import-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.gd-play-task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--copper-space-2);
+  padding: var(--copper-space-3);
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-surface);
+  box-shadow: var(--copper-shadow-card);
+}
+
+.gd-play-task__head {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-2);
+  font-size: var(--copper-font-size-sm);
+}
+
+.gd-play-task__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--copper-text-secondary);
+}
+
+.gd-play-task__percent {
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+}
+
+.gd-play-task__cancel {
+  border: 0;
+  background: transparent;
+  color: var(--copper-accent);
+  font-size: var(--copper-font-size-xs);
+  cursor: pointer;
+}
+
+.gd-play-task__track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--copper-surface-1);
+  overflow: hidden;
+}
+
+.gd-play-task__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--copper-accent);
+  transition: width 0.3s ease;
 }
 
 .gd-page__import-error {
   margin: 0 0 var(--copper-space-2);
   font-size: var(--copper-font-size-sm);
   color: var(--copper-danger);
-}
-
-.gd-page__import {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  align-self: flex-start;
-  gap: var(--copper-space-2);
-  min-height: var(--copper-control-h-sm);
-  margin-top: var(--copper-space-2);
-  padding: 0 var(--copper-space-3);
-  border: 0;
-  border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
-  color: var(--copper-text);
-  font-size: var(--copper-font-size-sm);
-  cursor: pointer;
-  transition: background-color var(--copper-duration-fast) var(--copper-easing);
-}
-
-.gd-page__import:hover:not(:disabled) {
-  background: var(--copper-hover);
-}
-
-.gd-page__import:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 .gd-page__scope {

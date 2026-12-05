@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, watch } from "vue";
+import { ref, computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { UserRound, LogOut, LoaderCircle, Check, Trash2, Plus } from "@lucide/vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAccount } from "../composables/useAccount";
+import { useAccountPanel } from "../composables/useAccountPanel";
 import { useI18n } from "../i18n";
 import { useNetworkStatus } from "../composables/useNetworkStatus";
+import {
+  playAccountStatus,
+  playErrorKey,
+  playSignIn,
+  playSignOut,
+  type PlayAccountStatus,
+} from "../modules/game-download/playApi";
 
 const { t } = useI18n();
 const { connected } = useNetworkStatus();
@@ -16,8 +25,66 @@ const {
   selectAccount,
   removeAccount,
 } = useAccount();
-const open = ref(false);
+const { open, section, hide, show } = useAccountPanel();
 const broken = ref<Record<string, boolean>>({});
+const playStatus = ref<PlayAccountStatus | null>(null);
+const playBusy = ref(false);
+const playError = ref("");
+let unlistenPlay: UnlistenFn | undefined;
+
+function describePlayError(error: unknown): string {
+  const key = playErrorKey(error);
+  if (key) return t(`account.android.play_errors.${key}`);
+  return String(error).replace(/^Error:\s*/, "");
+}
+
+async function loadPlayStatus() {
+  try {
+    playStatus.value = await playAccountStatus();
+    playError.value = "";
+  } catch (error) {
+    playStatus.value = { signedIn: false, email: null, gsfId: null };
+    playError.value = describePlayError(error);
+  }
+}
+
+async function signInGoogle() {
+  if (playBusy.value) return;
+  playBusy.value = true;
+  playError.value = "";
+  try {
+    playStatus.value = await playSignIn();
+  } catch (error) {
+    playError.value = describePlayError(error);
+  } finally {
+    playBusy.value = false;
+  }
+}
+
+async function signOutGoogle() {
+  if (playBusy.value || !window.confirm(t("account.android.play_logout_confirm"))) return;
+  playBusy.value = true;
+  playError.value = "";
+  try {
+    await playSignOut();
+    playStatus.value = { signedIn: false, email: null, gsfId: null };
+  } catch (error) {
+    playError.value = describePlayError(error);
+  } finally {
+    playBusy.value = false;
+  }
+}
+
+onMounted(async () => {
+  await loadPlayStatus();
+  unlistenPlay = await listen("play.account.changed", () => {
+    void loadPlayStatus();
+  });
+});
+
+onBeforeUnmount(() => {
+  unlistenPlay?.();
+});
 const avatarUrl = computed(() => account.value?.avatar_url?.trim() || null);
 const avatarText = computed(() => account.value?.gamertag?.trim().charAt(0).toUpperCase() || null);
 watch(avatarUrl, () => { broken.value = {}; });
@@ -27,12 +94,15 @@ function initialOf(gamertag: string): string {
 }
 
 function toggle() {
-  if (!loginWaiting.value) open.value = !open.value;
+  if (!loginWaiting.value) {
+    if (open.value) hide();
+    else show("xbox");
+  }
 }
 
 async function signOut() {
   if (!window.confirm(t("account.android.logout_all_confirm"))) return;
-  open.value = false;
+  hide();
   await logout();
 }
 
@@ -55,15 +125,39 @@ async function remove(itemId: string, name: string) {
     <Transition name="pop">
       <section v-if="open" class="android-account__panel" :aria-label="t('account.android.title')">
         <header class="android-account__heading">{{ t("account.android.title") }}</header>
-        <section class="android-account__provider">
+        <section
+          class="android-account__provider"
+          :class="{ 'android-account__provider--focus': section === 'play' }"
+        >
           <div class="android-account__provider-head">
             <div class="android-account__identity">
               <strong>{{ t("account.android.play_title") }}</strong>
-              <span class="android-account__muted">{{ t("account.android.play_status") }}</span>
+              <span class="android-account__muted">
+                {{ playStatus?.signedIn ? playStatus.email : t("account.android.play_not_signed_in") }}
+              </span>
             </div>
-            <span class="android-account__status">{{ t("account.android.unavailable") }}</span>
           </div>
-          <p class="android-account__hint">{{ t("account.android.play_unavailable") }}</p>
+          <p v-if="!playStatus?.signedIn" class="android-account__hint">
+            {{ t("account.android.play_login_hint") }}
+          </p>
+          <p v-if="playError" class="android-account__hint android-account__hint--error" role="alert">
+            {{ playError }}
+          </p>
+          <button
+            v-if="!playStatus?.signedIn"
+            class="android-account__action android-account__action--primary"
+            :disabled="playBusy"
+            @click="signInGoogle"
+          >
+            <LoaderCircle v-if="playBusy" :size="16" class="spin" />
+            <Plus v-else :size="16" />
+            <span>{{ t("account.android.play_login") }}</span>
+          </button>
+          <button v-else class="android-account__action" :disabled="playBusy" @click="signOutGoogle">
+            <LoaderCircle v-if="playBusy" :size="16" class="spin" />
+            <LogOut v-else :size="16" />
+            <span>{{ t("account.android.play_logout") }}</span>
+          </button>
         </section>
         <section class="android-account__provider">
           <div class="android-account__provider-head">
@@ -133,12 +227,14 @@ async function remove(itemId: string, name: string) {
 .android-account__heading { padding: 2px var(--copper-space-2) var(--copper-space-3); font-size: var(--copper-font-size-md); font-weight: 650; }
 .android-account__provider { padding: var(--copper-space-3) var(--copper-space-2); border-radius: var(--copper-radius-md); background: var(--copper-surface-2); }
 .android-account__provider + .android-account__provider { margin-top: var(--copper-space-2); }
+.android-account__provider--focus { background: var(--copper-surface-3); box-shadow: var(--copper-shadow-card); }
 .android-account__provider-head { display: flex; align-items: center; gap: var(--copper-space-2); min-width: 0; }
 .android-account__identity { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 3px; }
 .android-account__identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--copper-font-size-sm); }
 .android-account__muted, .android-account__detail { color: var(--copper-text-secondary); font-size: var(--copper-font-size-xs); }
 .android-account__status { flex-shrink: 0; color: var(--copper-text-secondary); font-size: var(--copper-font-size-xs); }
 .android-account__hint { margin: var(--copper-space-2) 0 0; color: var(--copper-text-secondary); font-size: var(--copper-font-size-xs); line-height: 1.5; }
+.android-account__hint--error { color: var(--copper-danger); }
 .android-account__list { display: flex; flex-direction: column; gap: var(--copper-space-1); margin: var(--copper-space-2) 0 0; padding: 0; list-style: none; }
 .android-account__row { display: flex; align-items: center; gap: var(--copper-space-2); min-height: 44px; padding: 4px var(--copper-space-1); border-radius: var(--copper-radius-md); background: var(--copper-surface); }
 .android-account__row--active { background: var(--copper-surface-3); }

@@ -20,7 +20,7 @@ export interface GameVersionView {
    * 界面不区分（两个渠道的显示逻辑完全一致），保留它是为了让排障时能从接口直接
    * 看出某个版本走哪条安装链路。
    */
-  package_type: "gdk" | "uwp";
+  package_type: "gdk" | "uwp" | "play";
   /** 数值版本号（如 `1.21.130.22`）。 */
   game_version: string;
   /** 该版本是否有可装的 LeviLamina（列表页据此显示加载器徽标）。 */
@@ -33,6 +33,8 @@ export interface GameVersionView {
    * 让用户重下几个 G。存在性只有一个事实源，就是那个文件。
    */
   downloaded: boolean;
+  /** Android only: an instance with this build already exists. */
+  installed?: boolean;
 }
 
 /** 前端清单视图（与后端 `ManifestView` 同构）：两个平表，各自新→旧。 */

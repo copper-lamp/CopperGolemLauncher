@@ -10,16 +10,27 @@
 
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { AlertTriangle, Ban, PackagePlus, Puzzle } from "@lucide/vue";
+import { AlertTriangle, Ban, LogIn, PackagePlus, Puzzle } from "@lucide/vue";
 
 import CoBadge from "../../components/ui/CoBadge.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import CoDropdown, { type DropdownOption } from "../../components/ui/CoDropdown.vue";
+import { showToast } from "../../composables/useToast";
+import { useAccountPanel } from "../../composables/useAccountPanel";
 import { useI18n } from "../../i18n";
 import { usePlatform } from "../../composables/usePlatform";
 import InstanceNameDialog from "./InstanceNameDialog.vue";
 import type { GameVersionView } from "./api";
 import { gameVersionIcon } from "./gameVersionIcon";
+import { playCancelDownload, playDownloadVersion, playErrorKey } from "./playApi";
+import {
+  findPlayVersion,
+  initPlayEvents,
+  loadPlayCatalog,
+  parsePlayVersionId,
+  refreshPlayLocalState,
+  usePlayCatalog,
+} from "./playCatalog";
 import { initGameDownload, useGameDownload } from "./useGameDownload";
 
 const { t } = useI18n();
@@ -27,13 +38,18 @@ const { isAndroid } = usePlatform();
 const route = useRoute();
 const router = useRouter();
 const gd = useGameDownload();
+const play = usePlayCatalog();
+const accountPanel = useAccountPanel();
 
 const MB_KEY = "module.game-download";
 
 const id = computed(() => String(route.params.id ?? ""));
+const playCode = computed(() => parsePlayVersionId(id.value));
+const isPlay = computed(() => playCode.value !== null);
 
 /** 从清单视图定位当前版本（正式版 / 测试版两张平表 + 顶部最新卡）。 */
 const version = computed<GameVersionView | null>(() => {
+  if (isPlay.value) return findPlayVersion(id.value);
   const m = gd.manifest.value;
   if (!m) return null;
   const latest = [m.latest_release, m.latest_preview].find((v) => v?.id === id.value);
@@ -48,6 +64,30 @@ const availableLoaders = computed(() => loaders.value?.loaders ?? []);
 
 const loader = ref("");
 const client = ref("");
+
+const signedIn = computed(() => play.account.value?.signedIn === true);
+const playRecord = computed(() =>
+  play.downloaded.value.find((item) => item.versionCode === playCode.value),
+);
+const playTask = play.task;
+const playTaskActive = computed(
+  () =>
+    playTask.value !== null &&
+    playTask.value.versionCode === playCode.value &&
+    !["done", "failed", "cancelled"].includes(playTask.value.state),
+);
+const playPercent = computed(() => {
+  const value = playTask.value;
+  if (!value || value.bytesTotal <= 0) return 0;
+  return Math.min(100, Math.round((value.bytesDone * 100) / value.bytesTotal));
+});
+const playTaskLabel = computed(() => {
+  const value = playTask.value;
+  if (!value) return "";
+  if (value.state === "resolving") return t(`${MB_KEY}.play.resolving`);
+  if (value.state === "verifying") return t(`${MB_KEY}.play.verifying`);
+  return `${playPercent.value}%`;
+});
 
 /** 加载器选项：首项是「不使用加载器」，其余为版本库给出的可用 LeviLamina。 */
 const loaderChoices = computed<DropdownOption[]>(() => [
@@ -64,13 +104,49 @@ const clientChoices = computed<DropdownOption[]>(() => []);
 
 const dialogOpen = ref(false);
 
+/** Download a Play build, then open the shared naming dialog. */
+async function downloadPlayBuild() {
+  const code = playCode.value;
+  if (code === null || !version.value) return;
+  try {
+    await playDownloadVersion(code, version.value.game_version);
+    await refreshPlayLocalState();
+    dialogOpen.value = true;
+  } catch (error) {
+    const key = playErrorKey(error);
+    showToast(
+      key ? t(`${MB_KEY}.play.errors.${key}`) : String(error).replace(/^Error:\s*/, ""),
+      "error",
+    );
+  }
+}
+
+async function cancelPlayBuild() {
+  if (playCode.value !== null) await playCancelDownload(playCode.value);
+}
+
 async function openDialog() {
   if (!version.value) return;
+  if (isPlay.value) {
+    if (!signedIn.value) {
+      accountPanel.show("play");
+      return;
+    }
+    if (!playRecord.value) {
+      void downloadPlayBuild();
+      return;
+    }
+  }
   dialogOpen.value = true;
 }
 
 onMounted(async () => {
   await initGameDownload();
+  if (isPlay.value) {
+    await initPlayEvents();
+    await loadPlayCatalog();
+    return;
+  }
   await gd.loadManifest(gd.manifest.value === null);
   await gd.loadLoaders(id.value);
 });
@@ -78,7 +154,13 @@ onMounted(async () => {
 watch(id, async (next) => {
   loader.value = "";
   client.value = "";
-  if (next) await gd.loadLoaders(next);
+  if (!next) return;
+  if (parsePlayVersionId(next) !== null) {
+    await initPlayEvents();
+    await loadPlayCatalog();
+    return;
+  }
+  await gd.loadLoaders(next);
 });
 
 /** 返回列表（未找到版本等兜底引导）。 */
@@ -129,6 +211,19 @@ function goBack() {
               :options="clientChoices"
               :empty-text="t(`${MB_KEY}.client_empty`)"
             />
+
+            <div v-if="isPlay && playTaskActive" class="gd-detail__task" aria-live="polite">
+              <div class="gd-detail__task-head">
+                <span>{{ t(`${MB_KEY}.play.downloading`) }}</span>
+                <span class="gd-detail__task-percent">{{ playTaskLabel }}</span>
+                <button class="gd-detail__task-cancel" type="button" @click="cancelPlayBuild">
+                  {{ t(`${MB_KEY}.actions.cancel`) }}
+                </button>
+              </div>
+              <div class="gd-detail__task-track">
+                <div class="gd-detail__task-fill" :style="{ width: `${playPercent}%` }" />
+              </div>
+            </div>
           </div>
 
           <!-- lipd 缺失：装完游戏也补不上加载器，必须提前说清楚（本页唯一的告警文字） -->
@@ -142,14 +237,20 @@ function goBack() {
 
         <!-- 正下方居中的安装按钮 -->
         <div class="gd-detail__actions">
-          <CoButton variant="primary" @click="openDialog">
-            <PackagePlus :size="16" />
-            {{ t(`${MB_KEY}.actions.install`) }}
+          <CoButton variant="primary" :disabled="playTaskActive" @click="openDialog">
+            <LogIn v-if="isPlay && !signedIn" :size="16" />
+            <PackagePlus v-else :size="16" />
+            {{ isPlay && !signedIn ? t(`${MB_KEY}.play.login`) : t(`${MB_KEY}.actions.install`) }}
           </CoButton>
         </div>
       </div>
 
-      <InstanceNameDialog v-model:open="dialogOpen" :version="version" :loader="loader || null" />
+      <InstanceNameDialog
+        v-model:open="dialogOpen"
+        :version="version"
+        :loader="loader || null"
+        :play-version-code="isPlay ? playCode : null"
+      />
     </template>
   </div>
 </template>
@@ -241,6 +342,51 @@ function goBack() {
   min-height: 0;
   overflow-y: auto;
   padding: 2px;
+}
+
+.gd-detail__task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--copper-space-3);
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-surface);
+  box-shadow: var(--copper-shadow-card);
+}
+
+.gd-detail__task-head {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-2);
+  font-size: var(--copper-font-size-sm);
+  color: var(--copper-text-secondary);
+}
+
+.gd-detail__task-percent {
+  margin-left: auto;
+  font-size: var(--copper-font-size-xs);
+}
+
+.gd-detail__task-cancel {
+  border: 0;
+  background: transparent;
+  color: var(--copper-accent);
+  font-size: var(--copper-font-size-xs);
+  cursor: pointer;
+}
+
+.gd-detail__task-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--copper-surface-1);
+  overflow: hidden;
+}
+
+.gd-detail__task-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--copper-accent);
+  transition: width 0.3s ease;
 }
 
 .gd-detail__warn {

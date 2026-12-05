@@ -625,11 +625,13 @@ pub fn run() {
             commands::loader::loader_recover,
             // Google Play 正版下载（Android）
             commands::play::play_account_status,
+            commands::play::play_version_catalog,
             commands::play::play_sign_in,
             commands::play::play_sign_out,
             commands::play::play_details,
             commands::play::play_downloaded,
             commands::play::play_download,
+            commands::play::play_download_version,
             commands::play::play_cancel_download,
             commands::play::play_delete_download,
             commands::play::play_install,
