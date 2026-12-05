@@ -268,7 +268,7 @@ impl Session {
                                 let _ = tx.send(result);
                             }
                         }
-                        Some(Ok(Some(WireMessage::HostRequest { session, id, method, params }))) if ready && !probe && session == identity && super::request_uuid(&id).is_ok() && method.len() <= 128 => {
+                        Some(Ok(Some(WireMessage::HostRequest { session, id, method, params }))) if ready && (!probe || crate::registry::native_injections::is_probe_method(&method)) && session == identity && super::request_uuid(&id).is_ok() && method.len() <= 128 => {
                             if host_pending.len() >= MAX_IN_FLIGHT || !host_pending.insert(id.clone()) {
                                 break NativeError::new("protocol_error", "Native module exceeded its host request limits");
                             }

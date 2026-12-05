@@ -575,8 +575,13 @@ pub fn launch_game_with_quick_play(
     let mut env = user_env(&global_env);
     env = merge_env(env, user_env(&meta.env_vars));
     env = merge_env(env, hook_env(&dir, &meta));
-    let status_path = if let Some(plan) = &client_plan {
-        let manifest = super::client::build_manifest(plan)?;
+    // 客户端清单 = 用户选择的客户端 + 模块通过 game.inject.register 显式登记的 DLL。
+    // 模组保存在模块安装目录，清单只记录绝对路径，不复制进实例；启动器不扫描模块目录。
+    let bundled = super::client::registered_module_clients(ctx.paths.as_ref(), ctx.settings.as_ref());
+    let manifest = super::client::build_manifest(client_plan.as_ref(), &bundled)?;
+    let status_path = if manifest.clients.is_empty() {
+        None
+    } else {
         let manifest_path = dir.join(copper_core_hook::contract::CLIENT_MANIFEST_FILE_NAME);
         write_json_atomic(&manifest_path, &manifest)?;
         let status_path = dir.join(format!("copper-client-status-{}.json", uuid::Uuid::new_v4()));
@@ -584,7 +589,7 @@ pub fn launch_game_with_quick_play(
         env.push((copper_core_hook::contract::ENV_CLIENTS.to_string(), manifest_path.to_string_lossy().into_owned()));
         env.push((copper_core_hook::contract::ENV_CLIENT_STATUS.to_string(), status_path.to_string_lossy().into_owned()));
         Some(status_path)
-    } else { None };
+    };
 
     // hook DLL starts before the game main thread; it consumes the client manifest asynchronously.
     let console = meta.enable_console;

@@ -389,7 +389,10 @@ pub fn run() {
             imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
-            app.manage(registry::native_grants::NativeGrants::new(kernel.paths().data_dir().join("host")));
+            app.manage(registry::native_grants::NativeGrants::new(
+                kernel.paths().data_dir().join("host"),
+                kernel.paths().modules_dir().to_path_buf(),
+            ));
             app.manage(kernel);
             {
                 let kernel = app.state::<KernelContext>();

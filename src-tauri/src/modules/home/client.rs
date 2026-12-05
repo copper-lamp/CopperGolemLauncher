@@ -39,6 +39,7 @@ use crate::error::KernelError;
 use crate::registry::events::EventBus;
 use crate::services::database::{DatabaseService, Migration};
 use crate::services::paths::Paths;
+use crate::services::settings::SettingsService;
 
 /// 客户端库表迁移（作用域 module:home）。
 pub const MIGRATIONS: &[Migration] = &[
@@ -109,11 +110,14 @@ pub struct ClientStatusEntry {
 
 pub const CLIENT_STATUS_WAIT_TIMEOUT_MS: u64 = 120_000;
 
-pub fn build_manifest(plan: &ClientLaunchPlan) -> Result<ClientManifest, KernelError> {
-    let delay_ms = plan.delay_ms.min(MAX_INJECTION_DELAY_MS);
-    Ok(ClientManifest {
-        version: copper_core_hook::contract::CLIENT_MANIFEST_SCHEMA_VERSION,
-        clients: vec![ClientManifestEntry {
+pub fn build_manifest(
+    plan: Option<&ClientLaunchPlan>,
+    bundled: &[ClientManifestEntry],
+) -> Result<ClientManifest, KernelError> {
+    let mut clients = Vec::with_capacity(bundled.len() + usize::from(plan.is_some()));
+    if let Some(plan) = plan {
+        let delay_ms = plan.delay_ms.min(MAX_INJECTION_DELAY_MS);
+        clients.push(ClientManifestEntry {
             id: plan.client.id.clone(),
             name: plan.client.name.clone(),
             dll: std::fs::canonicalize(&plan.dll)?.to_string_lossy().into_owned(),
@@ -121,8 +125,72 @@ pub fn build_manifest(plan: &ClientLaunchPlan) -> Result<ClientManifest, KernelE
             wait_module: None,
             wait_timeout_ms: 0,
             required: true,
-        }],
+        });
+    }
+    // 模块随包分发的原生模组排在用户客户端之后：用户显式选择的客户端优先级最高。
+    clients.extend(bundled.iter().cloned());
+    Ok(ClientManifest {
+        version: copper_core_hook::contract::CLIENT_MANIFEST_SCHEMA_VERSION,
+        clients,
     })
+}
+
+/// 模块通过 `game.inject.register` 显式登记的 DLL，交出注入清单。
+///
+/// 启动器只认注册表，**不扫描**模块目录；DLL 始终留在模块安装目录，
+/// 不复制进游戏实例。注册项在启动时重新解析并校验 sha256，文件被替换即跳过。
+#[cfg(target_os = "windows")]
+pub fn registered_module_clients(
+    paths: &Paths,
+    settings: &SettingsService,
+) -> Vec<ClientManifestEntry> {
+    let host_root = paths.data_dir().join("host");
+    let Ok(rows) = crate::registry::native_injections::list(&host_root) else {
+        return Vec::new();
+    };
+    let platform = crate::registry::native_injections::supported_platform();
+    let mut clients = Vec::new();
+    for row in rows {
+        if row.platform != platform {
+            continue;
+        }
+        if !settings.get_or(&format!("modules.{}.enabled", row.module_id), true) {
+            continue;
+        }
+        let Ok(dll) = crate::registry::native_injections::resolve_registered(
+            paths.modules_dir(),
+            &row,
+        ) else {
+            continue;
+        };
+        let stem = Path::new(&row.relative_path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("mod")
+            .to_owned();
+        clients.push(ClientManifestEntry {
+            id: format!("module:{}:{}", row.module_id, stem),
+            name: format!("{}/{}", row.module_id, stem),
+            dll: dll.to_string_lossy().into_owned(),
+            // 模组 DllMain 只创建引导线程，尽早加载不会阻塞游戏初始化。
+            delay_ms: 0,
+            wait_module: None,
+            wait_timeout_ms: 0,
+            // 单个模块模组失败不应阻塞游戏启动。
+            required: false,
+        });
+    }
+    clients.sort_by(|a, b| a.id.cmp(&b.id));
+    clients
+}
+
+/// 非 Windows 平台没有 hook 注入通道。
+#[cfg(not(target_os = "windows"))]
+pub fn registered_module_clients(
+    _paths: &Paths,
+    _settings: &SettingsService,
+) -> Vec<ClientManifestEntry> {
+    Vec::new()
 }
 
 pub fn parse_status(bytes: &[u8]) -> Result<ClientStatusManifest, serde_json::Error> {

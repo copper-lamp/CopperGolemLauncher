@@ -40,6 +40,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "filesystem:select",
     "browser:open",
     "credentials:manage",
+    "game:inject",
     copper_native_module_protocol::instance_source::CAPABILITY,
     super::workshop_host::OPEN_PROJECT_CAPABILITY,
     super::workshop_host::ACCOUNT_DISPLAY_CAPABILITY,

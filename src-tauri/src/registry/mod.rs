@@ -27,6 +27,7 @@ pub mod module_entry;
 pub mod module_storage;
 pub mod native_backend;
 pub mod native_grants;
+pub mod native_injections;
 pub mod native_install;
 pub mod modules;
 pub mod package;

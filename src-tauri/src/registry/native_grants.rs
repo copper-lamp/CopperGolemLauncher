@@ -83,6 +83,8 @@ impl Scope {
 #[derive(Clone)]
 pub(crate) struct NativeGrants {
     db: PathBuf,
+    /// Module install root, used to resolve `game.inject` paths inside module packages.
+    modules_root: PathBuf,
     // Resolve, revoke, and publish are serialized against one another. Native I/O that
     // uses this lock must run on a blocking worker, never on an IPC reader or the UI thread.
     active: Arc<Mutex<HashMap<String, Grant>>>,
@@ -90,12 +92,20 @@ pub(crate) struct NativeGrants {
 }
 
 impl NativeGrants {
-    pub(crate) fn new(data_root: PathBuf) -> Self {
+    pub(crate) fn new(host_root: PathBuf, modules_root: PathBuf) -> Self {
         Self {
-            db: data_root.join("native-grants.sqlite3"),
+            db: host_root.join("native-grants.sqlite3"),
+            modules_root,
             active: Arc::default(),
             prompt: Default::default(),
         }
+    }
+
+    fn host_root(&self) -> Result<PathBuf, NativeError> {
+        self.db
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(storage_error)
     }
 
     pub(crate) fn begin_prompt(&self) -> Result<PromptGuard, NativeError> {
@@ -292,6 +302,61 @@ impl NativeGrants {
                     Ok(Value::Object(std::iter::once(("secret".to_owned(), secret)).collect()))
                 }).await.map_err(|_| worker_error())?
             }
+            "game.inject.status" => {
+                require_capability(capabilities, crate::registry::native_injections::GAME_INJECT)?;
+                let args: InjectPlatformArgs = serde_json::from_value(params).map_err(|_| invalid_args())?;
+                let host_root = self.host_root()?;
+                let module_id = module_id.to_owned();
+                let platform = args.platform;
+                let registered = tokio::task::spawn_blocking(move || {
+                    crate::registry::native_injections::status(&host_root, &module_id, &platform)
+                })
+                .await
+                .map_err(|_| worker_error())??;
+                Ok(json!({
+                    "supported": !crate::registry::native_injections::supported_platform().is_empty(),
+                    "registered": registered,
+                }))
+            }
+            "game.inject.register" => {
+                require_capability(capabilities, crate::registry::native_injections::GAME_INJECT)?;
+                let args: InjectRegisterArgs = serde_json::from_value(params).map_err(|_| invalid_args())?;
+                let host_root = self.host_root()?;
+                let modules_root = self.modules_root.clone();
+                let module_id = module_id.to_owned();
+                let platform = args.platform.clone();
+                let target = tokio::task::spawn_blocking(move || {
+                    crate::registry::native_injections::register(
+                        &host_root,
+                        &modules_root,
+                        &module_id,
+                        &platform,
+                        &args.module_relative_path,
+                        &args.sha256,
+                        args.mod_version.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|_| worker_error())??;
+                Ok(json!({
+                    "registered": true,
+                    "platform": args.platform,
+                    "target": target.to_string_lossy(),
+                }))
+            }
+            "game.inject.unregister" => {
+                require_capability(capabilities, crate::registry::native_injections::GAME_INJECT)?;
+                let args: InjectPlatformArgs = serde_json::from_value(params).map_err(|_| invalid_args())?;
+                let host_root = self.host_root()?;
+                let module_id = module_id.to_owned();
+                let platform = args.platform;
+                let removed = tokio::task::spawn_blocking(move || {
+                    crate::registry::native_injections::unregister(&host_root, &module_id, &platform)
+                })
+                .await
+                .map_err(|_| worker_error())??;
+                Ok(json!({ "registered": false, "removed": removed }))
+            }
             _ => Err(NativeError::new("unknown_method", "Unknown native host capability method")),
         }
     }
@@ -356,6 +421,20 @@ struct ResolveArgs { handle: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialArgs { key: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InjectPlatformArgs { platform: String }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InjectRegisterArgs {
+    platform: String,
+    module_relative_path: String,
+    sha256: String,
+    #[serde(default)]
+    mod_version: Option<String>,
+}
 
 pub(crate) fn require_capability(capabilities: &[String], capability: &str) -> Result<(), NativeError> {
     if capabilities.iter().any(|entry| entry == capability) {
@@ -608,7 +687,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("example.txt");
         std::fs::write(&path, "test").unwrap();
-        let grants = NativeGrants::new(root.path().to_owned());
+        let grants = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         let selection = grants.issue_scope(OWNER, path.clone(), ScopeKind::File, ScopeLifetime::Once, || Ok(())).unwrap();
         let serialized = serde_json::to_value(&selection).unwrap();
         assert_eq!(serialized, json!({"handle": selection.handle, "kind": "file", "lifetime": "once"}));
@@ -625,7 +704,7 @@ mod tests {
     #[tokio::test]
     async fn simultaneous_once_resolves_are_single_use() {
         let root = tempfile::tempdir().unwrap();
-        let grants = NativeGrants::new(root.path().to_owned());
+        let grants = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         let selection = grants.issue_scope(
             OWNER,
             root.path().to_owned(),
@@ -647,7 +726,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
         std::fs::create_dir(&folder).unwrap();
-        let first = NativeGrants::new(root.path().to_owned());
+        let first = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         let original = first.issue_scope(OWNER, folder, ScopeKind::Directory, ScopeLifetime::Workspace, || Ok(())).unwrap();
         let workspace_id = original.workspace_id.as_ref().unwrap();
         assert!(first.resolve(OWNER, workspace_id).is_err());
@@ -657,7 +736,7 @@ mod tests {
         assert!(first.resolve(OWNER, &original.handle).is_err());
         drop(first);
 
-        let second = NativeGrants::new(root.path().to_owned());
+        let second = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         assert!(second.list_workspaces(OTHER, || Ok(())).unwrap().is_empty());
         let listed = second.list_workspaces(OWNER, || Ok(())).unwrap();
         assert_eq!(listed.len(), 1);
@@ -668,7 +747,7 @@ mod tests {
         assert!(second.resolve(OWNER, &workspace.handle).is_ok());
         second.revoke_scope(OWNER, &workspace.handle, || Ok(())).unwrap();
         assert!(second.resolve(OWNER, &workspace.handle).is_err());
-        let restarted = NativeGrants::new(root.path().to_owned());
+        let restarted = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         assert!(restarted.list_workspaces(OWNER, || Ok(())).unwrap().is_empty());
     }
 
@@ -677,7 +756,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
         std::fs::create_dir(&folder).unwrap();
-        let grants = NativeGrants::new(root.path().to_owned());
+        let grants = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         assert!(grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Workspace, || {
             Err(NativeError::new("activation_denied", "test"))
         }).is_err());
@@ -697,7 +776,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
         std::fs::create_dir(&folder).unwrap();
-        let grants = NativeGrants::new(root.path().to_owned());
+        let grants = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         let once = grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Once, || Ok(())).unwrap();
         let workspace = grants.issue_scope(OWNER, folder.clone(), ScopeKind::Directory, ScopeLifetime::Workspace, || Ok(())).unwrap();
         assert!(grants.resolve_workspace(OWNER, &once.handle).is_err());
@@ -715,7 +794,7 @@ mod tests {
     #[test]
     fn native_prompts_do_not_overlap() {
         let root = tempfile::tempdir().unwrap();
-        let grants = NativeGrants::new(root.path().to_owned());
+        let grants = NativeGrants::new(root.path().to_owned(), root.path().join("modules"));
         let prompt = grants.begin_prompt().unwrap();
         assert!(grants.begin_prompt().is_err());
         drop(prompt);
