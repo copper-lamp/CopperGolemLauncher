@@ -12,7 +12,7 @@ import { useNetworkStatus } from "../composables/useNetworkStatus";
 const { connected } = useNetworkStatus();
 const { isAndroid } = usePlatform();
 const { t } = useI18n();
-const { account, loginWaiting, beginLogin, beginWamSignIn, logout } = useAccount();
+const { account, loginWaiting, openLogin, beginWamSignIn, logout } = useAccount();
 
 const open = ref(false);
 
@@ -38,7 +38,7 @@ function toggle() {
 
 async function handleSignIn() {
   if (isAndroid.value) {
-    await beginLogin();
+    openLogin();
     return;
   }
   // WAM's system account UI is presented over the current window.

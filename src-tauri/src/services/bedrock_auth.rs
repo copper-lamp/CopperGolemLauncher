@@ -34,8 +34,32 @@ pub const MSA_DEVICE_CODE_URL: &str = "https://login.live.com/oauth20_connect.sr
 pub const MSA_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
 /// Live Connect 的 Xbox Live 作用域；换取到的 access_token 可作 XBL 的 `d=` 票据。
 pub const MSA_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+/// 授权码流程的授权端点与注册重定向地址。
+///
+/// LL 启动器的内置登录使用同一组参数；`oauth20_desktop.srf` 是 Bedrock 公共
+/// 客户端的原生重定向地址。授权码交换仍在 Rust 完成，Kotlin 只负责拦截回调。
+pub const MSA_AUTHORIZE_URL: &str = "https://login.live.com/oauth20_authorize.srf";
+pub const MSA_REDIRECT_URI: &str = "https://login.live.com/oauth20_desktop.srf";
 pub const XBOX_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 pub const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+
+/// 构造内置登录的授权链接。
+///
+/// `display=touch` 与 `prompt=select_account` 来自 LL 启动器：移动端页面会直接
+/// 展示账户选择，而不是先进入设备码/密钥登录路径。
+pub fn authorize_url(state: &str) -> String {
+    let mut url = reqwest::Url::parse(MSA_AUTHORIZE_URL).expect("valid MSA authorize URL");
+    url.query_pairs_mut()
+        .append_pair("client_id", MS_CLIENT_ID)
+        .append_pair("response_type", "code")
+        .append_pair("response_mode", "query")
+        .append_pair("scope", MSA_SCOPE)
+        .append_pair("redirect_uri", MSA_REDIRECT_URI)
+        .append_pair("state", state)
+        .append_pair("display", "touch")
+        .append_pair("prompt", "select_account");
+    url.to_string()
+}
 
 pub const RELYING_PARTY_XBOX: &str = "http://xboxlive.com";
 pub const RELYING_PARTY_PLAYFAB: &str = "https://b980a380.minecraft.playfabapi.com/";

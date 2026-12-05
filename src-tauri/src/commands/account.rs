@@ -7,7 +7,7 @@ use tauri::Manager;
 
 use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
-use crate::services::account::{AccountInfo, DeviceCodeInfo};
+use crate::services::account::{AccountInfo, DeviceCodeInfo, WebLoginInfo};
 use crate::state::KernelContext;
 
 /// 承载系统账户界面的主窗口标签；只有取句柄的 Windows 路径用得到。
@@ -52,32 +52,55 @@ pub fn account_remove(
 
 /// 发起设备码登录：返回授权信息（前端展示链接与用户码），后台自动轮询。
 ///
-/// 浏览器必须走 `AppHandle` 的移动端 opener：桌面自由函数在 Android 上
-/// 只会执行 `open` 命令并失败，前端会因此完全看不到授权页。
+/// **不会自动打开浏览器**。前端先展示登录弹窗，由用户选择验证方式并点击
+/// 「打开授权页」后才调用 `account_open_login_page`。
 #[tauri::command]
 pub async fn account_begin_login(
-    app: AppHandle,
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<DeviceCodeInfo> {
-    let info = kernel.account().begin_login().await.map_err(into_command_error)?;
-    let url = info.verification_uri_complete.as_str();
+    kernel
+        .account()
+        .begin_login()
+        .await
+        .map_err(into_command_error)
+}
 
-    #[cfg(target_os = "android")]
-    {
-        let _ = &app;
-        if let Err(error) = crate::platform::android::open_auth_url(url, false) {
-            // 自动打开失败不是登录失败：前端仍会展示用户码与链接供手动打开。
-            log::warn!("[account] 打开微软授权页失败: {error}");
-        }
-    }
+/// 发起内置授权码登录：生成 state 与授权链接，并打开应用内 WebView。
+///
+/// 只有 Android 提供该路径；桌面端继续使用 WAM。
+#[tauri::command]
+pub async fn account_begin_web_login(
+    kernel: State<'_, KernelContext>,
+) -> CommandResult<WebLoginInfo> {
     #[cfg(not(target_os = "android"))]
     {
-        use tauri_plugin_opener::OpenerExt;
-        if let Err(error) = app.opener().open_url(url, None::<&str>) {
-            log::warn!("[account] 打开微软授权页失败: {error}");
-        }
+        let _ = &kernel;
+        Err(into_command_error(KernelError::Account(
+            "当前平台不支持内置登录，请使用系统浏览器".into(),
+        )))
     }
-    Ok(info)
+    #[cfg(target_os = "android")]
+    {
+        let result_path = kernel
+            .paths()
+            .data_dir()
+            .join(crate::platform::android::AUTH_WEB_RESULT_FILE);
+        let info = kernel
+            .account()
+            .begin_web_login(result_path.clone())
+            .map_err(into_command_error)?;
+        let result_file = result_path.to_string_lossy().to_string();
+        if let Err(error) = crate::platform::android::open_auth_web(
+            &info.authorize_url,
+            &info.redirect_uri,
+            &result_file,
+        ) {
+            // 页面打不开就不保留 pending，避免用户卡在无法完成的流程里。
+            let _ = kernel.account().cancel_login();
+            return Err(into_command_error(error));
+        }
+        Ok(info)
+    }
 }
 
 /// 重新打开当前登录流程的授权页。

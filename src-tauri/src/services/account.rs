@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::error::KernelError;
 use crate::registry::events::EventBus;
-use crate::services::bedrock_auth::{self, BedrockAuth};
+use crate::services::bedrock_auth::{self, BedrockAuth, MsaCredentials};
 use crate::services::database::DatabaseService;
 use crate::services::paths::Paths;
 use crate::services::xal_export::{self, XalAccountEntry};
@@ -106,14 +106,94 @@ pub enum LoginState {
     Cancelled,
 }
 
-/// 一次进行中的设备码登录。
+/// 一次进行中的登录。设备码与内置授权码流程互斥。
 ///
-/// 保存完整授权链接是为了让「重新打开授权页」不必重新请求设备码；保存 device_code
-/// 则是轮询任务判断自己是否仍是当前流程的唯一依据——用户取消后立即重试时，旧任务
-/// 必须在下一个检查点自行退出，不能把新流程的状态覆盖掉。
-struct PendingLogin {
-    device_code: String,
-    verification_uri_complete: String,
+/// 保存完整授权链接是为了让「重新打开授权页」不必重新请求设备码；保存
+/// device_code / state 则是后台任务判断自己是否仍是当前流程的唯一依据——
+/// 用户取消后立即重试时，旧任务必须在下一个检查点自行退出。
+enum PendingLogin {
+    Device {
+        device_code: String,
+        verification_uri_complete: String,
+    },
+    Web {
+        state: String,
+        expires_at: Instant,
+    },
+}
+
+/// 登录流程的身份：用于判断旧任务/旧回调是否仍属于当前流程。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginKey {
+    Device(String),
+    Web(String),
+}
+
+/// 面向界面的登录错误码。前端按码翻译，技术细节只写日志。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginErrorCode {
+    Network,
+    Timeout,
+    Proxy,
+    Declined,
+    Expired,
+    InvalidCode,
+    Config,
+    Server,
+    WebNetwork,
+    WebSsl,
+    WebBlocked,
+    WebPasskey,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+struct LoginFailure {
+    code: LoginErrorCode,
+    detail: String,
+}
+
+impl LoginFailure {
+    fn new(code: LoginErrorCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    /// 瞬时传输错误值得重试；OAuth 业务错误不重试。
+    fn transient(&self) -> bool {
+        matches!(
+            self.code,
+            LoginErrorCode::Network
+                | LoginErrorCode::Timeout
+                | LoginErrorCode::Proxy
+                | LoginErrorCode::Server
+        )
+    }
+}
+
+/// 内置登录的授权信息。前端只用于打开页面，不接触任何令牌。
+#[derive(Debug, Clone, Serialize)]
+pub struct WebLoginInfo {
+    pub authorize_url: String,
+    pub redirect_uri: String,
+}
+
+/// 登录流程共享句柄。
+///
+/// 认证客户端在这里**延迟创建**：Android 的系统代理由 Kotlin 在 Activity 启动时
+/// 推入内核，启动阶段创建的客户端可能读不到代理。`direct` 用于代理连接失败后的
+/// 直连回退。
+#[derive(Clone)]
+struct LoginHandles {
+    db: Arc<DatabaseService>,
+    events: Arc<EventBus>,
+    secret: SharedSecretStore,
+    client: Client,
+    direct: Option<Client>,
+    pending: Arc<Mutex<Option<PendingLogin>>>,
 }
 
 /// 账户服务。
@@ -272,29 +352,37 @@ impl AccountService {
     }
 
     /// 发起设备码登录：返回授权信息并后台轮询授权结果。
+    ///
+    /// 这里**不打开浏览器**：前端先展示登录弹窗，由用户选择验证方式并点击
+    /// 「打开浏览器」后才调用 `account_open_login_page`。
     pub async fn begin_login(&self) -> Result<DeviceCodeInfo, KernelError> {
         if self.pending_login.lock().is_some() {
             return Err(KernelError::Account("已有进行中的登录流程".into()));
         }
+        let handles = self.login_handles();
         let params = [
             ("client_id", MS_CLIENT_ID),
             ("scope", bedrock_auth::MSA_SCOPE),
             ("response_type", "device_code"),
         ];
-        let response = self
-            .client
-            .post(MSA_DEVICE_CODE_URL)
-            .form(&params)
-            .send()
-            .await?;
+        let response = match post_form_with_retry(&handles, MSA_DEVICE_CODE_URL, &params).await {
+            Ok(response) => response,
+            Err(failure) => {
+                log::warn!("[account] 设备码请求失败: {}", failure.detail);
+                fail_start(&handles, failure);
+                return Err(KernelError::Account("无法连接微软登录服务器，请检查网络或代理后重试".into()));
+            }
+        };
         let status = response.status();
         if !status.is_success() {
             let detail = response.text().await.unwrap_or_default();
-            return Err(KernelError::Account(format!(
-                "Microsoft 设备码请求失败（HTTP {}）：{}",
-                status.as_u16(),
-                detail.trim()
-            )));
+            let failure = LoginFailure::new(
+                LoginErrorCode::Server,
+                format!("Microsoft 设备码请求失败（HTTP {}）：{}", status.as_u16(), detail.trim()),
+            );
+            log::warn!("[account] {}", failure.detail);
+            fail_start(&handles, failure);
+            return Err(KernelError::Account("微软登录服务暂时不可用，请稍后重试".into()));
         }
         let resp: Value = response.json().await?;
 
@@ -334,51 +422,76 @@ impl AccountService {
             expires_in_sec: resp.get("expires_in").and_then(Value::as_u64).unwrap_or(900),
         };
 
-        *self.pending_login.lock() = Some(PendingLogin {
+        *self.pending_login.lock() = Some(PendingLogin::Device {
             device_code: device_code.clone(),
             verification_uri_complete,
         });
-        self.publish_login_state(LoginState::Waiting, None);
+        self.publish_login_state(LoginState::Waiting, None, None);
 
-        let (db, events, client) = self.clone_handles();
-        let secret = self.secret.clone();
-        let pending = self.pending_login.clone();
+        let key = LoginKey::Device(device_code);
         let interval = resp.get("interval").and_then(Value::as_u64).unwrap_or(5);
         let expires = info.expires_in_sec;
         self.runtime.spawn(async move {
-            poll_login_completion(
-                (db, events, client, secret),
-                pending,
-                device_code,
-                interval,
-                expires,
-            )
-            .await;
+            poll_login_completion(handles, key, interval, expires).await;
         });
 
         Ok(info)
     }
 
-    /// 当前进行中登录的完整授权链接（供「重新打开授权页」与内置页面使用）。
+    /// 当前进行中设备码登录的完整授权链接（供「重新打开授权页」使用）。
     pub fn pending_auth_uri(&self) -> Option<String> {
-        self.pending_login
-            .lock()
-            .as_ref()
-            .map(|pending| pending.verification_uri_complete.clone())
+        self.pending_login.lock().as_ref().and_then(|pending| match pending {
+            PendingLogin::Device {
+                verification_uri_complete,
+                ..
+            } => Some(verification_uri_complete.clone()),
+            PendingLogin::Web { .. } => None,
+        })
     }
 
-    /// 取消当前设备码登录：清空进行中标记并广播 `cancelled`。
+    /// 取消当前登录：清空进行中标记并广播 `cancelled`。
     ///
     /// 取消是幂等操作：流程已经结束时（成功、失败或已取消）直接返回成功。
     /// 前端关闭登录弹层不应因为「没有进行中的登录」而收到错误提示。
     ///
-    /// 轮询任务在每个检查点比对 device_code，发现不是当前流程就静默退出，
+    /// 后台任务在每个检查点比对 device_code / state，发现不是当前流程就静默退出，
     /// 因此这里不需要持有任务句柄，也不会出现「取消后又写入账户」的结果。
     pub fn cancel_login(&self) -> Result<(), KernelError> {
         if self.pending_login.lock().take().is_some() {
-            self.publish_login_state(LoginState::Cancelled, Some("已取消登录"));
+            self.publish_login_state(LoginState::Cancelled, Some("已取消登录"), None);
         }
         Ok(())
+    }
+
+    /// 发起内置授权码登录：生成 state 与授权链接，并等待 WebView 回调。
+    ///
+    /// 结果文件由 Android WebView Activity 写入；Rust 只轮询该文件，不反向
+    /// 调用 Kotlin，避免 JNI 线程和 pending exception 问题。
+    pub fn begin_web_login(
+        &self,
+        result_path: std::path::PathBuf,
+    ) -> Result<WebLoginInfo, KernelError> {
+        if self.pending_login.lock().is_some() {
+            return Err(KernelError::Account("已有进行中的登录流程".into()));
+        }
+        let _ = std::fs::remove_file(&result_path);
+        let state = Uuid::new_v4().simple().to_string();
+        let authorize_url = bedrock_auth::authorize_url(&state);
+        *self.pending_login.lock() = Some(PendingLogin::Web {
+            state: state.clone(),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        });
+        self.publish_login_state(LoginState::Waiting, None, None);
+
+        let handles = self.login_handles();
+        let key = LoginKey::Web(state);
+        self.runtime.spawn(async move {
+            watch_web_result(handles, key, result_path).await;
+        });
+        Ok(WebLoginInfo {
+            authorize_url,
+            redirect_uri: bedrock_auth::MSA_REDIRECT_URI.to_string(),
+        })
     }
 
     /// Xbox Live 账户登录（WAM 交互路径）。
@@ -392,7 +505,7 @@ impl AccountService {
     /// 这条路径同时刷新系统 Xbox Identity Provider 的 TokenBroker 账户，游戏才能
     /// 用同一个账户静默登录。阻塞时长不可控，因此放到阻塞线程池执行。
     pub async fn begin_wam_sign_in(&self, hwnd: isize) -> Result<AccountInfo, KernelError> {
-        self.publish_login_state(LoginState::Waiting, None);
+        self.publish_login_state(LoginState::Waiting, None, None);
         let outcome = self
             .runtime
             .spawn_blocking(move || crate::services::store_wam::xbox_ticket_interactive(hwnd))
@@ -402,12 +515,20 @@ impl AccountService {
         let ticket = match outcome {
             Ok(ticket) => ticket,
             Err(crate::services::store_wam::WamStoreError::UserCancelled) => {
-                self.publish_login_state(LoginState::Failed, Some("已取消账户授权"));
+                self.publish_login_state(
+                    LoginState::Failed,
+                    Some("已取消账户授权"),
+                    Some(LoginErrorCode::Declined),
+                );
                 return Err(KernelError::Account("已取消账户授权".into()));
             }
             Err(e) => {
                 let reason = e.to_string();
-                self.publish_login_state(LoginState::Failed, Some(&reason));
+                self.publish_login_state(
+                    LoginState::Failed,
+                    Some(&reason),
+                    Some(LoginErrorCode::Unknown),
+                );
                 return Err(KernelError::Account(reason));
             }
         };
@@ -429,7 +550,11 @@ impl AccountService {
         let (xuid, gamertag, avatar_url) = match result {
             Ok(value) => value,
             Err(error) => {
-                self.publish_login_state(LoginState::Failed, Some(&error.to_string()));
+                self.publish_login_state(
+                    LoginState::Failed,
+                    Some(&error.to_string()),
+                    Some(LoginErrorCode::Unknown),
+                );
                 return Err(error);
             }
         };
@@ -446,7 +571,7 @@ impl AccountService {
             avatar_url,
             None,
         )?;
-        self.publish_login_state(LoginState::Done, None);
+        self.publish_login_state(LoginState::Done, None, None);
         Ok(account)
     }
 
@@ -688,15 +813,31 @@ impl AccountService {
 
     // ---- 内部实现 ----
 
-    fn clone_handles(&self) -> (Arc<DatabaseService>, Arc<EventBus>, Client) {
-        (self.db.clone(), self.events.clone(), self.client.clone())
+    /// 登录流程专用句柄：认证客户端在这里延迟创建，确保读到最新的系统代理。
+    fn login_handles(&self) -> LoginHandles {
+        let client = http_client::build_client(Duration::from_secs(30));
+        let direct = if http_client::resolved_proxy().is_some() {
+            Some(http_client::direct_client(Duration::from_secs(30)))
+        } else {
+            None
+        };
+        LoginHandles {
+            db: self.db.clone(),
+            events: self.events.clone(),
+            secret: self.secret.clone(),
+            client,
+            direct,
+            pending: self.pending_login.clone(),
+        }
     }
 
-    fn publish_login_state(&self, state: LoginState, reason: Option<&str>) {
-        self.events.publish(
-            "account.login.state",
-            json!({ "state": state, "reason": reason }),
-        );
+    fn publish_login_state(
+        &self,
+        state: LoginState,
+        reason: Option<&str>,
+        code: Option<LoginErrorCode>,
+    ) {
+        publish_login_state_event(&self.events, state, reason, code);
     }
 
     fn store_auth(&self, account_id: &str, auth: &BedrockAuth) -> Result<(), KernelError> {
@@ -908,109 +1049,138 @@ impl AccountService {
     }
 }
 
-/// 判断轮询任务是否仍是当前登录流程。
+/// 判断后台任务是否仍是当前登录流程。
 ///
 /// 用户取消或重新发起登录时 `pending` 会被替换/清空，旧任务据此在下一个检查点
 /// 静默退出，不广播任何状态，也不写入账户。
-fn login_is_current(pending: &Arc<Mutex<Option<PendingLogin>>>, device_code: &str) -> bool {
+fn login_is_current(pending: &Arc<Mutex<Option<PendingLogin>>>, key: &LoginKey) -> bool {
     pending
         .lock()
         .as_ref()
-        .is_some_and(|current| current.device_code == device_code)
+        .is_some_and(|current| match (current, key) {
+            (PendingLogin::Device { device_code, .. }, LoginKey::Device(expected)) => {
+                device_code == expected
+            }
+            (PendingLogin::Web { state, .. }, LoginKey::Web(expected)) => state == expected,
+            _ => false,
+        })
 }
 
-/// 后台轮询授权并完成登录。`pending` 用于在流程结束时清空"进行中"标记，
+/// 后台轮询授权并完成登录。`pending` 用于在流程结束时清空「进行中」标记，
 /// 以便用户失败后能再次发起登录。
 async fn poll_login_completion(
-    (db, events, client, secret): (
-        Arc<DatabaseService>,
-        Arc<EventBus>,
-        Client,
-        SharedSecretStore,
-    ),
-    pending: Arc<Mutex<Option<PendingLogin>>>,
-    device_code: String,
+    handles: LoginHandles,
+    key: LoginKey,
     interval_sec: u64,
     expires_in_sec: u64,
 ) {
     let deadline = Instant::now() + Duration::from_secs(expires_in_sec.max(60));
-    let interval = Duration::from_secs(interval_sec.max(1));
+    let mut interval = Duration::from_secs(interval_sec.max(1));
+    let LoginKey::Device(device_code) = &key else {
+        return;
+    };
+    let mut transient_failures = 0u32;
 
     let ms_token = loop {
-        if !login_is_current(&pending, &device_code) {
+        if !login_is_current(&handles.pending, &key) {
             return;
         }
         if Instant::now() >= deadline {
-            finish_login(&events, &pending, LoginState::Failed, Some("授权超时，请重试"));
+            fail_login(
+                &handles,
+                &key,
+                LoginFailure::new(LoginErrorCode::Expired, "授权超时，请重试"),
+            );
             return;
         }
         tokio::time::sleep(interval).await;
-        if !login_is_current(&pending, &device_code) {
+        if !login_is_current(&handles.pending, &key) {
             return;
         }
 
-        let resp = client
-            .post(MSA_TOKEN_URL)
-            .form(&[
-                ("client_id", MS_CLIENT_ID),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                ("device_code", &device_code),
-            ])
-            .send()
-            .await;
-
-        let body: Value = match resp {
-            Ok(r) => r.json().await.unwrap_or(Value::Null),
-            Err(e) => {
-                if !login_is_current(&pending, &device_code) {
-                    return;
-                }
-                finish_login(&events, &pending, LoginState::Failed, Some(&format!("网络错误: {e}")));
+        let form = [
+            ("client_id", MS_CLIENT_ID),
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:device_code",
+            ),
+            ("device_code", device_code.as_str()),
+        ];
+        let response = match post_form_with_fallback(&handles, MSA_TOKEN_URL, &form).await {
+            Ok(response) => {
+                transient_failures = 0;
+                response
+            }
+            Err(failure) if failure.transient() && transient_failures < 3 => {
+                transient_failures += 1;
+                log::warn!(
+                    "[account] 令牌轮询瞬时失败（第 {transient_failures} 次），稍后重试: {}",
+                    failure.detail
+                );
+                continue;
+            }
+            Err(failure) => {
+                fail_login(&handles, &key, failure);
                 return;
             }
         };
         // 请求期间用户可能已取消并重新发起：旧响应必须丢弃。
-        if !login_is_current(&pending, &device_code) {
+        if !login_is_current(&handles.pending, &key) {
+            return;
+        }
+
+        let body: Value = match response.json().await {
+            Ok(body) => body,
+            Err(error) => {
+                fail_login(
+                    &handles,
+                    &key,
+                    LoginFailure::new(
+                        LoginErrorCode::Network,
+                        format!("令牌响应解析失败: {error}"),
+                    ),
+                );
+                return;
+            }
+        };
+        if !login_is_current(&handles.pending, &key) {
             return;
         }
 
         if let Some(access) = body.get("access_token").and_then(Value::as_str) {
-            // Live Connect 不返回 id_token，只返回 PUID（`user_id`）。
-            let oid = body
-                .get("id_token")
-                .and_then(Value::as_str)
-                .and_then(|token| {
-                    let payload = decode_jwt_payload(token)?;
-                    payload
-                        .get("oid")
-                        .or_else(|| payload.get("sub"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .or_else(|| {
-                    body.get("user_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
+            let oid = identify_oid(&body);
             break (
                 access.to_string(),
                 body.get("refresh_token")
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 oid,
-                body.get("expires_in").and_then(Value::as_i64).unwrap_or(3600).max(60),
+                body.get("expires_in")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(3600)
+                    .max(60),
             );
         }
-        // 错误处理：authorization_pending 继续等待，其余失败终止。
-        let error = body.get("error").and_then(Value::as_str).unwrap_or("unknown");
+        // 错误处理：authorization_pending 继续等待，slow_down 扩大间隔，其余失败终止。
+        let error = body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         match error {
             "authorization_pending" => continue,
-            "authorization_declined" | "expired_token" | "bad_verification_code" => {
-                finish_login(&events, &pending, LoginState::Failed, Some("授权未完成或被拒绝"));
-                return;
+            "slow_down" => {
+                interval += Duration::from_secs(5);
+                continue;
             }
             other => {
-                finish_login(&events, &pending, LoginState::Failed, Some(&format!("授权失败: {other}")));
+                fail_login(
+                    &handles,
+                    &key,
+                    classify_oauth(
+                        other,
+                        body.get("error_description").and_then(Value::as_str),
+                    ),
+                );
                 return;
             }
         }
@@ -1018,61 +1188,72 @@ async fn poll_login_completion(
 
     let (access, refresh, oid, expires_in) = ms_token;
     let Some(refresh) = refresh.filter(|value| !value.is_empty()) else {
-        finish_login(
-            &events,
-            &pending,
-            LoginState::Failed,
-            Some("Microsoft 未返回刷新令牌，无法保持登录"),
+        fail_login(
+            &handles,
+            &key,
+            LoginFailure::new(
+                LoginErrorCode::Unknown,
+                "Microsoft 未返回刷新令牌，无法保持登录",
+            ),
         );
         return;
     };
-    let msa = bedrock_auth::MsaCredentials {
+    let msa = MsaCredentials {
         access_token: access,
         refresh_token: refresh,
         expires_at_ms: bedrock_auth::now_ms() + expires_in * 1000,
         user_id: oid.clone().unwrap_or_default(),
     };
+    complete_login(&handles, &key, msa, oid).await;
+}
 
-    // 浏览器已确认授权：先让界面从「等待授权」切换到「正在完成登录」，
-    // 后续换取 Xbox 票据即使在慢网络下也不会看起来像没反应。
-    if !login_is_current(&pending, &device_code) {
+/// 用 MSA 凭证完成 XBL/XSTS 认证、保存账户并广播最终状态。
+///
+/// 设备码轮询和内置授权码回调共用这一段；`key` 保证旧流程不会覆盖新流程。
+async fn complete_login(
+    handles: &LoginHandles,
+    key: &LoginKey,
+    msa: MsaCredentials,
+    oid: Option<String>,
+) {
+    if !login_is_current(&handles.pending, key) {
         return;
     }
-    events.publish(
-        "account.login.state",
-        json!({ "state": LoginState::Authorized, "reason": null }),
-    );
+    // 浏览器已确认授权：先让界面从「等待授权」切换到「正在完成登录」。
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
 
     // 认证链：XBL → 三个 XSTS。登录阶段不做 Minecraft 购买校验。
-    let auth = match bedrock_auth::complete(&client, msa, oid.clone()).await {
+    let auth = match bedrock_auth::complete(&handles.client, msa, oid.clone()).await {
         Ok(auth) => auth,
         Err(error) => {
-            if !login_is_current(&pending, &device_code) {
-                return;
-            }
-            finish_login(&events, &pending, LoginState::Failed, Some(&error.friendly()));
+            fail_login(
+                handles,
+                key,
+                LoginFailure::new(LoginErrorCode::Unknown, error.friendly()),
+            );
             return;
         }
     };
-    // 认证链耗时较长，期间用户可能已经取消：取消后不再落库。
-    if !login_is_current(&pending, &device_code) {
+    if !login_is_current(&handles.pending, key) {
         return;
     }
+
     let (xuid, gamertag) = auth.identity();
     let msa_user_id = auth.msa.user_id.clone();
     let avatar_url = fetch_avatar(
-        &client,
+        &handles.client,
         &auth.xsts_live.token,
         Some(auth.xsts_live.uhs.as_str()),
         xuid.as_deref(),
     )
     .await;
-    if !login_is_current(&pending, &device_code) {
+    if !login_is_current(&handles.pending, key) {
         return;
     }
 
     // 同一 Xbox 账户复用已有行：重复登录不应产生两个一模一样的账户。
-    let existing_id: Option<String> = db
+    let existing_id: Option<String> = handles
+        .db
         .with_conn(|conn| {
             conn.query_row(
                 "SELECT id FROM core_account
@@ -1105,11 +1286,13 @@ async fn poll_login_completion(
     let auth_json = match serde_json::to_string(&auth) {
         Ok(json) => json,
         Err(error) => {
-            finish_login(
-                &events,
-                &pending,
-                LoginState::Failed,
-                Some(&format!("序列化认证链失败: {error}")),
+            fail_login(
+                handles,
+                key,
+                LoginFailure::new(
+                    LoginErrorCode::Unknown,
+                    format!("序列化认证链失败: {error}"),
+                ),
             );
             return;
         }
@@ -1120,15 +1303,17 @@ async fn poll_login_completion(
         (KEYRING_SERVICE.to_string(), auth.msa.refresh_token.as_str()),
         (access_service(), auth.msa.access_token.as_str()),
     ] {
-        if let Err(error) = secret.set(&service, &id, value) {
+        if let Err(error) = handles.secret.set(&service, &id, value) {
             for service in &written {
-                let _ = secret.delete(service.as_str(), &id);
+                let _ = handles.secret.delete(service.as_str(), &id);
             }
-            finish_login(
-                &events,
-                &pending,
-                LoginState::Failed,
-                Some(&format!("保存登录凭证失败: {error}")),
+            fail_login(
+                handles,
+                key,
+                LoginFailure::new(
+                    LoginErrorCode::Unknown,
+                    format!("保存登录凭证失败: {error}"),
+                ),
             );
             return;
         }
@@ -1136,7 +1321,7 @@ async fn poll_login_completion(
     }
 
     let now_ms = bedrock_auth::now_ms();
-    let saved = db.with_conn(|conn| {
+    let saved = handles.db.with_conn(|conn| {
         let tx = conn.transaction()?;
         tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?;
         match existing_id {
@@ -1179,18 +1364,421 @@ async fn poll_login_completion(
     });
     if let Err(error) = saved {
         for service in &written {
-            let _ = secret.delete(service.as_str(), &id);
+            let _ = handles.secret.delete(service.as_str(), &id);
         }
-        finish_login(
-            &events,
-            &pending,
-            LoginState::Failed,
-            Some(&format!("保存账户失败: {error}")),
+        fail_login(
+            handles,
+            key,
+            LoginFailure::new(LoginErrorCode::Unknown, format!("保存账户失败: {error}")),
         );
         return;
     }
-    finish_login(&events, &pending, LoginState::Done, None);
-    events.publish("account.changed", json!({ "account": account }));
+    finish_login(handles, key, LoginState::Done, None, None);
+    handles
+        .events
+        .publish("account.changed", json!({ "account": account }));
+}
+
+/// 从设备码/授权码令牌响应里取 MSA 账户对象 ID。
+fn identify_oid(body: &Value) -> Option<String> {
+    body.get("id_token")
+        .and_then(Value::as_str)
+        .and_then(|token| {
+            let payload = decode_jwt_payload(token)?;
+            payload
+                .get("oid")
+                .or_else(|| payload.get("sub"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            body.get("user_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+/// 从令牌响应构造 `MsaCredentials`；错误统一转成可映射的 `LoginFailure`。
+fn msa_from_body(body: &Value) -> Result<MsaCredentials, LoginFailure> {
+    if let Some(error) = body.get("error").and_then(Value::as_str) {
+        return Err(classify_oauth(
+            error,
+            body.get("error_description").and_then(Value::as_str),
+        ));
+    }
+    let access = body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            LoginFailure::new(LoginErrorCode::Network, "令牌响应缺少 access_token")
+        })?;
+    let refresh = body
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            LoginFailure::new(
+                LoginErrorCode::Unknown,
+                "Microsoft 未返回刷新令牌，无法保持登录",
+            )
+        })?;
+    let expires_in = body
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .unwrap_or(3600)
+        .max(60);
+    Ok(MsaCredentials {
+        access_token: access.to_string(),
+        refresh_token: refresh.to_string(),
+        expires_at_ms: bedrock_auth::now_ms() + expires_in * 1000,
+        user_id: identify_oid(body).unwrap_or_default(),
+    })
+}
+
+/// 一次内置登录的结果文件内容（由 Android WebView Activity 写入）。
+#[derive(Debug, serde::Deserialize)]
+struct AuthWebResult {
+    #[serde(default)]
+    redirect_url: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn read_auth_web_result(path: &std::path::Path) -> Option<AuthWebResult> {
+    let raw = std::fs::read(path).ok()?;
+    // 解析成功才删除：Activity 正在写入时可能读到半截 JSON，下一次轮询再试。
+    let result = serde_json::from_slice(&raw).ok()?;
+    let _ = std::fs::remove_file(path);
+    Some(result)
+}
+
+/// 等待 Android WebView 把授权码回调写入结果文件。
+async fn watch_web_result(
+    handles: LoginHandles,
+    key: LoginKey,
+    result_path: std::path::PathBuf,
+) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    loop {
+        if !login_is_current(&handles.pending, &key) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            fail_login(
+                &handles,
+                &key,
+                LoginFailure::new(LoginErrorCode::Expired, "内置登录超时，请重试"),
+            );
+            return;
+        }
+        if let Some(result) = read_auth_web_result(&result_path) {
+            if let Some(error) = result.error {
+                match error.as_str() {
+                    "cancelled" => {
+                        finish_login(
+                            &handles,
+                            &key,
+                            LoginState::Cancelled,
+                            Some("已取消登录"),
+                            None,
+                        );
+                    }
+                    "web_ssl" => {
+                        fail_login(
+                            &handles,
+                            &key,
+                            LoginFailure::new(
+                                LoginErrorCode::WebSsl,
+                                "内置登录页证书校验失败",
+                            ),
+                        );
+                    }
+                    "web_network" => {
+                        fail_login(
+                            &handles,
+                            &key,
+                            LoginFailure::new(
+                                LoginErrorCode::WebNetwork,
+                                "内置登录页加载失败",
+                            ),
+                        );
+                    }
+                    "web_blocked" => {
+                        fail_login(
+                            &handles,
+                            &key,
+                            LoginFailure::new(
+                                LoginErrorCode::WebBlocked,
+                                "登录页尝试跳出 Microsoft 域",
+                            ),
+                        );
+                    }
+                    other => {
+                        fail_login(
+                            &handles,
+                            &key,
+                            LoginFailure::new(LoginErrorCode::Unknown, other),
+                        );
+                    }
+                }
+                return;
+            }
+            if let Some(redirect_url) = result.redirect_url {
+                // 回调无法完成时也要落最终状态，否则界面会一直停在「等待授权」。
+                if let Err(failure) = complete_web_login(&handles, &key, &redirect_url).await {
+                    fail_login(&handles, &key, failure);
+                }
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// 校验内置登录回调并换取 MSA 令牌。
+///
+/// 返回 `Err` 表示回调本身不可用（地址/state/授权码异常），由调用方统一广播失败；
+/// 令牌交换等已在内部处理并广播的失败返回 `Ok(())`，避免重复落状态。
+async fn complete_web_login(
+    handles: &LoginHandles,
+    key: &LoginKey,
+    redirect_url: &str,
+) -> Result<(), LoginFailure> {
+    let LoginKey::Web(expected_state) = key else {
+        return Ok(());
+    };
+    let url = reqwest::Url::parse(redirect_url).map_err(|_| {
+        LoginFailure::new(LoginErrorCode::Unknown, "内置登录回调不是合法 URL")
+    })?;
+    let expected = reqwest::Url::parse(bedrock_auth::MSA_REDIRECT_URI).map_err(|_| {
+        LoginFailure::new(LoginErrorCode::Config, "内置登录回调地址配置无效")
+    })?;
+    // 精确校验注册的 redirect_uri，防止把任意回调当授权码。
+    if url.scheme() != expected.scheme()
+        || url.host_str() != expected.host_str()
+        || url.path() != expected.path()
+    {
+        return Err(LoginFailure::new(
+            LoginErrorCode::Config,
+            "内置登录回调 redirect_uri 不匹配",
+        ));
+    }
+
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    let mut error_description = None;
+    for (name, value) in url.query_pairs() {
+        match name.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            "error" => error = Some(value.into_owned()),
+            "error_description" => error_description = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if state.as_deref() != Some(expected_state.as_str()) {
+        return Err(LoginFailure::new(
+            LoginErrorCode::InvalidCode,
+            "内置登录 state 校验失败",
+        ));
+    }
+    if !login_is_current(&handles.pending, key) {
+        return Ok(());
+    }
+    if let Some(error) = error {
+        fail_login(
+            handles,
+            key,
+            classify_oauth(&error, error_description.as_deref()),
+        );
+        return Ok(());
+    }
+    let Some(code) = code.filter(|value| !value.is_empty()) else {
+        return Err(LoginFailure::new(
+            LoginErrorCode::InvalidCode,
+            "微软回调缺少授权码",
+        ));
+    };
+
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
+    let form = [
+        ("client_id", MS_CLIENT_ID),
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", bedrock_auth::MSA_REDIRECT_URI),
+        ("scope", bedrock_auth::MSA_SCOPE),
+    ];
+    let response = match post_form_with_retry(handles, MSA_TOKEN_URL, &form).await {
+        Ok(response) => response,
+        Err(failure) => {
+            fail_login(handles, key, failure);
+            return Ok(());
+        }
+    };
+    if !login_is_current(&handles.pending, key) {
+        return Ok(());
+    }
+    let body: Value = match response.json().await {
+        Ok(body) => body,
+        Err(error) => {
+            fail_login(
+                handles,
+                key,
+                LoginFailure::new(
+                    LoginErrorCode::Network,
+                    format!("令牌响应解析失败: {error}"),
+                ),
+            );
+            return Ok(());
+        }
+    };
+    let msa = match msa_from_body(&body) {
+        Ok(msa) => msa,
+        Err(failure) => {
+            fail_login(handles, key, failure);
+            return Ok(());
+        }
+    };
+    let oid = identify_oid(&body);
+    complete_login(handles, key, msa, oid).await;
+    Ok(())
+}
+
+fn publish_login_state_event(
+    events: &EventBus,
+    state: LoginState,
+    reason: Option<&str>,
+    code: Option<LoginErrorCode>,
+) {
+    events.publish(
+        "account.login.state",
+        json!({ "state": state, "reason": reason, "code": code }),
+    );
+}
+
+/// 只有仍是当前流程时才清空 pending 并广播最终状态。
+fn finish_login(
+    handles: &LoginHandles,
+    key: &LoginKey,
+    state: LoginState,
+    reason: Option<&str>,
+    code: Option<LoginErrorCode>,
+) {
+    if !login_is_current(&handles.pending, key) {
+        return;
+    }
+    *handles.pending.lock() = None;
+    publish_login_state_event(&handles.events, state, reason, code);
+}
+
+fn fail_login(handles: &LoginHandles, key: &LoginKey, failure: LoginFailure) {
+    log::warn!(
+        "[account] 登录失败（{:?}）：{}",
+        failure.code,
+        failure.detail
+    );
+    finish_login(
+        handles,
+        key,
+        LoginState::Failed,
+        Some(&failure.detail),
+        Some(failure.code),
+    );
+}
+
+/// 登录流程还没建立 pending 时的启动失败（例如设备码接口不可达）。
+fn fail_start(handles: &LoginHandles, failure: LoginFailure) {
+    log::warn!(
+        "[account] 登录启动失败（{:?}）：{}",
+        failure.code,
+        failure.detail
+    );
+    publish_login_state_event(
+        &handles.events,
+        LoginState::Failed,
+        Some(&failure.detail),
+        Some(failure.code),
+    );
+}
+
+async fn send_form(
+    client: &Client,
+    url: &str,
+    form: &[(&str, &str)],
+) -> reqwest::Result<reqwest::Response> {
+    client.post(url).form(form).send().await
+}
+
+/// 认证请求：代理失败时用直连客户端重试一次。
+async fn post_form_with_fallback(
+    handles: &LoginHandles,
+    url: &str,
+    form: &[(&str, &str)],
+) -> Result<reqwest::Response, LoginFailure> {
+    match send_form(&handles.client, url, form).await {
+        Ok(response) => Ok(response),
+        Err(error) if is_transport_error(&error) => {
+            if let Some(direct) = &handles.direct {
+                log::warn!("[account] 认证请求代理失败，回退直连: {error}");
+                return send_form(direct, url, form)
+                    .await
+                    .map_err(|error| classify_transport(&error, true));
+            }
+            Err(classify_transport(&error, false))
+        }
+        Err(error) => Err(classify_transport(&error, false)),
+    }
+}
+
+/// 一次性认证请求：瞬时传输错误最多重试 3 次（2s / 4s / 8s）。
+async fn post_form_with_retry(
+    handles: &LoginHandles,
+    url: &str,
+    form: &[(&str, &str)],
+) -> Result<reqwest::Response, LoginFailure> {
+    let mut attempt = 0u32;
+    loop {
+        match post_form_with_fallback(handles, url, form).await {
+            Ok(response) => return Ok(response),
+            Err(failure) if failure.transient() && attempt < 3 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+fn is_transport_error(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_timeout() || error.is_request()
+}
+
+fn classify_transport(error: &reqwest::Error, fallback_used: bool) -> LoginFailure {
+    if error.is_timeout() {
+        LoginFailure::new(LoginErrorCode::Timeout, error.to_string())
+    } else if fallback_used {
+        // 代理与直连都失败：优先提示代理不可用，用户可以直接关闭代理排查。
+        LoginFailure::new(LoginErrorCode::Proxy, error.to_string())
+    } else {
+        LoginFailure::new(LoginErrorCode::Network, error.to_string())
+    }
+}
+
+fn classify_oauth(error: &str, description: Option<&str>) -> LoginFailure {
+    let code = match error {
+        "access_denied" | "authorization_declined" => LoginErrorCode::Declined,
+        "expired_token" | "invalid_grant" => LoginErrorCode::Expired,
+        "bad_verification_code" => LoginErrorCode::InvalidCode,
+        "invalid_client" | "unauthorized_client" => LoginErrorCode::Config,
+        "temporarily_unavailable" => LoginErrorCode::Server,
+        _ => LoginErrorCode::Unknown,
+    };
+    let detail = match description.filter(|value| !value.trim().is_empty()) {
+        Some(description) => format!("{error}: {description}"),
+        None => error.to_string(),
+    };
+    LoginFailure::new(code, detail)
 }
 
 /// 把一次性代码补进授权链接。
@@ -1220,17 +1808,6 @@ fn encode_query_component(value: &str) -> String {
         }
     }
     encoded
-}
-
-/// 结束登录流程：清空进行中标记并广播最终状态。
-fn finish_login(
-    events: &EventBus,
-    pending: &Arc<Mutex<Option<PendingLogin>>>,
-    state: LoginState,
-    reason: Option<&str>,
-) {
-    *pending.lock() = None;
-    events.publish("account.login.state", json!({ "state": state, "reason": reason }));
 }
 
 /// WAM 票据换 XBL User Token。

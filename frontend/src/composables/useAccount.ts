@@ -7,6 +7,7 @@ import { readonly, ref } from "vue";
 
 import {
   accountBeginLogin,
+  accountBeginWebLogin,
   accountCancelLogin,
   accountCurrent,
   accountList,
@@ -18,6 +19,7 @@ import {
   accountWamSignIn,
   type AccountInfo,
   type DeviceCodeInfo,
+  type LoginErrorCode,
   type LoginState,
 } from "../api/account";
 import {
@@ -32,10 +34,17 @@ import { showToast } from "./useToast";
 const account = ref<AccountInfo | null>(null);
 const accounts = ref<AccountInfo[]>([]);
 const loginWaiting = ref(false);
+/** 登录弹窗阶段：选择验证方式 → 设备码 / 内置登录 → 结果。 */
+export type LoginPhase = "idle" | "choose" | "device" | "web" | "done" | "failed";
+const loginPhase = ref<LoginPhase>("idle");
 /** 设备码登录阶段；`idle` 表示当前没有设备码流程。 */
 const loginState = ref<LoginState | "idle">("idle");
-/** 登录失败/取消时后端给出的原因。 */
+/** 登录失败/取消时后端给出的原因（仅用于日志与兜底展示）。 */
 const loginReason = ref<string | null>(null);
+/** 面向界面的错误码；优先于 reason 展示。 */
+const loginErrorCode = ref<LoginErrorCode | null>(null);
+/** 最近一次选择的登录方式，用于失败后原路重试。 */
+const lastLoginMethod = ref<"device" | "web" | null>(null);
 const deviceCode = ref<DeviceCodeInfo | null>(null);
 const profileMismatch = ref<ProfileMismatch | null>(null);
 
@@ -54,7 +63,9 @@ function scheduleLoginDismiss() {
   loginDismissTimer = setTimeout(() => {
     deviceCode.value = null;
     loginState.value = "idle";
+    loginPhase.value = "idle";
     loginReason.value = null;
+    loginErrorCode.value = null;
     loginDismissTimer = undefined;
   }, 1500);
 }
@@ -107,28 +118,35 @@ export async function initAccount(): Promise<void> {
       profileMismatch.value = payload;
       showToast(t("account.profile_mismatch_toast"), "error", 8000);
     }),
-    onAccountLoginState((state, reason) => {
+    onAccountLoginState((state, reason, code) => {
       loginState.value = state;
       loginReason.value = reason;
+      loginErrorCode.value = code;
       // authorized 仍在流程中：浏览器已确认，正在换取 Xbox 票据。
       if (state === "waiting" || state === "authorized") {
         clearLoginDismissTimer();
         loginWaiting.value = true;
         return;
       }
+      const wasOpen = loginPhase.value !== "idle";
       loginWaiting.value = false;
-      // 失败时保留设备码，让安卓登录弹层能展示失败原因并直接重试；成功时
-      // 短暂展示成功状态，取消则立即关闭。
       if (state === "done") {
+        loginPhase.value = "done";
         scheduleLoginDismiss();
-      } else {
-        clearLoginDismissTimer();
+        return;
       }
       if (state === "cancelled") {
         deviceCode.value = null;
+        loginPhase.value = "idle";
+        return;
       }
-      if (state === "failed") {
-        showToast(reason ?? t("account.login_status_failed"), "error");
+      // 失败时保留弹窗，让用户看到错误码对应的文案并直接重试。
+      loginPhase.value = "failed";
+      if (!wasOpen) {
+        showToast(
+          t(code ? `account.login_error_${code}` : "account.login_status_failed"),
+          "error",
+        );
       }
     }),
   ]);
@@ -139,24 +157,99 @@ export async function initAccount(): Promise<void> {
 export function useAccount() {
   const { t } = useI18n();
 
-  async function beginLogin() {
+  function resetLogin() {
+    clearLoginDismissTimer();
+    loginWaiting.value = false;
+    deviceCode.value = null;
+    loginState.value = "idle";
+    loginPhase.value = "idle";
+    loginReason.value = null;
+    loginErrorCode.value = null;
+  }
+
+  /**
+   * 打开登录弹窗：只展示验证方式，不发起任何网络请求，也不打开浏览器。
+   */
+  function openLogin() {
     if (loginWaiting.value) return;
+    resetLogin();
+    lastLoginMethod.value = null;
+    loginPhase.value = "choose";
+  }
+
+  /** 系统浏览器方式：先取设备码，用户点击后才打开浏览器。 */
+  async function startDeviceLogin() {
+    if (loginWaiting.value) return;
+    lastLoginMethod.value = "device";
+    loginPhase.value = "device";
+    loginState.value = "waiting";
+    loginReason.value = null;
+    loginErrorCode.value = null;
     try {
-      loginState.value = "waiting";
-      loginReason.value = null;
       const info = await accountBeginLogin();
+      // 请求返回前用户已关闭弹层：撤销刚建立的流程，避免后台任务残留。
+      if (loginPhase.value !== "device") {
+        void cancelLogin();
+        return;
+      }
       loginWaiting.value = true;
-      // 浏览器可能被系统拦截；把用户码留在界面里，用户仍可手动打开授权页。
       deviceCode.value = info;
-      showToast(t("account.login_begin_hint"), "info", 6000);
-    } catch (e) {
-      loginState.value = "idle";
-      deviceCode.value = null;
-      showToast(String(e), "error");
+      showToast(t("account.login_code_ready"), "info", 6000);
+    } catch (error) {
+      if (loginPhase.value !== "device") return;
+      loginWaiting.value = false;
+      loginPhase.value = "failed";
+      loginErrorCode.value = loginErrorCode.value ?? "unknown";
+      console.warn("[account] begin device login failed", error);
     }
   }
 
-  /** 取消当前设备码登录；无论后端流程是否已结束都关闭界面。 */
+  /** 内置登录方式：后端生成授权链接并打开应用内 WebView。 */
+  async function startWebLogin() {
+    if (loginWaiting.value) return;
+    lastLoginMethod.value = "web";
+    loginPhase.value = "web";
+    loginState.value = "waiting";
+    loginReason.value = null;
+    loginErrorCode.value = null;
+    try {
+      await accountBeginWebLogin();
+      // 请求返回前用户已关闭弹层：撤销刚建立的流程，避免后台任务残留。
+      if (loginPhase.value !== "web") {
+        void cancelLogin();
+        return;
+      }
+      loginWaiting.value = true;
+    } catch (error) {
+      if (loginPhase.value !== "web") return;
+      loginWaiting.value = false;
+      loginPhase.value = "failed";
+      loginErrorCode.value = loginErrorCode.value ?? "unknown";
+      console.warn("[account] begin web login failed", error);
+    }
+  }
+
+  /** 失败后按上一次选择的方式重试；先清掉可能残留的后端流程。 */
+  async function retryLogin() {
+    const method = lastLoginMethod.value;
+    await cancelLogin();
+    if (method === "web") await startWebLogin();
+    else await startDeviceLogin();
+  }
+
+  /** 内置登录失败时一键切到系统浏览器。 */
+  async function switchToDeviceLogin() {
+    await cancelLogin();
+    await startDeviceLogin();
+  }
+
+  /** 设备码阶段改用内置登录：先撤销设备码流程，避免两个流程互斥冲突。 */
+  async function switchToWebLogin() {
+    await cancelLogin();
+    await startWebLogin();
+  }
+
+  /** 取消当前登录；无论后端流程是否已结束都关闭弹窗。 */
   async function cancelLogin() {
     try {
       await accountCancelLogin();
@@ -164,29 +257,24 @@ export function useAccount() {
       // 取消是幂等操作：流程可能已经成功或失败，不应因此阻止用户关闭弹层。
       console.warn("[account] cancel login failed", error);
     }
-    clearLoginDismissTimer();
-    loginWaiting.value = false;
-    deviceCode.value = null;
-    loginState.value = "idle";
-    loginReason.value = null;
+    resetLogin();
+    lastLoginMethod.value = null;
   }
 
-  /** 重新打开授权页；`inApp` 为 true 时在应用内 WebView 打开。 */
+  /** 重新打开设备码授权页；`inApp` 为 true 时在应用内 WebView 打开。 */
   async function openLoginPage(inApp: boolean) {
     try {
       await accountOpenLoginPage(inApp);
-    } catch (e) {
-      showToast(String(e).replace(/^Error:\s*/, ""), "error");
+    } catch (error) {
+      console.warn("[account] open login page failed", error);
+      showToast(t("account.login_open_browser_failed"), "error");
     }
   }
 
   /** 关闭已结束的登录弹层；流程仍在进行时必须先取消。 */
   function dismissLogin() {
     if (loginWaiting.value) return;
-    clearLoginDismissTimer();
-    deviceCode.value = null;
-    loginState.value = "idle";
-    loginReason.value = null;
+    resetLogin();
   }
 
   /**
@@ -243,14 +331,22 @@ async function beginWamSignIn() {
     account: readonly(account),
     accounts: readonly(accounts),
     loginWaiting: readonly(loginWaiting),
+    loginPhase: readonly(loginPhase),
     loginState: readonly(loginState),
     loginReason: readonly(loginReason),
+    loginErrorCode: readonly(loginErrorCode),
+    lastLoginMethod: readonly(lastLoginMethod),
     deviceCode: readonly(deviceCode),
     profileMismatch: readonly(profileMismatch),
     clearProfileMismatch: () => {
       profileMismatch.value = null;
     },
-    beginLogin,
+    openLogin,
+    startDeviceLogin,
+    startWebLogin,
+    retryLogin,
+    switchToDeviceLogin,
+    switchToWebLogin,
     cancelLogin,
     openLoginPage,
     dismissLogin,

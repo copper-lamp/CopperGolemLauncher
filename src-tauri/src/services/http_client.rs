@@ -16,6 +16,17 @@ pub fn build_client(timeout: Duration) -> Client {
         .expect("failed to build reqwest client")
 }
 
+/// 构建不走代理的直连客户端，用于代理不可达时的认证回退。
+pub fn direct_client(timeout: Duration) -> Client {
+    Client::builder()
+        .timeout(timeout)
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .user_agent(concat!("copper-golem/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("failed to build direct reqwest client")
+}
+
 /// 把 Windows 系统代理注入环境变量，供读环境变量的下游（子进程、系统组件）一并生效。
 /// 仅当未显式配置环境变量代理时注入，避免覆盖用户显式设置。应在启动早期、单线程阶段调用。
 ///

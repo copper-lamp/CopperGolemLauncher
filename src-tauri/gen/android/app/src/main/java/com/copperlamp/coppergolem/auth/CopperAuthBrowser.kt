@@ -36,11 +36,21 @@ object CopperAuthBrowser {
         openInApp(host, url)
     }
 
-    fun openInApp(host: Activity, url: String) {
-        host.startActivity(
-            Intent(host, CopperAuthWebActivity::class.java)
-                .putExtra(CopperAuthWebActivity.EXTRA_URL, url)
-        )
+    fun openInApp(
+        host: Activity,
+        url: String,
+        redirectUri: String? = null,
+        resultFile: String? = null,
+    ) {
+        val intent = Intent(host, CopperAuthWebActivity::class.java)
+            .putExtra(CopperAuthWebActivity.EXTRA_URL, url)
+        if (!redirectUri.isNullOrBlank()) {
+            intent.putExtra(CopperAuthWebActivity.EXTRA_REDIRECT_URI, redirectUri)
+        }
+        if (!resultFile.isNullOrBlank()) {
+            intent.putExtra(CopperAuthWebActivity.EXTRA_RESULT_FILE, resultFile)
+        }
+        host.startActivity(intent)
     }
 
     private fun openCustomTab(host: Activity, url: String): Boolean {

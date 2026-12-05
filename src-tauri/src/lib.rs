@@ -499,6 +499,7 @@ pub fn run() {
             commands::account::account_select,
             commands::account::account_remove,
             commands::account::account_begin_login,
+            commands::account::account_begin_web_login,
             commands::account::account_open_login_page,
             commands::account::account_cancel_login,
             commands::account::account_wam_sign_in,

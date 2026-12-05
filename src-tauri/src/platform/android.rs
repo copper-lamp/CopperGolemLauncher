@@ -198,6 +198,68 @@ pub fn open_auth_url(_url: &str, _in_app: bool) -> Result<(), KernelError> {
     Err(KernelError::Config("当前平台不支持应用内授权页".into()))
 }
 
+/// 内置授权码登录的结果文件，相对数据目录。
+///
+/// Android WebView 把重定向 URL（或错误码）写入该文件，Rust 侧轮询读取。
+/// 与 `game_exit.json` 使用同一套 Activity → Rust 邮箱模式，避免反向 JNI。
+pub const AUTH_WEB_RESULT_FILE: &str = "auth_web_result.json";
+
+/// 打开内置授权码登录页。
+///
+/// 与设备码授权页不同，这个页面需要把最终重定向 URL 写回结果文件，供 Rust
+/// 校验 state 并换取令牌。
+#[cfg(target_os = "android")]
+pub fn open_auth_web(
+    url: &str,
+    redirect_uri: &str,
+    result_file: &str,
+) -> Result<(), KernelError> {
+    if !url.starts_with("https://") || !redirect_uri.starts_with("https://") {
+        return Err(KernelError::InvalidArgument("授权链接必须使用 HTTPS".into()));
+    }
+    let vm = ANDROID_VM
+        .get()
+        .ok_or_else(|| KernelError::Config("Android Java 虚拟机尚未就绪".into()))?;
+    let bridge = ANDROID_BRIDGE
+        .get()
+        .ok_or_else(|| KernelError::Config("Android 登录桥尚未注册".into()))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|error| KernelError::Config(format!("连接 Android 登录界面失败: {error}")))?;
+    let url_value = env
+        .new_string(url)
+        .map_err(|error| KernelError::Config(format!("创建 Android 授权链接失败: {error}")))?;
+    let redirect_value = env
+        .new_string(redirect_uri)
+        .map_err(|error| KernelError::Config(format!("创建 Android 重定向地址失败: {error}")))?;
+    let result_value = env
+        .new_string(result_file)
+        .map_err(|error| KernelError::Config(format!("创建 Android 登录结果路径失败: {error}")))?;
+    let args = [
+        JValue::Object(&url_value),
+        JValue::Object(&redirect_value),
+        JValue::Object(&result_value),
+    ];
+    env.call_static_method(
+        bridge,
+        "openWebLogin",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        &args,
+    )
+    .map_err(|error| KernelError::Config(format!("请求 Android 打开内置登录页失败: {error}")))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub fn open_auth_web(
+    _url: &str,
+    _redirect_uri: &str,
+    _result_file: &str,
+) -> Result<(), KernelError> {
+    Err(KernelError::Config("当前平台不支持内置登录页".into()))
+}
+
 /// Ask the Java host to start an instance.
 ///
 /// `version_name` is passed through because the native library load order is

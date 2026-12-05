@@ -79,10 +79,23 @@ object CopperGameHostBridge {
         launchOnUi { host -> CopperAuthBrowser.open(host, url) }
     }
 
-    /** 跳过外部浏览器，直接在应用内 WebView 打开授权页。 */
+    /** 跳过外部浏览器，直接在应用内 WebView 打开设备码授权页。 */
     @JvmStatic
     fun openAuthUrlInApp(url: String) {
         launchOnUi { host -> CopperAuthBrowser.openInApp(host, url) }
+    }
+
+    /**
+     * 打开内置授权码登录页。
+     *
+     * WebView 命中 [redirectUri] 时，把完整回调写入 [resultFile]，由 Rust 校验
+     * state 并换取令牌；Kotlin 不接触任何令牌。
+     */
+    @JvmStatic
+    fun openWebLogin(url: String, redirectUri: String, resultFile: String) {
+        launchOnUi { host ->
+            CopperAuthBrowser.openInApp(host, url, redirectUri, resultFile)
+        }
     }
 
     /**

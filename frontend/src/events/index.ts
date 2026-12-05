@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 
 import type { DownloadTask } from "../api/download";
-import type { AccountInfo, LoginState } from "../api/account";
+import type { AccountInfo, LoginErrorCode, LoginState } from "../api/account";
 import type { UpdateStatus } from "../api/updater";
 import type { JsonValue } from "../api/types";
 import type { ClientInjectResult } from "../api/home";
@@ -31,11 +31,18 @@ export function onDownload(
 
 /** 订阅账户登录流程状态。 */
 export function onAccountLoginState(
-  handler: (state: LoginState, reason: string | null) => void,
+  handler: (
+    state: LoginState,
+    reason: string | null,
+    code: LoginErrorCode | null
+  ) => void,
 ): Promise<Unlisten> {
-  return listen<{ state: LoginState; reason: string | null }>(
-    "account-login-state",
-    (e) => handler(e.payload.state, e.payload.reason),
+  return listen<{
+    state: LoginState;
+    reason: string | null;
+    code: LoginErrorCode | null;
+  }>("account-login-state", (e) =>
+    handler(e.payload.state, e.payload.reason, e.payload.code ?? null),
   );
 }
 

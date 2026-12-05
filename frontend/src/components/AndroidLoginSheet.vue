@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   AlertCircle,
+  AppWindow,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -22,24 +23,41 @@ import { useI18n } from "../i18n";
 
 const { t } = useI18n();
 const {
-  beginLogin,
   cancelLogin,
   deviceCode,
   dismissLogin,
-  loginReason,
+  lastLoginMethod,
+  loginErrorCode,
+  loginPhase,
   loginState,
   loginWaiting,
   openLoginPage,
+  retryLogin,
+  startDeviceLogin,
+  startWebLogin,
+  switchToDeviceLogin,
+  switchToWebLogin,
 } = useAccount();
 
-const visible = computed(
-  () => deviceCode.value !== null && loginState.value !== "idle",
-);
+const visible = computed(() => loginPhase.value !== "idle");
+const choosing = computed(() => loginPhase.value === "choose");
+const device = computed(() => loginPhase.value === "device");
+const web = computed(() => loginPhase.value === "web");
+const done = computed(() => loginPhase.value === "done");
+const failed = computed(() => loginPhase.value === "failed");
 const waiting = computed(() => loginState.value === "waiting");
 const authorized = computed(() => loginState.value === "authorized");
 const inProgress = computed(() => waiting.value || authorized.value);
-const failed = computed(() => loginState.value === "failed");
-const done = computed(() => loginState.value === "done");
+const webFallback = computed(
+  () =>
+    lastLoginMethod.value === "web" ||
+    Boolean(loginErrorCode.value?.startsWith("web_")),
+);
+const errorText = computed(() =>
+  loginErrorCode.value
+    ? t(`account.login_error_${loginErrorCode.value}`)
+    : t("account.login_status_failed"),
+);
 
 const now = ref(Date.now());
 const expiresAt = ref(0);
@@ -76,7 +94,7 @@ watch(
 );
 
 watch(loginState, (state) => {
-  if (state === "waiting") startTimer();
+  if (state === "waiting" && device.value) startTimer();
   else stopTimer();
 });
 
@@ -96,6 +114,8 @@ const statusText = computed(() => {
   if (done.value) return t("account.login_status_done");
   if (failed.value) return t("account.login_status_failed");
   if (authorized.value) return t("account.login_status_authorized");
+  if (web.value) return t("account.login_web_waiting");
+  if (choosing.value) return t("account.login_choose_status");
   return t("account.login_status_waiting");
 });
 
@@ -114,10 +134,6 @@ async function reopenBrowser() {
   await openLoginPage(false);
 }
 
-async function openInApp() {
-  await openLoginPage(true);
-}
-
 async function cancel() {
   await cancelLogin();
 }
@@ -132,8 +148,15 @@ function closeSheet() {
 
 async function retry() {
   if (loginWaiting.value) return;
-  dismissLogin();
-  await beginLogin();
+  await retryLogin();
+}
+
+async function useWebLogin() {
+  await switchToWebLogin();
+}
+
+async function useBrowserLogin() {
+  await switchToDeviceLogin();
 }
 </script>
 
@@ -157,10 +180,24 @@ async function retry() {
           <header class="login-sheet__head">
             <div class="login-sheet__heading">
               <strong>{{ t("account.login_sheet_title") }}</strong>
-              <span class="login-sheet__status" :class="`login-sheet__status--${loginState}`">
-                <LoaderCircle v-if="inProgress" :size="13" class="spin" />
+              <span
+                class="login-sheet__status"
+                :class="
+                  done
+                    ? 'login-sheet__status--done'
+                    : failed
+                      ? 'login-sheet__status--failed'
+                      : ''
+                "
+              >
+                <LoaderCircle
+                  v-if="inProgress || choosing"
+                  :size="13"
+                  class="spin"
+                />
                 <CheckCircle2 v-else-if="done" :size="13" />
-                <AlertCircle v-else :size="13" />
+                <AlertCircle v-else-if="failed" :size="13" />
+                <Globe v-else :size="13" />
                 {{ statusText }}
               </span>
             </div>
@@ -174,49 +211,74 @@ async function retry() {
             </button>
           </header>
 
-          <p class="login-sheet__hint">{{ t("account.login_sheet_hint") }}</p>
-          <p v-if="failed && loginReason" class="login-sheet__error" role="alert">
-            {{ loginReason }}
-          </p>
-
-          <div class="login-sheet__code-block">
-            <span class="login-sheet__code-label">{{ t("account.login_code_hint") }}</span>
-            <button class="login-sheet__code" type="button" @click="copyCode">
-              {{ deviceCode?.user_code }}
-            </button>
-            <div class="login-sheet__meta">
-              <span v-if="waiting">
-                {{
-                  expired
-                    ? t("account.login_expired")
-                    : t("account.login_expires_in", { time: countdown })
-                }}
-              </span>
-              <span v-else-if="failed">{{ t("account.login_try_again") }}</span>
-              <span class="login-sheet__copy-hint">
-                <Copy :size="12" />
-                {{ t("account.login_copy_code") }}
-              </span>
+          <!-- 第一步：选择验证方式。不发起网络请求，也不打开浏览器。 -->
+          <template v-if="choosing">
+            <p class="login-sheet__hint">{{ t("account.login_choose_hint") }}</p>
+            <div class="login-sheet__methods">
+              <button
+                class="login-sheet__method"
+                type="button"
+                @click="startDeviceLogin"
+              >
+                <span class="login-sheet__method-icon"><Globe :size="20" /></span>
+                <span class="login-sheet__method-copy">
+                  <strong>{{ t("account.login_method_browser") }}</strong>
+                  <span>{{ t("account.login_method_browser_hint") }}</span>
+                </span>
+              </button>
+              <button
+                class="login-sheet__method"
+                type="button"
+                @click="startWebLogin"
+              >
+                <span class="login-sheet__method-icon">
+                  <AppWindow :size="20" />
+                </span>
+                <span class="login-sheet__method-copy">
+                  <strong>{{ t("account.login_method_in_app") }}</strong>
+                  <span>{{ t("account.login_method_in_app_hint") }}</span>
+                </span>
+              </button>
             </div>
-          </div>
+            <p class="login-sheet__hint login-sheet__hint--muted">
+              {{ t("account.login_method_passkey_hint") }}
+            </p>
+          </template>
 
-          <div v-if="waiting || failed" class="login-sheet__actions">
-            <button
-              v-if="failed"
-              class="login-sheet__button login-sheet__button--primary"
-              type="button"
-              :disabled="loginWaiting"
-              @click="retry"
-            >
-              <LoaderCircle v-if="loginWaiting" :size="16" class="spin" />
-              <ExternalLink v-else :size="16" />
-              <span>{{ t("account.login_retry") }}</span>
-            </button>
-            <template v-else>
+          <!-- 系统浏览器 / 设备码 -->
+          <template v-else-if="device">
+            <p class="login-sheet__hint">{{ t("account.login_device_hint") }}</p>
+            <div v-if="deviceCode" class="login-sheet__code-block">
+              <span class="login-sheet__code-label">
+                {{ t("account.login_code_hint") }}
+              </span>
+              <button class="login-sheet__code" type="button" @click="copyCode">
+                {{ deviceCode.user_code }}
+              </button>
+              <div class="login-sheet__meta">
+                <span v-if="waiting">
+                  {{
+                    expired
+                      ? t("account.login_expired")
+                      : t("account.login_expires_in", { time: countdown })
+                  }}
+                </span>
+                <span v-else-if="failed">{{ t("account.login_try_again") }}</span>
+                <span class="login-sheet__copy-hint">
+                  <Copy :size="12" />
+                  {{ t("account.login_copy_code") }}
+                </span>
+              </div>
+            </div>
+            <div v-else class="login-sheet__web-status">
+              <LoaderCircle :size="18" class="spin" />
+              <span>{{ t("account.login_code_loading") }}</span>
+            </div>
+            <div class="login-sheet__actions">
               <button
                 class="login-sheet__button login-sheet__button--primary"
                 type="button"
-                :disabled="expired"
+                :disabled="!deviceCode || expired"
                 @click="reopenBrowser"
               >
                 <ExternalLink :size="16" />
@@ -226,15 +288,82 @@ async function retry() {
                 class="login-sheet__button"
                 type="button"
                 :disabled="expired"
-                @click="openInApp"
+                @click="useWebLogin"
+              >
+                <AppWindow :size="16" />
+                <span>{{ t("account.login_use_in_app") }}</span>
+              </button>
+            </div>
+          </template>
+
+          <!-- 内置登录 -->
+          <template v-else-if="web">
+            <p class="login-sheet__hint">{{ t("account.login_web_hint") }}</p>
+            <div class="login-sheet__web-status">
+              <LoaderCircle v-if="inProgress" :size="18" class="spin" />
+              <CheckCircle2 v-else-if="authorized" :size="18" />
+              <span>
+                {{
+                  authorized
+                    ? t("account.login_status_authorized")
+                    : t("account.login_web_waiting")
+                }}
+              </span>
+            </div>
+            <div class="login-sheet__actions">
+              <button
+                class="login-sheet__button"
+                type="button"
+                @click="useBrowserLogin"
               >
                 <Globe :size="16" />
-                <span>{{ t("account.login_open_in_app") }}</span>
+                <span>{{ t("account.login_switch_browser") }}</span>
               </button>
-            </template>
-          </div>
+            </div>
+          </template>
 
-          <button v-if="!done" class="login-sheet__cancel" type="button" @click="closeSheet">
+          <!-- 结果 -->
+          <template v-else-if="done">
+            <p class="login-sheet__hint login-sheet__hint--success">
+              {{ t("account.login_status_done") }}
+            </p>
+          </template>
+          <template v-else-if="failed">
+            <p
+              class="login-sheet__hint login-sheet__hint--error"
+              role="alert"
+            >
+              {{ errorText }}
+            </p>
+            <div class="login-sheet__actions">
+              <button
+                class="login-sheet__button login-sheet__button--primary"
+                type="button"
+                :disabled="loginWaiting"
+                @click="retry"
+              >
+                <ExternalLink :size="16" />
+                <span>{{ t("account.login_retry") }}</span>
+              </button>
+              <button
+                v-if="webFallback"
+                class="login-sheet__button"
+                type="button"
+                :disabled="loginWaiting"
+                @click="useBrowserLogin"
+              >
+                <Globe :size="16" />
+                <span>{{ t("account.login_switch_browser") }}</span>
+              </button>
+            </div>
+          </template>
+
+          <button
+            v-if="!done"
+            class="login-sheet__cancel"
+            type="button"
+            @click="closeSheet"
+          >
             <X :size="16" />
             <span>{{ t("account.login_cancel") }}</span>
           </button>
@@ -323,6 +452,78 @@ async function retry() {
   color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-xs);
   line-height: 1.55;
+}
+.login-sheet__hint--muted {
+  color: var(--copper-text-disabled);
+}
+.login-sheet__hint--error {
+  color: var(--copper-danger);
+}
+.login-sheet__hint--success {
+  color: var(--copper-success);
+}
+.login-sheet__methods {
+  display: flex;
+  flex-direction: column;
+  gap: var(--copper-space-2);
+  margin-top: var(--copper-space-3);
+}
+.login-sheet__method {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--copper-space-3);
+  width: 100%;
+  padding: var(--copper-space-3);
+  border: 0;
+  border-radius: var(--copper-radius-md);
+  background: var(--copper-surface-2);
+  color: var(--copper-text);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--copper-shadow-raised);
+}
+.login-sheet__method:hover {
+  background: var(--copper-surface-3);
+}
+.login-sheet__method:active {
+  box-shadow: var(--copper-shadow-inset);
+}
+.login-sheet__method-icon {
+  display: grid;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: var(--copper-radius-sm);
+  background: var(--copper-surface);
+  color: var(--copper-text-secondary);
+}
+.login-sheet__method-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.login-sheet__method-copy strong {
+  font-size: var(--copper-font-size-sm);
+  font-weight: 600;
+}
+.login-sheet__method-copy span {
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+  line-height: 1.5;
+}
+.login-sheet__web-status {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-2);
+  margin-top: var(--copper-space-3);
+  padding: var(--copper-space-3);
+  border-radius: var(--copper-radius-md);
+  background: var(--copper-surface-2);
+  box-shadow: var(--copper-shadow-inset);
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-sm);
 }
 .login-sheet__error {
   margin: var(--copper-space-2) 0 0;

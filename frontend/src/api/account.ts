@@ -34,6 +34,28 @@ export interface DeviceCodeInfo {
 /** 登录流程状态。 */
 export type LoginState = "waiting" | "authorized" | "done" | "failed" | "cancelled";
 
+/** 面向界面的登录错误码；技术原因只写日志。 */
+export type LoginErrorCode =
+  | "network"
+  | "timeout"
+  | "proxy"
+  | "declined"
+  | "expired"
+  | "invalid_code"
+  | "config"
+  | "server"
+  | "web_network"
+  | "web_ssl"
+  | "web_blocked"
+  | "web_passkey"
+  | "unknown";
+
+/** 内置登录的授权信息。 */
+export interface WebLoginInfo {
+  authorize_url: string;
+  redirect_uri: string;
+}
+
 /** 当前启动账户。 */
 export function accountCurrent(): Promise<AccountInfo | null> {
   return call<AccountInfo | null>("account_current");
@@ -54,9 +76,18 @@ export function accountRemove(accountId: string): Promise<void> {
   return call<void>("account_remove", { accountId });
 }
 
-/** 发起设备码登录：返回授权信息，后台自动轮询。 */
+/** 发起设备码登录：返回授权信息，后台自动轮询。不会自动打开浏览器。 */
 export function accountBeginLogin(): Promise<DeviceCodeInfo> {
   return call<DeviceCodeInfo>("account_begin_login");
+}
+
+/**
+ * 发起内置授权码登录：后端生成 state 与授权链接，并打开应用内 WebView。
+ *
+ * 只有 Android 支持；桌面端继续使用 WAM。
+ */
+export function accountBeginWebLogin(): Promise<WebLoginInfo> {
+  return call<WebLoginInfo>("account_begin_web_login");
 }
 
 /**

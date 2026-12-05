@@ -28,7 +28,7 @@ const {
   account,
   accounts,
   loginWaiting,
-  beginLogin,
+  openLogin,
   logout,
   selectAccount,
   removeAccount,
@@ -209,7 +209,7 @@ async function remove(itemId: string, name: string) {
             </li>
           </ul>
           <p v-else class="android-account__hint">{{ t("account.android.empty") }}</p>
-          <button class="android-account__action android-account__action--primary" :disabled="loginWaiting" @click="beginLogin">
+          <button class="android-account__action android-account__action--primary" :disabled="loginWaiting" @click="openLogin">
             <LoaderCircle v-if="loginWaiting" :size="16" class="spin" />
             <Plus v-else :size="16" />
             <span>{{ t("account.android.add_account") }}</span>
