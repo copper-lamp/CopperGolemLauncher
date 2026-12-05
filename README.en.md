@@ -7,7 +7,7 @@
   <p>A modern, modular launcher for Minecraft Bedrock — bringing versions, accounts, and game content together in one clean, fast entry point.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.0.7--pre-4c8bf5?style=flat-square" alt="release v0.0.7 pre-release">
+    <img src="https://img.shields.io/badge/release-0.0.9--pre-4c8bf5?style=flat-square" alt="release v0.0.9 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License"></a>
   </p>
@@ -64,8 +64,8 @@ CopperGolem follows semantic versioning. Current release status:
 
 | Platform | Version | Status |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock | `0.0.7` | Pre-release (closed beta, NSIS installer) |
-| Android arm64 · Minecraft Bedrock | `0.0.7` | Pre-release (closed-beta APK attached to the release, debug-signed) |
+| Windows x64 · Minecraft Bedrock | `0.0.9` | Pre-release (closed beta, NSIS / MSI installer) |
+| Android arm64 · Minecraft Bedrock | `0.0.9` | Pre-release (closed-beta APK attached to the release, debug-signed) |
 
 > [!NOTE]
 > Android is still being adapted; this release ships a closed-beta APK attached to the release. It is signed with a debug keystore committed in the repo so later builds can overwrite it, and the first install requires allowing installs from unknown sources. The CI APK job is enabled again (see the `release` workflow).
@@ -98,7 +98,7 @@ Always get builds from this repository's [Releases](https://github.com/copper-la
 
 ## Status & Roadmap
 
-- **Available now** — core kernel services and a modular desktop shell; game version download and install, isolated instances and launching (including the LeviLamina loader), genuine account sign-in, a content center (CurseForge / LIP / addons), a unified download center, self-update, and external-module import/install/uninstall with restart-based loading.
+- **Available now** — core kernel services and a modular desktop shell; game version download and install, isolated instances and launching (including the LeviLamina loader), genuine account sign-in, a content center (CurseForge / LIP / addons), a unified download center (including loader install jobs), self-update, and external-module import/install/uninstall with restart-based loading.
 - **In progress** — Android support, continued isolation and compatibility hardening for addon modules (Agent / MCP), and ongoing hardening of the download and install pipelines.
 - **Planned** — modpack export and import, more content sources and mirror policies, and a feasibility study for Linux.
 
