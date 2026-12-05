@@ -68,3 +68,53 @@ export function loaderUninstall(instance: string): Promise<LoaderStatus> {
 export function loaderRecover(instance: string): Promise<LoaderStatus> {
   return invoke<LoaderStatus>("loader_recover", { instance });
 }
+
+// ---------------------------------------------------------------- 下载中心任务
+
+/** 加载器安装任务（与后端 `LoaderJob` 同构）。 */
+export interface LoaderJob {
+  id: number;
+  kind: string;
+  instance: string;
+  version: string;
+  force: boolean;
+  state: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
+  /** 当前阶段的 i18n 键（`download.stage.*`）。 */
+  stage: string;
+  progress: number | null;
+  detail: string;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const LOADER_JOB_KIND = "loader_install";
+
+export function loaderJobs(): Promise<LoaderJob[]> {
+  return invoke<LoaderJob[]>("loader_jobs");
+}
+
+/** 投递安装 / 重装 / 升级任务；`force=true` 表示同版本也重新覆盖。 */
+export function loaderJobSubmit(
+  instance: string,
+  version: string,
+  force: boolean,
+): Promise<LoaderJob> {
+  return invoke<LoaderJob>("loader_job_submit", { instance, version, force });
+}
+
+export function loaderJobCancel(id: number): Promise<void> {
+  return invoke<void>("loader_job_cancel", { id });
+}
+
+export function loaderJobRetry(id: number): Promise<LoaderJob> {
+  return invoke<LoaderJob>("loader_job_retry", { id });
+}
+
+export function loaderJobRemove(id: number): Promise<void> {
+  return invoke<void>("loader_job_remove", { id });
+}
+
+export function loaderJobClear(): Promise<void> {
+  return invoke<void>("loader_job_clear");
+}

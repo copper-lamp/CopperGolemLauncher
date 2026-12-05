@@ -21,6 +21,8 @@ use crate::modules::lip::source::{GitRef, PackageSource};
 use crate::modules::lip::{self, Cancel, Environment, LipError, Sink};
 use crate::state::KernelContext;
 
+pub mod job;
+
 /// LeviLamina 的 lip 包引用基址（安装时最后拼 `@<version>`）。
 pub const LEVILAMINA_PACKAGE_REF: &str = "github.com/LiteLDev/LeviLamina#client";
 /// LeviLamina 在 state.json 里的规范化身份（owner/repo 小写）。
@@ -281,21 +283,52 @@ pub async fn versions(
 ///
 /// `package_path` 非空时安装本地包（`.zip` / 目录），否则按 GitHub 版本安装；
 /// 两者都要求清单里存在当前平台的 `client` 条目。
+///
+/// 这是同步入口（调用方等待安装结束）。版本管理卡片走 [`job`] 投递到下载中心，
+/// 复用 [`install_with_sink`] 的同一套安装逻辑。
 pub async fn install(
     kernel: &KernelContext,
     instance: &str,
     version: Option<&str>,
     package_path: Option<&str>,
 ) -> Result<LoaderStatus, KernelError> {
+    let cancel = Cancel::new();
+    let sink = progress_sink(kernel, instance);
+    install_with_sink(kernel, instance, version, package_path, false, &cancel, &sink).await
+}
+
+/// 可注入进度与取消标记的安装入口。
+///
+/// `force=true` 时即使目标版本已经安装也会重新下载并覆盖（用于「重装」）；
+/// 否则已安装的同一版本会被引擎判为无需变更。
+pub async fn install_with_sink(
+    kernel: &KernelContext,
+    instance: &str,
+    version: Option<&str>,
+    package_path: Option<&str>,
+    force: bool,
+    cancel: &Cancel,
+    sink: &Sink,
+) -> Result<LoaderStatus, KernelError> {
     let dir = instance_dir(kernel, instance)?;
     if crate::modules::home::compatibility::is_bound(&dir) {
         return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));
+    }
+    let Some(meta) = VersionMeta::read(&dir) else {
+        return Err(KernelError::InvalidArgument("instance_meta_missing".into()));
+    };
+    if meta.is_uwp() {
+        return Err(KernelError::InvalidArgument("uwp_loader_unsupported".into()));
+    }
+    if crate::modules::home::launch::is_process_running_at_path(
+        &crate::modules::home::launch::game_exe_path(&dir),
+    ) {
+        return Err(KernelError::InvalidArgument("game_running".into()));
     }
     lip::workspace::recover_pending(&dir).map_err(map_lip)?;
 
     let env = environment();
     let engine = engine(kernel)?;
-    let cancel = Cancel::new();
     let source = PackageSource::parse(LEVILAMINA_PACKAGE_REF).map_err(map_lip)?;
 
     let request = match package_path.map(str::trim).filter(|path| !path.is_empty()) {
@@ -321,7 +354,7 @@ pub async fn install(
             // Local packages must carry the same platform entry as remote ones.
             let package = engine
                 .remote
-                .fetch_package(&local, &env, &cancel, None)
+                .fetch_package(&local, &env, cancel, None)
                 .await
                 .map_err(map_lip)?;
             if package.file.entry(&local.variant, &env).is_none() {
@@ -343,7 +376,7 @@ pub async fn install(
                 ));
                 let package = engine
                     .remote
-                    .fetch_package(&probe, &env, &cancel, None)
+                    .fetch_package(&probe, &env, cancel, None)
                     .await
                     .map_err(map_lip)?;
                 if package.file.entry(&probe.variant, &env).is_none() {
@@ -358,7 +391,7 @@ pub async fn install(
                 probe.reference = Some(GitRef::Latest);
                 let package = engine
                     .remote
-                    .fetch_package(&probe, &env, &cancel, None)
+                    .fetch_package(&probe, &env, cancel, None)
                     .await
                     .map_err(map_lip)?;
                 if package.file.entry(&probe.variant, &env).is_none() {
@@ -371,9 +404,8 @@ pub async fn install(
         }
     };
 
-    let sink = progress_sink(kernel, instance);
     let state = engine
-        .install(&dir, &[request], false, true, &sink, &cancel)
+        .install(&dir, &[request], force, true, sink, cancel)
         .await
         .map_err(map_lip)?;
     let installed = current_version(&state);

@@ -36,6 +36,10 @@ pub const DEFAULT_DLL_TYPE: &str = "preload-native";
 pub const DEFAULT_DLL_VERSION: &str = "0.0.0";
 /// 单 DLL 导入的大小上限（防误选超大文件）。
 const MAX_DLL_BYTES: u64 = 64 * 1024 * 1024;
+/// 加载器本体在模组目录里的规范名（文件夹 / 清单 / 入口都可能是这个值）。
+const LEVILAMINA_NAME: &str = "LeviLamina";
+/// 加载器由实例加载器模块管理，模组列表必须对它只读且不可见。
+const LEVILAMINA_MANAGED: &str = "levilamina_managed_by_loader: LeviLamina 由加载器管理，不能在模组列表中修改";
 
 /// 模组清单（与 LeviLauncher `types.ModManifestJson` 一致）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -96,6 +100,38 @@ pub struct ModListResult {
     pub skipped: usize,
 }
 
+/// 是否加载器本体：文件夹、清单名或入口命中都算。
+///
+/// lip 安装的 LeviLamina 通常落在 `mods/LeviLamina`，但用户也可能把它解到别的
+/// 文件夹；只认文件夹名会漏掉后者，导致“屏蔽”形同虚设。
+fn is_levilamina_mod(folder: &str, manifest: &ModManifest) -> bool {
+    folder.trim().eq_ignore_ascii_case(LEVILAMINA_NAME)
+        || manifest.name.trim().eq_ignore_ascii_case(LEVILAMINA_NAME)
+        || manifest.entry.trim().eq_ignore_ascii_case("LeviLamina.dll")
+        || manifest.entry.trim().eq_ignore_ascii_case("LeviLamina.so")
+}
+
+fn is_levilamina_view(view: &ModView) -> bool {
+    view.folder.trim().eq_ignore_ascii_case(LEVILAMINA_NAME)
+        || view.name.trim().eq_ignore_ascii_case(LEVILAMINA_NAME)
+        || view.entry.trim().eq_ignore_ascii_case("LeviLamina.dll")
+        || view.entry.trim().eq_ignore_ascii_case("LeviLamina.so")
+}
+
+/// 任何会改动模组文件的入口都先过这一关。
+fn ensure_mod_manageable(root: &Path, folder: &str) -> Result<PathBuf, KernelError> {
+    if folder.trim().eq_ignore_ascii_case(LEVILAMINA_NAME) {
+        return Err(KernelError::InvalidArgument(LEVILAMINA_MANAGED.into()));
+    }
+    let dir = resolve_mod_dir(root, folder)?;
+    if let Some((manifest, _)) = load_manifest(&dir) {
+        if is_levilamina_mod(folder, &manifest) {
+            return Err(KernelError::InvalidArgument(LEVILAMINA_MANAGED.into()));
+        }
+    }
+    Ok(dir)
+}
+
 // ---------------------------------------------------------------- 上下文绑定层
 
 /// 解析版本的模组目录；`create` 为真时不存在则创建。
@@ -132,6 +168,8 @@ pub fn mods_dir(kernel: &KernelContext, name: &str, create: bool) -> Result<Path
 pub fn list_mods(kernel: &KernelContext, name: &str) -> Result<ModListResult, KernelError> {
     let dir = mods_dir(kernel, name, true)?;
     let mut result = list_mods_at(&dir)?;
+    // 加载器本体由实例加载器管理：列表里隐藏，避免用户把它当普通模组删除。
+    result.mods.retain(|view| !is_levilamina_view(view));
     let records = crate::modules::content_download::records(kernel).unwrap_or_default();
     for view in &mut result.mods {
         let mod_path = Path::new(&view.path);
@@ -149,13 +187,16 @@ pub fn list_mods(kernel: &KernelContext, name: &str) -> Result<ModListResult, Ke
 pub fn list_android_native_modules(kernel: &KernelContext, name: &str) -> Result<ModListResult, KernelError> {
     let root = mods_dir(kernel, name, false)?;
     let mut result = list_mods_at(&root)?;
-    result.mods.retain(|view| is_android_native_module(&root, &view.folder, view.enabled));
+    result.mods.retain(|view| {
+        !is_levilamina_view(view) && is_android_native_module(&root, &view.folder, view.enabled)
+    });
     Ok(result)
 }
 
 /// Toggle or remove only a validated Android preload-native module.
 pub fn set_android_native_module_enabled(kernel: &KernelContext, name: &str, folder: &str, enabled: bool) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    ensure_mod_manageable(&root, folder)?;
     let dir = validate_android_native_module(&root, folder)?;
     let (manifest, current_enabled) = load_manifest(&dir).ok_or_else(|| KernelError::InvalidArgument("Android native module manifest is invalid".into()))?;
     validate_native_entry(&dir, &manifest.entry)?;
@@ -166,6 +207,7 @@ pub fn set_android_native_module_enabled(kernel: &KernelContext, name: &str, fol
 
 pub fn remove_android_native_module(kernel: &KernelContext, name: &str, folder: &str) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    ensure_mod_manageable(&root, folder)?;
     validate_android_native_module(&root, folder)?;
     remove_mod_at(&root, folder)?;
     publish_changed(kernel, name);
@@ -219,6 +261,7 @@ pub fn set_mods_enabled(
     let root = mods_dir(kernel, name, false)?;
     let mut changed = 0usize;
     for folder in folders {
+        ensure_mod_manageable(&root, folder)?;
         set_enabled_at(&root, folder, enabled)?;
         changed += 1;
     }
@@ -237,6 +280,7 @@ pub fn remove_mods(
     let root = mods_dir(kernel, name, false)?;
     let mut removed = 0usize;
     for folder in folders {
+        ensure_mod_manageable(&root, folder)?;
         remove_mod_at(&root, folder)?;
         removed += 1;
     }
@@ -290,6 +334,7 @@ pub fn set_mod_enabled(
     enabled: bool,
 ) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    ensure_mod_manageable(&root, folder)?;
     set_enabled_at(&root, folder, enabled)?;
     publish_changed(kernel, name);
     Ok(())
@@ -298,6 +343,7 @@ pub fn set_mod_enabled(
 /// 删除模组（移除整个模组文件夹）。
 pub fn remove_mod(kernel: &KernelContext, name: &str, folder: &str) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    ensure_mod_manageable(&root, folder)?;
     remove_mod_at(&root, folder)?;
     publish_changed(kernel, name);
     Ok(())
@@ -316,6 +362,7 @@ pub fn save_mod_manifest(
     author: &str,
 ) -> Result<ModView, KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    ensure_mod_manageable(&root, folder)?;
     let view = save_manifest_at(&root, folder, mod_name, entry, version, mod_type, author)?;
     publish_changed(kernel, name);
     Ok(view)

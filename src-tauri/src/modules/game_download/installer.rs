@@ -280,6 +280,75 @@ const INSTALL_PHASES: &[(&str, f64)] = &[
     ("download.stage.install_finalizing", 0.02),
 ];
 
+/// 用户中止的实例：批次与实例安装都要读它，避免任务已结束后批次继续跑成孤儿。
+fn aborts() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static ABORTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    ABORTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// 请求中止某个实例的安装。批次会在下一个实例前跳过它，正在跑的实例会在阶段边界退出。
+pub(crate) fn abort(instance: &str) {
+    aborts().lock().unwrap_or_else(|error| error.into_inner()).insert(instance.to_owned());
+}
+
+fn aborted(instance: &str) -> bool {
+    aborts().lock().unwrap_or_else(|error| error.into_inner()).contains(instance)
+}
+
+fn clear_abort(instance: &str) {
+    aborts().lock().unwrap_or_else(|error| error.into_inner()).remove(instance);
+}
+
+/// 给一次加载器安装挂上中止监听：用户中止时把 LIP 的取消标记打开。
+fn watch_abort(instance: &str) -> (lip::Cancel, tokio::task::JoinHandle<()>) {
+    let cancel = lip::Cancel::new();
+    let watcher = cancel.clone();
+    let watch_instance = instance.to_owned();
+    let guard = tokio::spawn(async move {
+        loop {
+            if aborted(&watch_instance) {
+                watcher.cancel();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
+    (cancel, guard)
+}
+
+/// 进程内的安装阶段快照：实例名 -> (阶段下标, 阶段内进度)。
+fn stage_snapshots() -> &'static std::sync::Mutex<std::collections::HashMap<String, (usize, f64)>> {
+    static SNAPSHOTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (usize, f64)>>> =
+        std::sync::OnceLock::new();
+    SNAPSHOTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 阶段文案快照：实例名 -> 人类可读的细节（例如「下载 12.3 MB / 45.6 MB」）。
+fn stage_texts() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static TEXTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    TEXTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn publish_text(instance: &str, text: &str) {
+    let mut map = stage_texts().lock().unwrap_or_else(|error| error.into_inner());
+    map.insert(instance.to_owned(), text.to_owned());
+}
+
+/// 读取某实例的安装进度：阶段键、整段 0.0~1.0 的完成度、以及阶段细节文案。
+///
+/// 供整合包任务在没有下载任务时也能显示「解包到第几成」「正在装加载器」。
+pub(crate) fn install_progress(instance: &str) -> Option<(String, f64, Option<String>)> {
+    let (index, fraction) = {
+        let map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
+        *map.get(instance)?
+    };
+    let (key, weight) = INSTALL_PHASES.get(index)?;
+    let text = stage_texts().lock().unwrap_or_else(|error| error.into_inner()).get(instance).cloned();
+    Some(((*key).to_owned(), phase_base(index) + weight * fraction.clamp(0.0, 1.0), text))
+}
+
 /// 阶段下标常量（与 [`INSTALL_PHASES`] 一一对应，避免到处写魔数）。
 const PHASE_AUTHORIZING: usize = 0;
 const PHASE_PREPARING: usize = 1;
@@ -305,6 +374,10 @@ fn phase_base(index: usize) -> f64 {
 struct InstallProgress {
     download: Arc<DownloadService>,
     task_id: Option<u64>,
+    /// 当前实例名：用于把阶段与阶段内进度写进可查询快照（无下载任务时也要能看）。
+    instance: Option<String>,
+    /// 当前阶段内部进度 0.0~1.0。
+    fraction: f64,
     /// 当前阶段下标。
     index: usize,
     /// 本批已完成的实例数。
@@ -318,10 +391,25 @@ impl InstallProgress {
         Self {
             download: ctx.download.clone(),
             task_id,
+            instance: None,
+            fraction: 0.0,
             index: PHASE_AUTHORIZING,
             completed: 0,
             total: total.max(1),
         }
+    }
+
+    /// 绑定本次安装的实例名，之后的阶段变化都会写进快照。
+    fn bind(&mut self, instance: &str) {
+        self.instance = Some(instance.to_owned());
+        self.publish_snapshot();
+    }
+
+    /// 把当前阶段与阶段内进度写进进程内快照。
+    fn publish_snapshot(&self) {
+        let Some(instance) = &self.instance else { return };
+        let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
+        map.insert(instance.clone(), (self.index, self.fraction));
     }
 
     /// 把下载任务切到「安装中」并落到首个阶段。
@@ -345,6 +433,8 @@ impl InstallProgress {
             return;
         }
         self.index = index;
+        self.fraction = 0.0;
+        self.publish_snapshot();
         let Some(id) = self.task_id else { return };
         let (key, _) = INSTALL_PHASES[index];
         self.download
@@ -353,6 +443,12 @@ impl InstallProgress {
 
     /// 上报当前阶段的内部进度（0.0~1.0）。
     fn inner(&self, fraction: f64, detail: Option<String>) {
+        let clamped = fraction.clamp(0.0, 1.0);
+        let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(instance) = &self.instance {
+            map.insert(instance.clone(), (self.index, clamped));
+        }
+        drop(map);
         let Some(id) = self.task_id else { return };
         let (key, weight) = INSTALL_PHASES[self.index];
         let value = phase_base(self.index) + weight * fraction.clamp(0.0, 1.0);
@@ -374,9 +470,11 @@ impl InstallProgress {
     ///
     /// 闭包不能借用 `self`，这里复制最小的一组标量与 `Arc<DownloadService>`。
     fn loader_handle(&self) -> Option<LoaderProgress> {
+        // 复用本地整包时没有下载任务；这时仍然要上报，否则加载器阶段在界面上是死的。
         Some(LoaderProgress {
             download: self.download.clone(),
-            task_id: self.task_id?,
+            task_id: self.task_id,
+            instance: self.instance.clone(),
             completed: self.completed,
             total: self.total,
         })
@@ -386,7 +484,8 @@ impl InstallProgress {
 /// 加载器安装阶段的上报句柄（由 [`InstallProgress::loader_handle`] 生成）。
 struct LoaderProgress {
     download: Arc<DownloadService>,
-    task_id: u64,
+    task_id: Option<u64>,
+    instance: Option<String>,
     completed: usize,
     total: usize,
 }
@@ -400,14 +499,25 @@ impl LoaderProgress {
         let inner = fraction.map(|f| f.clamp(0.0, 1.0)).unwrap_or(0.5);
         let value =
             (self.completed as f64 + phase_base(PHASE_LOADER) + weight * inner) / self.total as f64;
+        // 没有下载任务时也要落到实例快照：界面上加载器阶段一直在动。
+        if let Some(instance) = &self.instance {
+            let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
+            map.insert(instance.clone(), (PHASE_LOADER, inner));
+            drop(map);
+            if let Some(detail) = &detail {
+                publish_text(instance, detail);
+            }
+        }
         // 上报是纯观测手段：任务已消失（重启 / 被移除）时服务层只记 debug 日志，
         // 这里没有失败需要处理，也不会因此中断安装。
-        self.download.report_phase(self.task_id, value, key, detail);
+        if let Some(task_id) = self.task_id {
+            self.download.report_phase(task_id, value, key, detail);
+        }
     }
 }
 
 /// 人类可读字节数（进度文案用）。
-fn human_bytes(bytes: u64) -> String {
+pub(crate) fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -1785,6 +1895,11 @@ pub async fn run_batch(
     let mut installed = 0usize;
     for (index, target) in targets.iter().enumerate() {
         progress.set_completed(index);
+        if aborted(&target.instance) {
+            clear_abort(&target.instance);
+            let _ = set_instance_state(ctx, &target.instance, "failed", Some("用户已取消安装"));
+            continue;
+        }
         match install_instance(ctx, &pkg, target, content_key, &mut progress).await {
             Ok(()) => {
                 installed += 1;
@@ -1897,83 +2012,62 @@ async fn prepare_package(
     Ok(lease)
 }
 
-/// Prepares an exact official Windows GDK runtime in a caller-owned, hidden transaction directory.
-/// The caller owns cleanup and publication. No instance record can become visible here.
-pub(crate) async fn stage_bepack_runtime(
+/// 按精确游戏版本找官方 Windows GDK 清单条目。
+///
+/// 整合包只声明游戏版本，真正安装必须落到内核安装队列认识的版本条目上。找不到或
+/// 多条命中都直接拒绝：猜一个版本装下去，用户拿到的就不是包里声明的东西。
+pub(crate) async fn resolve_game_version_id(
     ctx: &Ctx,
-    work: &Path,
-    install_dir: &Path,
-    instance: &str,
     game_version: &str,
-    loader: Option<&str>,
-) -> Result<(), KernelError> {
+) -> Result<String, KernelError> {
+    let version = game_version.trim();
+    if version.is_empty() {
+        return Err(KernelError::InvalidArgument(
+            "Integration pack declares no game version".into(),
+        ));
+    }
     let versions = manifest::load_manifest(ctx, false).await?;
-    let mut candidates = versions.all().into_iter().filter(|entry| {
-        meta_bridge::game_version_of(&entry.slug()) == game_version
-    });
-    let entry = candidates.next().ok_or_else(|| KernelError::InvalidArgument(format!(
-        "No official Windows GDK asset for game version {game_version}"
-    )))?;
+    let mut candidates = versions
+        .all()
+        .into_iter()
+        .filter(|entry| meta_bridge::game_version_of(&entry.slug()) == version);
+    let entry = candidates.next().ok_or_else(|| {
+        KernelError::InvalidArgument(format!(
+            "No official Windows GDK asset for game version {version}"
+        ))
+    })?;
     if candidates.next().is_some() {
-        return Err(KernelError::InvalidArgument(format!("Ambiguous official game version {game_version}")));
+        return Err(KernelError::InvalidArgument(format!(
+            "Ambiguous official game version {version}"
+        )));
     }
     if entry.md5.len() != 32 || !entry.md5.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(KernelError::Config("Official GDK asset has no valid catalog MD5".into()));
+        return Err(KernelError::Config(
+            "Official GDK asset has no valid catalog MD5".into(),
+        ));
     }
-    let slug = entry.slug();
-    let kind = match entry.kind() {
-        manifest::VersionKind::Release => "release",
-        manifest::VersionKind::Preview => "preview",
-    };
-    let cached = ctx.dest_for(&slug);
-    let mut pkg = PackageRecord {
-        version_id: slug.clone(), kind: kind.into(), dest: cached.clone(), md5: entry.md5.clone(),
-        state: "ready".into(), error: None, task_id: None, attempts: 0, package_type: "gdk".into(), digest: String::new(),
-    };
-    let mut progress = InstallProgress::new(ctx, None, 1);
-    let lock = install_lock();
-    let guard = lock.lock().await;
-    if !std::fs::symlink_metadata(&cached).is_ok_and(|meta| meta.file_type().is_file()) {
-        // A private destination avoids coupling the BePack transaction to foreground instances,
-        // or registering it with the regular installation queue's download event hook.
-        drop(guard);
-        let urls = entry.all_urls().ok_or_else(|| KernelError::Config("Official GDK asset has no download URLs".into()))?;
-        let mut downloaded = false;
-        for (index, url) in rank_download_urls(urls).await.into_iter().enumerate() {
-            pkg.dest = work.join(format!("official-{index}.msixvc"));
-            let opts = DownloadOptions { resume: false, remove_on_cancel: true,
-                filename: Some(format!("{slug}.msixvc")), ..Default::default() };
-            let Ok(task) = ctx.download.enqueue(&url, &pkg.dest, opts) else { continue; };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(3600), async {
-                loop {
-                    let status = ctx.download.task(task).map(|snapshot| snapshot.status);
-                    match status {
-                        Some(DownloadStatus::Done) => return true,
-                        Some(DownloadStatus::Failed | DownloadStatus::Cancelled) | None => return false,
-                        _ => tokio::time::sleep(std::time::Duration::from_millis(350)).await,
-                    }
-                }
-            }).await;
-            if matches!(result, Ok(true)) { downloaded = true; break; }
-            if result.is_err() {
-                let _ = ctx.download.cancel(task);
-                return Err(KernelError::Module("Official GDK download timed out".into()));
-            }
-        }
-        if !downloaded { return Err(KernelError::Module("Official GDK download failed".into())); }
-        let _guard = lock.lock().await;
-        let lease = prepare_package(ctx, &pkg, &mut progress).await?;
-        extractor::extract_package_with_progress(&pkg.dest, install_dir, lease.as_ref().map(|lease| lease.key()), &mut |_, _, _| {})?;
-        std::fs::remove_file(&pkg.dest)?;
-    } else {
-        let lease = prepare_package(ctx, &pkg, &mut progress).await?;
-        extractor::extract_package_with_progress(&pkg.dest, install_dir, lease.as_ref().map(|lease| lease.key()), &mut |_, _, _| {})?;
-        drop(guard);
-    }
-    if let Some(version) = loader {
-        install_loader(ctx, install_dir, version, &mut progress).await?;
-    }
-    meta_bridge::write_meta(install_dir, instance, &slug, kind, loader)
+    Ok(entry.slug())
+}
+
+/// 读取实例安装状态（`queued` / `installing` / `installed` / `failed`）与失败原因。
+///
+/// 安装批次由 `enqueue` 异步派生，返回下载任务 id 时实例还没装好。整合包内容必须等
+/// 游戏本体与加载器都就位才能落位，调用方据此等待终态，而不是假定实例已经可用。
+pub(crate) fn instance_state(
+    ctx: &Ctx,
+    instance: &str,
+) -> Result<Option<(String, Option<String>)>, KernelError> {
+    Ok(get_instance(ctx, instance)?.map(|record| (record.state, record.error)))
+}
+
+/// 读取下载任务的阶段进度（安装阶段上报的那份）。
+///
+/// 整合包安装弹窗要显示「正在装游戏」的真实进度，而这条进度只有下载引擎知道；
+/// 返回 i18n 键而不是成品文案，翻译仍由前端完成。
+pub(crate) fn task_phase(ctx: &Ctx, task: u64) -> Option<(Option<f64>, Option<String>)> {
+    ctx.download
+        .task(task)
+        .map(|snapshot| (snapshot.phase_progress, snapshot.stage))
 }
 
 /// 安装一个实例：解包 → 写元数据 → 装加载器。
@@ -1986,7 +2080,12 @@ async fn install_instance(
     content_key: Option<&[u8]>,
     progress: &mut InstallProgress,
 ) -> Result<(), KernelError> {
+    if aborted(&target.instance) {
+        clear_abort(&target.instance);
+        return Err(KernelError::Module("用户已取消安装".into()));
+    }
     set_instance_state(ctx, &target.instance, "installing", None)?;
+    progress.bind(&target.instance);
     let install_dir = ctx.install_dir(&target.instance);
 
     if !meta_bridge::is_installed(&install_dir) {
@@ -2117,7 +2216,10 @@ async fn install_instance(
     {
         if meta_bridge::installed_loader(&install_dir).as_deref() != Some(loader) {
             progress.enter(PHASE_LOADER, Some(format!("LeviLamina {loader}")));
-            install_loader(ctx, &install_dir, loader, progress).await?;
+            let (loader_cancel, guard) = watch_abort(&target.instance);
+            let loader_result = install_loader(ctx, &install_dir, loader, progress, &loader_cancel).await;
+            guard.abort();
+            loader_result?;
             progress.enter(PHASE_FINALIZING, Some(target.instance.clone()));
             meta_bridge::write_meta(
                 &install_dir,
@@ -2149,6 +2251,7 @@ async fn install_loader(
     install_dir: &Path,
     loader: &str,
     progress: &mut InstallProgress,
+    cancel: &lip::Cancel,
 ) -> Result<(), KernelError> {
     let engine = lip::Engine::new_with_proxy(
         Environment::current(),
@@ -2168,9 +2271,6 @@ async fn install_loader(
             LipEvent::Log(_) => {}
         }
     });
-    // 游戏下载的取消语义目前停在整包下载 / 解包阶段（见 `cancel`），加载器安装还没有
-    // 对应的用户取消入口；这里给一个独立标记，至少让引擎内部的取消路径保持可用。
-    let cancel = lip::Cancel::new();
     let outcome = lip_install::install_resolved(
         &engine,
         loader_catalog::LEVILAMINA_CLIENT_PACKAGE_REF,
@@ -2180,7 +2280,7 @@ async fn install_loader(
         // 否则实例启动就缺文件；内容下载装单个模组时相反，见 lip_install::install。
         true,
         Some(&sink),
-        &cancel,
+        cancel,
     )
     .await;
     if outcome.success {
@@ -2203,9 +2303,35 @@ async fn install_loader(
 ///
 /// 与整包安装共用同一条 LIP 编排：卸载旧文件、落位新版本与运行时依赖都在引擎内完成，
 /// 因此升级不需要重建游戏运行时，也不会碰世界与用户配置。
-pub(crate) async fn install_bepack_loader(ctx: &Ctx, install_dir: &Path, version: &str) -> Result<(), KernelError> {
+pub(crate) async fn install_bepack_loader(
+    ctx: &Ctx,
+    install_dir: &Path,
+    version: &str,
+    instance: &str,
+) -> Result<(), KernelError> {
+    let (cancel, guard) = watch_abort(instance);
     let mut progress = InstallProgress::new(ctx, None, 1);
-    install_loader(ctx, install_dir, version, &mut progress).await
+    // LIP 的下载与落位在网络异常时可能永远不返回；超时即失败，让任务可重试。
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(900),
+        install_loader(ctx, install_dir, version, &mut progress, &cancel),
+    )
+    .await
+    {
+        Ok(result) => {
+            guard.abort();
+            result
+        }
+        Err(_) => {
+            guard.abort();
+            Err(KernelError::Module(format!("loader {version} installation timed out")))
+        }
+    }
+}
+
+/// 把实例记录标为失败，供重试重新入队（失败记录不占用实例名）。
+pub(crate) fn mark_instance_failed(ctx: &Ctx, instance: &str, reason: &str) -> Result<(), KernelError> {
+    set_instance_state(ctx, instance, "failed", Some(reason))
 }
 
 /// 广播安装失败（供下载中心 / 详情提示）。

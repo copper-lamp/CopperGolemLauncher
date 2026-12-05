@@ -126,6 +126,10 @@ fn parse_index(json: &Value) -> IndexData {
             .unwrap_or(identifier)
             .trim()
             .to_string();
+        // 加载器本体由实例加载器管理，不能作为内容出现在市场里。
+        if super::is_levilamina_identifier(identifier) || super::is_levilamina_name(&name) {
+            continue;
+        }
         let description = info
             .and_then(|i| i.get("description"))
             .and_then(Value::as_str)
@@ -328,6 +332,9 @@ pub async fn list(
 /// 详情：identifier → 版本文件 + 依赖。
 pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<ContentDetail, KernelError> {
     let key = identifier.split('#').next().unwrap_or(identifier).to_string();
+    if super::is_levilamina_identifier(&key) {
+        return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
+    }
     let data = index(_kernel).await?;
     let pkg = data
         .packages
@@ -415,6 +422,9 @@ pub async fn readme(
     locale: &str,
 ) -> Result<Option<String>, KernelError> {
     let key = identifier.split('#').next().unwrap_or(identifier);
+    if super::is_levilamina_identifier(key) {
+        return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
+    }
     let Some(url) = infer_project_url(key) else {
         return Ok(None);
     };

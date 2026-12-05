@@ -90,6 +90,7 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         events.clone(),
         crate::platform::as_secret(&crate::platform::Backends::assemble()),
         runtime.handle().clone(),
+        paths.clone(),
     ));
     let ctx = Ctx {
         events: events.clone(),

@@ -278,6 +278,13 @@ pub async fn install(
         Some(variant) if !identifier.contains('#') => format!("{identifier}#{variant}"),
         _ => identifier,
     };
+    // 加载器必须走实例加载器卡片，内容市场不能把它当模组安装。
+    if super::is_levilamina_identifier(&identifier) {
+        return LipInstallOutcome::failure(
+            "levilamina_managed_by_loader",
+            super::LEVILAMINA_MANAGED_ERROR,
+        );
+    }
 
     let cache = kernel.paths().cache_dir().join("lip");
     let engine = match lip::Engine::new_with_proxy(

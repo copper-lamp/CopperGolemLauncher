@@ -353,12 +353,6 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 /** 整合包安装请求。 */
-export interface PackInstallRequest {
-  packId: string;
-  version: string;
-  instance: string;
-}
-
 /** 安装时未成功的资源项。 */
 export interface PackFailedItem {
   field: string;
@@ -374,20 +368,30 @@ export interface PackInstallReport {
   failed: PackFailedItem[];
 }
 
-/** 安装进度事件负载（`bepack.install-progress`）。 */
-export interface PackInstallProgress {
-  instance: string;
+/** 安装弹窗的预览请求。 */
+export interface PackPrepareRequest {
   packId: string;
-  stage: string;
-  stageDetail: string | null;
-  percent: number;
-  done: number;
-  total: number;
+  version: string;
 }
 
-/** 从官方目录安装整合包到新实例。 */
-export function packInstall(request: PackInstallRequest): Promise<PackInstallReport> {
-  return call<PackInstallReport>("bepack_install", { request });
+/** 安装弹窗的预览：只用目录数据，不下载包。 */
+export interface PackPreview {
+  packId: string;
+  /** 作品名（目录条目），实例默认名取自它。 */
+  name: string;
+  version: string;
+  /** 后端推荐的实例名（整合包名 + 重名序号）。 */
+  suggestedInstance: string;
+}
+
+/** 读目录条目生成安装弹窗内容；不下载包。 */
+export function packPreview(request: PackPrepareRequest): Promise<PackPreview> {
+  return call<PackPreview>("bepack_pack_preview", { request });
+}
+
+/** 补装：游戏已装好、整合包内容没装完时重跑内容阶段。 */
+export function packRetryContent(instance: string): Promise<PackInstallReport> {
+  return call<PackInstallReport>("bepack_content_retry", { instance });
 }
 
 /** 实例内的整合包资源项。 */
@@ -421,6 +425,8 @@ export interface InstancePackSummary {
   manifestId: string;
   installedAt: string;
   packageSha256: string;
+  /** `installing` 表示内容还没装完，实例页据此提供补装。 */
+  contentState: string;
   gameVersion: string;
   loader?: string | null;
   resources: BepackResourceState[];
@@ -449,7 +455,3 @@ export function bepackCheckUpdate(instance: string): Promise<PackUpdateInfo> {
   return call<PackUpdateInfo>("bepack_check_update", { instance });
 }
 
-/** 原地升级整合包。 */
-export function bepackUpgrade(instance: string, version?: string): Promise<PackInstallReport> {
-  return call<PackInstallReport>("bepack_upgrade", { instance, version: version ?? null });
-}

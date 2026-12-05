@@ -157,6 +157,10 @@ pub struct BepackDisabledResource {
     pub reason: String,
 }
 
+fn content_installed() -> String {
+    "installed".into()
+}
+
 /// 整合包实例元数据。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +174,13 @@ pub struct BepackInstanceMeta {
     #[serde(default)]
     pub mode: String,
     pub installed_at: String,
+    /// 内容安装状态：`installing`（游戏已装好、内容未完成）或 `installed`。
+    ///
+    /// 游戏本体走内核安装队列，装完实例就已可启动；整合包内容在此之后落位。进程在这
+    /// 中间中断会留下 `installing`，实例页据此提供补装入口，而不是把半个整合包
+    /// 当成装好了。旧记录没有这个字段：它们按整包事务一次装完，视为 `installed`。
+    #[serde(default = "content_installed")]
+    pub content_state: String,
     #[serde(default)]
     pub resources: Vec<BepackResourceState>,
     #[serde(default)]

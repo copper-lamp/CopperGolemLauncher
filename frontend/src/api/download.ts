@@ -36,6 +36,61 @@ export interface DownloadTask {
   stage: string | null;
   /** 当前阶段的动态细节（文件名 / 计数），与 `stage` 的译文拼接展示。 */
   stage_detail: string | null;
+  /** 非空表示这一行来自整合包安装任务（不是下载任务）。 */
+  job_id?: number;
+  /** 任务类型：`pack_install` / `pack_update`。 */
+  job_kind?: string;
+}
+
+/** 整合包安装任务（与后端 `InstallJob` 同构）。 */
+export interface InstallJob {
+  id: number;
+  kind: string;
+  packId: string;
+  version: string;
+  instance: string;
+  title: string;
+  phase: string;
+  phaseIndex: number;
+  phaseCount: number;
+  percent: number;
+  /** 更细的阶段键（解包 / 装加载器）；为空时只用 phase。 */
+  detail: string;
+  /** 阶段里的人类可读细节（下载字节数等）。 */
+  detailText: string;
+  state: "queued" | "running" | "failed" | "done" | "cancelled" | "interrupted";
+  error: string | null;
+  failed: { field: string; reason: string }[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 提交整合包安装任务，立即返回任务快照。 */
+export function packSubmit(request: {
+  kind: string;
+  packId: string;
+  version: string;
+  instance: string;
+  title?: string;
+}): Promise<InstallJob> {
+  return call<InstallJob>("bepack_pack_submit", { request: { title: "", ...request } });
+}
+
+/** 全部安装任务（下载中心初始列表）。 */
+export function packJobs(): Promise<InstallJob[]> {
+  return call<InstallJob[]>("bepack_jobs");
+}
+
+export function packJobCancel(id: number): Promise<void> {
+  return call<void>("bepack_job_cancel", { id });
+}
+
+export function packJobRetry(id: number): Promise<InstallJob> {
+  return call<InstallJob>("bepack_job_retry", { id });
+}
+
+export function packJobRemove(id: number): Promise<void> {
+  return call<void>("bepack_job_remove", { id });
 }
 
 /** 投递参数（camelCase，全可选）。 */

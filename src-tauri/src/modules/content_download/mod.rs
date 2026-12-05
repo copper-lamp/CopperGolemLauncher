@@ -52,6 +52,37 @@ fn android_ll_source() -> bool {
     cfg!(target_os = "android")
 }
 
+/// LeviLamina 由实例加载器管理：内容市场不展示、不提供详情、也不允许安装。
+pub(crate) const LEVILAMINA_MANAGED_ERROR: &str =
+    "levilamina_managed_by_loader: LeviLamina 由实例加载器管理，请在版本设置的加载器卡片中安装或升级";
+
+/// 规范化 `owner/repo`（去 `lip:` 前缀、variant、协议与 host）。
+fn normalize_repo(value: &str) -> Option<String> {
+    let mut raw = value.trim().trim_start_matches("lip:");
+    raw = raw.split('#').next().unwrap_or(raw).trim();
+    raw = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let parts: Vec<&str> = raw.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [owner, repo] if !owner.contains('.') => Some(format!("{owner}/{repo}")),
+        [host, owner, repo, ..] if host.contains('.') => Some(format!("{owner}/{repo}")),
+        _ => None,
+    }
+}
+
+/// 标识或名称是否指向 LeviLamina 本体。
+pub(crate) fn is_levilamina_identifier(value: &str) -> bool {
+    is_levilamina_name(value)
+        || normalize_repo(value)
+            .is_some_and(|repo| repo.eq_ignore_ascii_case("liteldev/levilamina"))
+}
+
+pub(crate) fn is_levilamina_name(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("levilamina")
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentDownloadRecord {
@@ -196,8 +227,14 @@ impl ContentDownloadModule {
         } else {
             query
         };
-        let key = metadata_key(kernel,"list-project-class-v1",&serde_json::to_string(query)?);
+        let key = metadata_key(kernel,"list-project-class-v2",&serde_json::to_string(query)?);
         let mut page: ContentListPage = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await?;
+        // 旧缓存可能在过滤上线前就收录了加载器，读缓存后再兜底剔除一次。
+        let before = page.items.len();
+        page.items.retain(|item| {
+            !is_levilamina_identifier(&item.id) && !is_levilamina_name(&item.name)
+        });
+        page.total = page.total.saturating_sub((before - page.items.len()) as u64);
         proxy_icons(kernel, &mut page.items);
         Ok(page)
     }
@@ -322,6 +359,9 @@ impl ContentDownloadModule {
         };
         let key = metadata_key(kernel, kind, id);
         let mut detail: ContentDetail = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?;
+        if is_levilamina_identifier(&detail.item.id) || is_levilamina_name(&detail.item.name) {
+            return Err(KernelError::InvalidArgument(LEVILAMINA_MANAGED_ERROR.into()));
+        }
         proxy_icons(kernel, std::slice::from_mut(&mut detail.item));
         Ok(detail)
     }

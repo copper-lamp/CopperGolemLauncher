@@ -1,8 +1,14 @@
-//! 目录整合包安装：从官方目录解析版本，下载校验后复用本地安装事务。
+//! 整合包安装：游戏与加载器交给内核安装队列，装完再落整合包声明的内容。
 //!
-//! 与本地导入的区别只有两点：包来自目录的固定资产地址，且资源失败按"逐项"
-//! 处理（整包安装不因一个第三方外链失效而判定失败）。实例提交、路径安全与
-//! 覆盖应用全部复用 [`super`] 里已有的实现。
+//! 新装不再自己下载、解包、装加载器。它与「游戏下载」调用同一个入口
+//! （`installer::enqueue` → `run_batch` → `install_instance`），所以实例记录、
+//! 下载中心进度、取消与重试都是同一套语义；本模块只负责在游戏装好后落位资源、
+//! 覆盖与整合包元数据。
+//!
+//! 升级保持原语义：从装加载器那一步起重跑，只替换加载器与新包声明的资源。
+//!
+//! 进度分两段：`phase: "game"` 来自内核安装队列，`phase: "content"` 是整合包
+//! 内容的进度。前端按 phase 渲染，不解析文案。
 
 use std::{
     path::{Path, PathBuf},
@@ -23,14 +29,14 @@ use crate::{
     state::KernelContext,
 };
 
-use super::{apply_overrides, manifest, resources};
+use super::{apply_overrides, archive::Archive, manifest, resources};
 
-/// 安装/升级进度事件名。前端按阶段渲染，不解析文案。
-pub const PROGRESS_EVENT: &str = "bepack.install-progress";
 /// 单包体积上限，与归档模块一致。
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 /// 目录安装的下载超时（大包 + 慢线路）。
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(900);
+/// 等待内核安装队列时的轮询间隔。
+const WAIT_TICK: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +47,13 @@ pub struct InstallRequest {
     pub version: String,
     /// 目标实例名（用户输入，已规整）。
     pub instance: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRequest {
+    pub pack_id: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,40 +75,75 @@ pub struct InstallReport {
     pub failed: Vec<FailedItem>,
 }
 
-struct Progress<'a> {
-    kernel: &'a KernelContext,
-    instance: &'a str,
-    pack_id: &'a str,
+/// 安装弹窗需要的预览：只用目录数据，不下载包。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackPreview {
+    pub pack_id: String,
+    /// 作品名（目录条目），实例默认名也取自它。
+    pub name: String,
+    pub version: String,
+    /// 后端推荐的可用实例名（整合包名 + 重名序号）。
+    pub suggested_instance: String,
 }
 
-impl Progress<'_> {
-    fn emit(&self, stage: &str, percent: u8, detail: Option<String>, done: u64, total: u64) {
-        self.kernel.events().publish(
-            PROGRESS_EVENT,
-            json!({
-                "instance": self.instance,
-                "packId": self.pack_id,
-                "stage": stage,
-                "stageDetail": detail,
-                "percent": percent,
-                "done": done,
-                "total": total,
-            }),
-        );
+/// 安装阶段的上报接口：下载中心的任务据此更新阶段与总进度。
+pub trait InstallReporter: Send + Sync {
+    /// 进入某个阶段（键见 `job` 的阶段表）。
+    fn phase(&self, key: &str);
+    /// 当前阶段内部进度（0~100）。
+    fn percent(&self, percent: u8);
+    /// 更细的阶段键（如解包、装加载器），用于下载中心显示「现在在做什么」。
+    fn detail(&self, _key: &str) {}
+    /// 阶段里的人类可读细节（例如「下载 12.3 MB / 45.6 MB」）。
+    fn detail_text(&self, _text: &str) {}
+    /// 用户是否已请求取消。
+    fn cancelled(&self) -> bool {
+        false
     }
+}
+
+/// 不上报任何进度：本地导入与内容补装沿用现有反馈。
+pub struct SilentReporter;
+
+impl InstallReporter for SilentReporter {
+    fn phase(&self, _key: &str) {}
+    fn percent(&self, _percent: u8) {}
+    fn detail(&self, _key: &str) {}
+    fn detail_text(&self, _text: &str) {}
+}
+
+/// 任务执行结果：完成，或用户取消。
+pub enum JobOutcome {
+    Done(InstallReport),
+    Cancelled,
 }
 
 fn invalid(field: &str, reason: impl std::fmt::Display) -> KernelError {
     KernelError::InvalidArgument(format!("{field}: {reason}"))
 }
 
+/// 已解析的目录版本：包文件、清单与归档。
+struct Resolved {
+    /// 目录版本号。
+    version: String,
+    /// 包摘要（缓存文件名与元数据都用它）。
+    sha256: String,
+    /// 包体积。
+    size: u64,
+    manifest: manifest::Manifest,
+    archive: Archive,
+}
+
 /// 下载整合包资产并校验摘要；已缓存且摘要一致时直接复用。
+///
+/// 进度按包体本身折算（0~100），由调用方归入「下载整合包」阶段。
 async fn download(
     kernel: &KernelContext,
     url: &str,
     sha256: &str,
     expected_size: u64,
-    progress: &Progress<'_>,
+    reporter: &dyn InstallReporter,
 ) -> Result<PathBuf, KernelError> {
     if expected_size > MAX_PACKAGE {
         return Err(invalid("package", "package exceeds the size limit"));
@@ -108,7 +156,7 @@ async fn download(
         let mut digest = Sha256::new();
         std::io::copy(&mut file, &mut DigestWriter(&mut digest))?;
         if format!("{:x}", digest.finalize()) == sha256 {
-            progress.emit("package", 20, Some("cached".into()), expected_size, expected_size);
+            reporter.percent(100);
             return Ok(target);
         }
         let _ = std::fs::remove_file(&target);
@@ -146,7 +194,13 @@ async fn download(
                     }
                     std::io::Write::write_all(&mut file, &chunk)?;
                     digest.update(&chunk);
-                    progress.emit("package", 12 + (written.saturating_mul(8) / expected_size.max(1)) as u8, None, written, expected_size);
+                    let fraction = (written.saturating_mul(100) / expected_size.max(1)) as u8;
+                    reporter.percent(fraction.min(99));
+                    reporter.detail_text(&format!(
+                        "{} / {}",
+                        installer::human_bytes(written),
+                        installer::human_bytes(expected_size)
+                    ));
                 }
                 Ok(None) => break,
                 Err(error) => {
@@ -162,7 +216,7 @@ async fn download(
             return Err(invalid("package", "download digest mismatch"));
         }
         std::fs::rename(&temporary, &target)?;
-        progress.emit("package", 20, None, written, expected_size);
+        reporter.percent(100);
         return Ok(target);
     }
     Err(invalid("package", last_error.unwrap_or_else(|| "no reachable download route".into())))
@@ -179,36 +233,28 @@ impl std::io::Write for DigestWriter<'_> {
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
-/// 目录整合包安装。失败项写进 `failed`，不改变"实例已创建"这一事实。
-pub async fn install(kernel: &KernelContext, request: &InstallRequest) -> Result<InstallReport, KernelError> {
-    if !cfg!(target_os = "windows") {
-        return Err(invalid("target", "integration packs install on Windows only"));
-    }
-    let ctx = installer::Ctx::from_kernel(kernel);
-    let check = installer::check_instance_name(&ctx, &request.instance);
-    if request.instance != check.name || !check.available {
-        return Err(invalid("instance", "choose an available portable instance name"));
-    }
-
-    let progress = Progress { kernel, instance: &request.instance, pack_id: &request.pack_id };
-    progress.emit("prepare", 1, None, 0, 0);
-
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", request.pack_id)).await?;
+/// 解析目录版本并读清单：包声明与目录不一致就直接拒绝，绝不用目录里的值覆盖包。
+async fn resolve(
+    kernel: &KernelContext,
+    pack_id: &str,
+    version: &str,
+    reporter: &dyn InstallReporter,
+) -> Result<Resolved, KernelError> {
+    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{pack_id}")).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let version = pack
         .versions
         .iter()
-        .find(|version| version.version == request.version)
-        .ok_or_else(|| invalid("version", "the selected version is no longer available"))?
-        .clone();
+        .find(|item| item.version == version)
+        .cloned()
+        .ok_or_else(|| invalid("version", "the selected version is no longer available"))?;
     if version.target != "windows" {
         return Err(invalid("target", format!("unsupported runtime {:?}", version.target)));
     }
 
-    let package = download(kernel, &version.download_url, &version.sha256, version.size, &progress).await?;
-    progress.emit("package", 22, None, version.size, version.size);
-
-    let (manifest, mut archive) = manifest::read(&package)?;
+    let package = download(kernel, &version.download_url, &version.sha256, version.size, reporter).await?;
+    let (size, sha256, number) = (version.size, version.sha256.clone(), version.version.clone());
+    let (manifest, archive) = manifest::read(&package)?;
     if manifest.target() != "windows" {
         return Err(invalid("target", format!("unsupported runtime {:?}", manifest.target())));
     }
@@ -226,68 +272,464 @@ pub async fn install(kernel: &KernelContext, request: &InstallRequest) -> Result
             kernel.github_proxy(),
         )
         .await?;
-        if !catalog.options_for(&manifest.game_version).iter().any(|candidate| candidate.version == loader.version) {
+        if !catalog
+            .options_for(&manifest.game_version)
+            .iter()
+            .any(|candidate| candidate.version == loader.version)
+        {
             return Err(invalid("/loader/version", "no compatible exact LeviLamina release"));
         }
     }
 
-    let versions = kernel.versions_root();
-    std::fs::create_dir_all(&versions)?;
-    let version_path = versions.canonicalize()?;
-    let parent = version_path.join(".bepack");
-    std::fs::create_dir_all(&parent)?;
-    let transaction = tempfile::Builder::new().prefix("install-").tempdir_in(&parent)?;
-    let stage = transaction.path().join("instance");
-    let payload = transaction.path().join("resources");
-    std::fs::create_dir(&payload)?;
+    Ok(Resolved { version: number, sha256, size, manifest, archive })
+}
 
-    progress.emit("runtime", 30, None, 0, 0);
-    installer::stage_bepack_runtime(
-        &ctx,
-        transaction.path(),
-        &stage,
-        &check.name,
-        &manifest.game_version,
-        manifest.loader.as_ref().map(|loader| loader.version.as_str()),
+/// 安装弹窗的预览：只用目录数据，不下载包、不创建实例。
+pub async fn preview(kernel: &KernelContext, request: &PrepareRequest) -> Result<PackPreview, KernelError> {
+    if !cfg!(target_os = "windows") {
+        return Err(invalid("target", "integration packs install on Windows only"));
+    }
+    let ctx = installer::Ctx::from_kernel(kernel);
+    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", request.pack_id)).await?;
+    let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
+    let version = pack
+        .versions
+        .iter()
+        .find(|item| item.version == request.version)
+        .cloned()
+        .ok_or_else(|| invalid("version", "the selected version is no longer available"))?;
+    if version.target != "windows" {
+        return Err(invalid("target", format!("unsupported runtime {:?}", version.target)));
+    }
+    // 先确认游戏版本能落到官方清单条目上，避免用户命名完才发现装不了。
+    installer::resolve_game_version_id(&ctx, &version.game_version).await?;
+    let suggested_instance = pack_instance_name(&ctx, &detail.item.name);
+    Ok(PackPreview {
+        pack_id: request.pack_id.clone(),
+        name: detail.item.name.clone(),
+        version: version.version.clone(),
+        suggested_instance,
+    })
+}
+
+/// 整合包实例的默认名：用整合包名，重名追加 `-2`、`-3`…
+///
+/// 与游戏安装的「版本号」命名不同：整合包实例代表一个作品，名字要能一眼认出是谁，
+/// 而不是它绑定的游戏版本。规整与唯一性仍由内核统一判定（`check_instance_name`）。
+fn pack_instance_name(ctx: &installer::Ctx, pack_name: &str) -> String {
+    let sanitized = meta::sanitize_instance_name(pack_name);
+    let base: String = if sanitized.is_empty() {
+        "pack".to_owned()
+    } else {
+        sanitized.chars().take(56).collect()
+    };
+    for index in 1..=999 {
+        let candidate = if index == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{index}")
+        };
+        let check = installer::check_instance_name(ctx, &candidate);
+        if check.available && check.name == candidate {
+            return candidate;
+        }
+    }
+    base
+}
+
+/// 整合包任务执行体：下载整合包 → 装游戏与加载器 → 落内容 → 覆盖 → 校验。
+///
+/// 安装与升级共用内容阶段；升级从装加载器开始，并把新版本不再声明的旧资源移入禁用目录。
+pub async fn run_job(
+    kernel: &KernelContext,
+    kind: &str,
+    pack_id: &str,
+    version: &str,
+    instance: &str,
+    reporter: &dyn InstallReporter,
+) -> Result<JobOutcome, KernelError> {
+    let result = run_job_inner(kernel, kind, pack_id, version, instance, reporter).await;
+    // 任务结束（取消或失败）时一并中止内核安装批次：否则批次会继续跑成孤儿，
+    // 占着安装锁让后面的任务一直排队。
+    if !matches!(result, Ok(JobOutcome::Done(_))) {
+        installer::abort(instance);
+    }
+    result
+}
+
+async fn run_job_inner(
+    kernel: &KernelContext,
+    kind: &str,
+    pack_id: &str,
+    version: &str,
+    instance: &str,
+    reporter: &dyn InstallReporter,
+) -> Result<JobOutcome, KernelError> {
+    if !cfg!(target_os = "windows") {
+        return Err(invalid("target", "integration packs install on Windows only"));
+    }
+    let ctx = installer::Ctx::from_kernel(kernel);
+    if kind == super::job::KIND_UPDATE {
+        return upgrade_job(kernel, &ctx, instance, version, reporter).await;
+    }
+
+    // 已装好的实例是重试入口：这时名字当然「被占用」，但它就是我们要继续的实例。
+    let installed = instance_installed(&ctx, instance)?;
+    if !installed {
+        match installer::instance_state(&ctx, instance)? {
+            // 上次中断留下的 installing 记录：标成失败后重新入队，失败记录不占名字。
+            Some((state, _)) if state != "failed" && state != "installed" => {
+                installer::mark_instance_failed(&ctx, instance, "retry after interruption")?;
+            }
+            Some(_) => {}
+            None => {
+                let check = installer::check_instance_name(&ctx, instance);
+                if check.name != instance || !check.available {
+                    return Err(invalid("instance", "choose an available portable instance name"));
+                }
+            }
+        }
+    }
+
+    reporter.phase("pack");
+    let mut resolved = resolve(kernel, pack_id, version, reporter).await?;
+    if reporter.cancelled() {
+        return Ok(JobOutcome::Cancelled);
+    }
+
+    let game_version_id = installer::resolve_game_version_id(&ctx, &resolved.manifest.game_version).await?;
+    let loader = resolved.manifest.loader.as_ref().map(|loader| loader.version.clone());
+    let dir = ctx.install_dir(instance);
+
+    if !installed {
+        reporter.phase("game");
+        stage_game(&ctx, &game_version_id, instance, loader.as_deref(), reporter).await?;
+        if reporter.cancelled() {
+            return Ok(JobOutcome::Cancelled);
+        }
+    }
+
+    let identity = ContentIdentity {
+        pack_id,
+        manifest_id: resolved.manifest.manifest_id(),
+        version: &resolved.version,
+        package_sha256: &resolved.sha256,
+    };
+    write_pending(&dir, identity)?;
+    if reporter.cancelled() {
+        return Ok(JobOutcome::Cancelled);
+    }
+    reporter.phase("content");
+    let outcome = apply_content(
+        kernel,
+        &dir,
+        &resolved.manifest,
+        &mut resolved.archive,
+        identity,
+        None,
+        false,
+        reporter,
     )
-    .await
-    .map_err(|error| invalid("runtime", error))?;
+    .await?;
+    kernel.events().publish("version.installed", json!({ "name": instance }));
 
-    progress.emit("remote", 55, None, 0, manifest.resources.len() as u64);
-    let (prepared, mut failures) = resources::prepare_tolerant(&manifest, &mut archive, &payload).await;
+    Ok(JobOutcome::Done(InstallReport {
+        instance: instance.to_owned(),
+        pack_id: pack_id.to_owned(),
+        version: resolved.version,
+        installed: outcome.installed,
+        failed: outcome
+            .failures
+            .into_iter()
+            .map(|failure| FailedItem { field: failure.field, reason: failure.reason })
+            .collect(),
+    }))
+}
 
-    let meta_doc = meta::VersionMeta::read(&stage).ok_or_else(|| invalid("runtime", "missing instance metadata"))?;
-    let roots = isolate::content_roots(&stage, &meta_doc);
+/// 实例是否已经装好（游戏与加载器都在）。
+fn instance_installed(ctx: &installer::Ctx, instance: &str) -> Result<bool, KernelError> {
+    Ok(matches!(installer::instance_state(ctx, instance)?, Some((state, _)) if state == "installed"))
+}
+
+/// 升级任务：从装加载器开始，只替换加载器与新包声明的资源。
+async fn upgrade_job(
+    kernel: &KernelContext,
+    ctx: &installer::Ctx,
+    instance: &str,
+    version: &str,
+    reporter: &dyn InstallReporter,
+) -> Result<JobOutcome, KernelError> {
+    let dir = ctx.install_dir(instance);
+    let document = meta::VersionMeta::read(&dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
+    let current = document
+        .bepack
+        .clone()
+        .ok_or_else(|| invalid("instance", "this instance is not an integration pack"))?;
+    if current.pack_id.trim().is_empty() {
+        return Err(invalid("pack", "imported packs cannot be updated from the catalog"));
+    }
+
+    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
+    let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
+    let wanted = if version.trim().is_empty() {
+        pack.versions.first().cloned()
+    } else {
+        pack.versions.iter().find(|item| item.version == version).cloned()
+    }
+    .ok_or_else(|| invalid("version", "the requested version is no longer available"))?;
+    if wanted.target != "windows" {
+        return Err(invalid("target", format!("unsupported runtime {:?}", wanted.target)));
+    }
+    if wanted.game_version != document.game_version {
+        return Err(invalid("game_version", "the new version targets a different game version; reinstall the integration pack instead"));
+    }
+
+    reporter.phase("payload");
+    let mut resolved = resolve(kernel, &current.pack_id, &wanted.version, reporter).await?;
+    if let Some(loader) = &resolved.manifest.loader {
+        installer::install_bepack_loader(ctx, &dir, &loader.version, instance)
+            .await
+            .map_err(|error| invalid("loader", error))?;
+    }
+    if reporter.cancelled() {
+        return Ok(JobOutcome::Cancelled);
+    }
+
+    write_content_state(&dir, &current, "installing")?;
+    reporter.phase("content");
+    let identity = ContentIdentity {
+        pack_id: &current.pack_id,
+        manifest_id: resolved.manifest.manifest_id(),
+        version: &resolved.version,
+        package_sha256: &resolved.sha256,
+    };
+    let outcome = apply_content(
+        kernel,
+        &dir,
+        &resolved.manifest,
+        &mut resolved.archive,
+        identity,
+        Some(&current),
+        true,
+        reporter,
+    )
+    .await?;
+    kernel.events().publish("version.installed", json!({ "name": instance }));
+
+    Ok(JobOutcome::Done(InstallReport {
+        instance: instance.to_owned(),
+        pack_id: current.pack_id,
+        version: resolved.version,
+        installed: outcome.installed,
+        failed: outcome
+            .failures
+            .into_iter()
+            .map(|failure| FailedItem { field: failure.field, reason: failure.reason })
+            .collect(),
+    }))
+}
+
+/// 让内核安装队列装游戏与加载器，并等它结束。
+///
+/// 这一步就是「游戏下载」的安装入口：实例记录、进度、取消与重试全部由内核负责。
+async fn stage_game(
+    ctx: &installer::Ctx,
+    version_id: &str,
+    instance: &str,
+    loader: Option<&str>,
+    reporter: &dyn InstallReporter,
+) -> Result<(), KernelError> {
+    let lock = installer::install_lock();
+    let task = installer::enqueue(ctx, &lock, version_id, instance, loader)
+        .await
+        .map_err(|error| invalid("runtime", error))?;
+    let mut last = u8::MAX;
+    let mut last_stage: Option<String> = None;
+    let mut last_text: Option<String> = None;
+    let mut last_change = std::time::Instant::now();
+    loop {
+        // 安装流水线在网络异常时可能永不返回：其它阶段 5 分钟没有任何变化就判失败。
+        // 装加载器单独交给它自己的 15 分钟超时：正常也可能跑近十分钟，不能被误杀。
+        let limit = if last_stage.as_deref() == Some("download.stage.install_loader") {
+            std::time::Duration::from_secs(1200)
+        } else {
+            std::time::Duration::from_secs(300)
+        };
+        if last_change.elapsed() > limit {
+            return Err(invalid("runtime", "installation stopped responding"));
+        }
+        if reporter.cancelled() {
+            return Ok(());
+        }
+        match installer::instance_state(ctx, instance)? {
+            Some((state, _)) if state == "installed" => {
+                reporter.percent(100);
+                return Ok(());
+            }
+            Some((state, error)) if state == "failed" => {
+                return Err(invalid("runtime", error.unwrap_or_else(|| "installation failed".into())));
+            }
+            Some(_) => {}
+            None => return Err(invalid("runtime", "installation was cancelled")),
+        }
+        // 优先用安装流水线的阶段快照：复用本地整包时没有下载任务，只有这里有进度。
+        if let Some((stage, overall, text)) = installer::install_progress(instance) {
+            if last_stage.as_deref() != Some(stage.as_str()) {
+                last_stage = Some(stage.clone());
+                reporter.detail(&stage);
+                last_change = std::time::Instant::now();
+            }
+            if let Some(text) = text {
+                if last_text.as_deref() != Some(text.as_str()) {
+                    last_text = Some(text.clone());
+                    reporter.detail_text(&text);
+                    last_change = std::time::Instant::now();
+                }
+            }
+            let percent = (overall * 100.0).clamp(0.0, 100.0) as u8;
+            if percent != last {
+                last = percent;
+                reporter.percent(percent);
+                last_change = std::time::Instant::now();
+            }
+        } else if task != 0 {
+            if let Some((phase, _stage)) = installer::task_phase(ctx, task) {
+                let percent = (phase.unwrap_or(0.0) * 100.0).clamp(0.0, 100.0) as u8;
+                if percent != last {
+                    last = percent;
+                    reporter.percent(percent);
+                }
+            }
+        }
+        tokio::time::sleep(WAIT_TICK).await;
+    }
+}
+
+/// 整合包身份：写进实例元数据，更新与补装都靠它找回来源。
+#[derive(Clone, Copy)]
+pub(crate) struct ContentIdentity<'a> {
+    pub pack_id: &'a str,
+    pub manifest_id: &'a str,
+    pub version: &'a str,
+    pub package_sha256: &'a str,
+}
+
+pub(crate) struct ContentOutcome {
+    pub installed: u32,
+    pub failures: Vec<resources::ResourceFailure>,
+}
+
+/// 内容阶段的产物：实例元数据先标「未完成」，装完再标「已完成」。
+pub(crate) fn write_pending(dir: &Path, identity: ContentIdentity<'_>) -> Result<(), KernelError> {
+    let mut document = meta::VersionMeta::read(dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
+    document.bepack = Some(meta::BepackInstanceMeta {
+        pack_id: identity.pack_id.to_owned(),
+        manifest_id: identity.manifest_id.to_owned(),
+        version: identity.version.to_owned(),
+        package_sha256: identity.package_sha256.to_owned(),
+        mode: "pack".into(),
+        installed_at: meta::now_rfc3339(),
+        content_state: "installing".into(),
+        resources: Vec::new(),
+        failed: Vec::new(),
+        disabled: Vec::new(),
+    });
+    meta::VersionMeta::write(dir, &document)
+}
+
+/// 落位整合包内容：资源、覆盖与元数据。
+///
+/// \`previous\` 是升级/补装前的记录：升级时据此把新版本不再声明的旧资源移入禁用目录。
+/// \`disable_undeclared\` 为假时保留旧记录（补装），为真时执行替换语义（升级）。
+pub(crate) async fn apply_content(
+    kernel: &KernelContext,
+    dir: &Path,
+    manifest: &manifest::Manifest,
+    archive: &mut Archive,
+    identity: ContentIdentity<'_>,
+    previous: Option<&meta::BepackInstanceMeta>,
+    disable_undeclared: bool,
+    reporter: &dyn InstallReporter,
+) -> Result<ContentOutcome, KernelError> {
+    let payload = dir.join(".bepack").join("content-payload");
+    let _ = std::fs::remove_dir_all(&payload);
+    std::fs::create_dir_all(&payload)?;
+
+    reporter.percent(10);
+    let total_items = manifest.resources.len().max(1);
+    let on_item = |index: usize, _total: usize, done: u64, total: Option<u64>| {
+        let base = 10.0 + 50.0 * (index as f64 / total_items as f64);
+        let fraction = total.filter(|total| *total > 0).map(|total| done as f64 / total as f64).unwrap_or(0.0);
+        let percent = (base + 50.0 / total_items as f64 * fraction.clamp(0.0, 1.0)).clamp(0.0, 60.0);
+        reporter.percent(percent as u8);
+        if let Some(total) = total {
+            reporter.detail_text(&format!(
+                "{}/{} · {} / {}",
+                index + 1,
+                total_items,
+                installer::human_bytes(done),
+                installer::human_bytes(total)
+            ));
+        }
+    };
+    let (prepared, mut failures) = resources::prepare_tolerant(manifest, archive, &payload, &on_item).await;
+    reporter.percent(60);
+
+    let document = meta::VersionMeta::read(dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
+    let roots = isolate::content_roots(dir, &document);
     let account = kernel.account().current();
     let xuid = account
         .as_ref()
         .and_then(|account| account.xuid.as_deref())
         .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+    let declared: Vec<String> = prepared
+        .iter()
+        .filter_map(|item| resources::target_relative(dir, &roots, xuid, item))
+        .collect();
 
-    progress.emit("bundled", 70, None, prepared.len() as u64, manifest.resources.len() as u64);
-    failures.extend(resources::place_tolerant(&stage, &roots, xuid, &prepared));
+    let mut disabled = previous.map(|pack| pack.disabled.clone()).unwrap_or_default();
+    if disable_undeclared {
+        if let Some(previous) = previous {
+            let stamp = chrono_like_stamp();
+            for old in previous.resources.iter() {
+                if old.path.is_empty() || declared.contains(&old.path) {
+                    continue;
+                }
+                disable(dir, &old.path, &stamp)?;
+                disabled.push(meta::BepackDisabledResource {
+                    name: old.name.clone(),
+                    path: old.path.clone(),
+                    disabled_at: meta::now_rfc3339(),
+                    reason: "new version no longer declares this resource".into(),
+                });
+            }
+        }
+    }
 
-    progress.emit("overrides", 80, None, 0, 0);
-    if let Err(error) = apply_overrides(&stage, &manifest, &mut archive) {
+    failures.extend(resources::place_tolerant(dir, &roots, xuid, &prepared));
+    reporter.percent(95);
+
+    reporter.phase("overrides");
+    if let Err(error) = apply_overrides(dir, manifest, archive) {
         failures.push(resources::ResourceFailure { field: "overrides".into(), reason: error.to_string() });
     }
 
-    progress.emit("verify", 88, None, 0, 0);
-    let installed = prepared.len() as u32;
-    let mut document = meta::VersionMeta::read(&stage).ok_or_else(|| invalid("runtime", "missing instance metadata"))?;
+    reporter.phase("verify");
+    let mut document = meta::VersionMeta::read(dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
     document.bepack = Some(meta::BepackInstanceMeta {
-        pack_id: request.pack_id.clone(),
-        manifest_id: manifest.manifest_id().to_owned(),
-        version: version.version.clone(),
-        package_sha256: version.sha256.clone(),
+        pack_id: identity.pack_id.to_owned(),
+        manifest_id: identity.manifest_id.to_owned(),
+        version: identity.version.to_owned(),
+        package_sha256: identity.package_sha256.to_owned(),
         mode: "pack".into(),
         installed_at: meta::now_rfc3339(),
+        content_state: "installed".into(),
         resources: prepared
             .iter()
             .enumerate()
             .map(|(index, resource)| meta::BepackResourceState {
                 index: index as u32,
-                path: resources::target_relative(&stage, &roots, xuid, resource).unwrap_or_default(),
+                path: resources::target_relative(dir, &roots, xuid, resource).unwrap_or_default(),
                 kind: format!("{:?}", resource.kind).to_lowercase(),
                 name: resource.name.clone(),
                 state: "ok".into(),
@@ -297,35 +739,99 @@ pub async fn install(kernel: &KernelContext, request: &InstallRequest) -> Result
             .iter()
             .map(|failure| meta::BepackResourceFailure { field: failure.field.clone(), reason: failure.reason.clone() })
             .collect(),
-        disabled: Vec::new(),
+        disabled,
     });
-    meta::VersionMeta::write(&stage, &document)?;
+    meta::VersionMeta::write(dir, &document)?;
+    let _ = std::fs::remove_dir_all(&payload);
+    reporter.percent(100);
 
-    let lock = installer::install_lock();
-    let _guard = lock.lock().await;
-    if kernel.versions_root().canonicalize()? != version_path || !installer::check_instance_name(&ctx, &check.name).available {
-        return Err(invalid("commit", "instance name or versions directory changed"));
+    Ok(ContentOutcome { installed: prepared.len() as u32, failures })
+}
+
+/// 游戏装好但内容没装完时的补装入口。
+///
+/// 只用实例里记录的摘要找包：目录可能已经发布了新版本，补装必须装回原来那一份；
+/// 本地导入的包没有目录来源，包不在缓存时只能提示重新导入。
+pub async fn retry_content(kernel: &KernelContext, instance: &str) -> Result<InstallReport, KernelError> {
+    if !cfg!(target_os = "windows") {
+        return Err(invalid("target", "integration packs install on Windows only"));
     }
-    let destination = version_path.join(&check.name);
-    match std::fs::symlink_metadata(&destination) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-        Ok(_) => return Err(invalid("commit", "instance already exists")),
+    let dir = instance_dir(kernel, instance);
+    let document = meta::VersionMeta::read(&dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
+    let current = document.bepack.clone().ok_or_else(|| invalid("instance", "this instance is not an integration pack"))?;
+    let reporter = SilentReporter;
+
+    let package = package_path(kernel, &current.package_sha256);
+    let resolved = if package.is_file() {
+        verify_digest(&package, &current.package_sha256)?;
+        let (manifest, archive) = manifest::read(&package)?;
+        let size = std::fs::metadata(&package).map(|meta| meta.len()).unwrap_or(0);
+        Ok(Resolved {
+            version: current.version.clone(),
+            sha256: current.package_sha256.clone(),
+            size,
+            manifest,
+            archive,
+        })
+    } else if current.pack_id.trim().is_empty() {
+        Err(invalid("package", "the imported bundle is no longer cached; import the pack again"))
+    } else {
+        resolve(kernel, &current.pack_id, &current.version, &reporter).await
+    };
+    let mut resolved = resolved?;
+    if resolved.sha256 != current.package_sha256 {
+        return Err(invalid("package", "the catalog no longer serves the installed version"));
     }
-    std::fs::rename(&stage, &destination)?;
-    progress.emit("done", 100, None, installed as u64, manifest.resources.len() as u64);
-    kernel.events().publish("version.installed", json!({ "name": check.name }));
+
+    write_content_state(&dir, &current, "installing")?;
+    let identity = ContentIdentity {
+        pack_id: &current.pack_id,
+        manifest_id: resolved.manifest.manifest_id(),
+        version: &resolved.version,
+        package_sha256: &resolved.sha256,
+    };
+    let outcome = apply_content(
+        kernel,
+        &dir,
+        &resolved.manifest,
+        &mut resolved.archive,
+        identity,
+        Some(&current),
+        false,
+        &reporter,
+    )
+    .await?;
+    kernel.events().publish("version.installed", json!({ "name": instance }));
 
     Ok(InstallReport {
-        instance: check.name,
-        pack_id: request.pack_id.clone(),
-        version: version.version,
-        installed,
-        failed: failures
-            .into_iter()
-            .map(|failure| FailedItem { field: failure.field, reason: failure.reason })
-            .collect(),
+        instance: instance.to_owned(),
+        pack_id: current.pack_id,
+        version: resolved.version,
+        installed: outcome.installed,
+        failed: outcome.failures.into_iter().map(|failure| FailedItem { field: failure.field, reason: failure.reason }).collect(),
     })
+}
+
+fn package_path(kernel: &KernelContext, sha256: &str) -> PathBuf {
+    kernel.paths().cache_dir().join("bepack").join("packages").join(format!("{sha256}.bepack"))
+}
+
+fn verify_digest(path: &Path, sha256: &str) -> Result<(), KernelError> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut DigestWriter(&mut digest))?;
+    if format!("{:x}", digest.finalize()) != sha256 {
+        return Err(invalid("package", "cached package digest mismatch"));
+    }
+    Ok(())
+}
+
+fn write_content_state(dir: &Path, pack: &meta::BepackInstanceMeta, state: &str) -> Result<(), KernelError> {
+    let mut document = meta::VersionMeta::read(dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
+    let mut next = pack.clone();
+    next.content_state = state.to_owned();
+    document.bepack = Some(next);
+    meta::VersionMeta::write(dir, &document)
 }
 
 // ---------------------------------------------------------------- 升级
@@ -351,10 +857,22 @@ fn instance_dir(kernel: &KernelContext, instance: &str) -> PathBuf {
 /// 检查是否有更新。
 ///
 /// 只比较版本与游戏版本：资源增删需要下载新包才能确定，放在 [`upgrade`] 里报告。
+/// 本地导入的整合包没有目录来源，不检查更新。
 pub async fn check_update(kernel: &KernelContext, instance: &str) -> Result<UpdateInfo, KernelError> {
     let dir = instance_dir(kernel, instance);
     let document = meta::VersionMeta::read(&dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
     let current = document.bepack.clone().ok_or_else(|| invalid("instance", "this instance is not an integration pack"))?;
+    if current.pack_id.trim().is_empty() {
+        return Ok(UpdateInfo {
+            instance: instance.to_owned(),
+            current_version: current.version,
+            latest_version: None,
+            available: false,
+            requires_reinstall: false,
+            game_version: None,
+            notes: vec!["imported".into()],
+        });
+    }
     let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let latest = pack.versions.first();
@@ -393,133 +911,12 @@ fn disable(root: &Path, relative: &str, stamp: &str) -> Result<(), KernelError> 
     Ok(())
 }
 
-/// 原地升级：只替换加载器与新包声明的资源，其余文件不动。
-///
-/// 不再声明的旧资源移入 `.bepack/disabled/<时间戳>/` 并写进元数据，供实例页展示。
-pub async fn upgrade(kernel: &KernelContext, instance: &str, version: Option<String>) -> Result<InstallReport, KernelError> {
-    if !cfg!(target_os = "windows") {
-        return Err(invalid("target", "integration packs install on Windows only"));
-    }
-    let dir = instance_dir(kernel, instance);
-    let mut document = meta::VersionMeta::read(&dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
-    let current = document.bepack.clone().ok_or_else(|| invalid("instance", "this instance is not an integration pack"))?;
-    let progress = Progress { kernel, instance, pack_id: &current.pack_id };
-    progress.emit("prepare", 1, None, 0, 0);
-
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
-    let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
-    let version = match version {
-        Some(wanted) => pack.versions.iter().find(|item| item.version == wanted).cloned(),
-        None => pack.versions.first().cloned(),
-    }
-    .ok_or_else(|| invalid("version", "the requested version is no longer available"))?;
-    if version.target != "windows" {
-        return Err(invalid("target", format!("unsupported runtime {:?}", version.target)));
-    }
-    if version.game_version != document.game_version {
-        return Err(invalid("game_version", "the new version targets a different game version; reinstall the integration pack instead"));
-    }
-
-    let package = download(kernel, &version.download_url, &version.sha256, version.size, &progress).await?;
-    progress.emit("package", 22, None, version.size, version.size);
-    let (manifest, mut archive) = manifest::read(&package)?;
-    if manifest.target() != "windows" {
-        return Err(invalid("target", format!("unsupported runtime {:?}", manifest.target())));
-    }
-
-    let ctx = installer::Ctx::from_kernel(kernel);
-    if let Some(loader) = &manifest.loader {
-        progress.emit("runtime", 32, None, 0, 0);
-        installer::install_bepack_loader(&ctx, &dir, &loader.version)
-            .await
-            .map_err(|error| invalid("loader", error))?;
-    }
-
-    let payload = dir.join(".bepack").join("upgrade-payload");
-    let _ = std::fs::remove_dir_all(&payload);
-    std::fs::create_dir_all(&payload)?;
-    progress.emit("remote", 50, None, 0, manifest.resources.len() as u64);
-    let (prepared, mut failures) = resources::prepare_tolerant(&manifest, &mut archive, &payload).await;
-    let roots = isolate::content_roots(&dir, &document);
-    let account = kernel.account().current();
-    let xuid = account
-        .as_ref()
-        .and_then(|account| account.xuid.as_deref())
-        .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
-    let stamp = chrono_like_stamp();
-
-    let declared: Vec<String> = prepared
-        .iter()
-        .filter_map(|item| resources::target_relative(&dir, &roots, xuid, item))
-        .collect();
-    progress.emit("bundled", 70, None, prepared.len() as u64, manifest.resources.len() as u64);
-    for relative in &declared {
-        disable(&dir, relative, &stamp)?;
-    }
-    failures.extend(resources::place_tolerant(&dir, &roots, xuid, &prepared));
-
-    progress.emit("overrides", 82, None, 0, 0);
-    if let Err(error) = apply_overrides(&dir, &manifest, &mut archive) {
-        failures.push(resources::ResourceFailure { field: "overrides".into(), reason: error.to_string() });
-    }
-
-    progress.emit("verify", 90, None, 0, 0);
-    let mut disabled = current.disabled.clone();
-    for old in current.resources.iter() {
-        if old.path.is_empty() || declared.contains(&old.path) {
-            continue;
-        }
-        disable(&dir, &old.path, &stamp)?;
-        disabled.push(meta::BepackDisabledResource {
-            name: old.name.clone(),
-            path: old.path.clone(),
-            disabled_at: meta::now_rfc3339(),
-            reason: "new version no longer declares this resource".into(),
-        });
-    }
-    let _ = std::fs::remove_dir_all(&payload);
-
-    document.bepack = Some(meta::BepackInstanceMeta {
-        pack_id: current.pack_id.clone(),
-        manifest_id: manifest.manifest_id().to_owned(),
-        version: version.version.clone(),
-        package_sha256: version.sha256.clone(),
-        mode: "pack".into(),
-        installed_at: meta::now_rfc3339(),
-        resources: prepared
-            .iter()
-            .enumerate()
-            .map(|(index, resource)| meta::BepackResourceState {
-                index: index as u32,
-                path: resources::target_relative(&dir, &roots, xuid, resource).unwrap_or_default(),
-                kind: format!("{:?}", resource.kind).to_lowercase(),
-                name: resource.name.clone(),
-                state: "ok".into(),
-            })
-            .collect(),
-        failed: failures
-            .iter()
-            .map(|failure| meta::BepackResourceFailure { field: failure.field.clone(), reason: failure.reason.clone() })
-            .collect(),
-        disabled,
-    });
-    meta::VersionMeta::write(&dir, &document)?;
-    progress.emit("done", 100, None, prepared.len() as u64, manifest.resources.len() as u64);
-
-    Ok(InstallReport {
-        instance: instance.to_owned(),
-        pack_id: current.pack_id,
-        version: version.version,
-        installed: prepared.len() as u32,
-        failed: failures.into_iter().map(|failure| FailedItem { field: failure.field, reason: failure.reason }).collect(),
-    })
-}
-
 /// 简短时间戳（禁用目录名用，避免引入日期库）。
 fn chrono_like_stamp() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     format!("{now}")
 }
+
 /// 实例的整合包状态（实例页展示用）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -532,6 +929,8 @@ pub struct InstancePackSummary {
     pub package_sha256: String,
     pub game_version: String,
     pub loader: Option<String>,
+    /// `installing` 表示游戏已装好、整合包内容还没装完，实例页据此提供补装。
+    pub content_state: String,
     pub resources: Vec<meta::BepackResourceState>,
     pub failed: Vec<meta::BepackResourceFailure>,
     pub disabled: Vec<meta::BepackDisabledResource>,
@@ -555,8 +954,51 @@ pub fn instance_status(kernel: &KernelContext, instance: &str) -> Result<Option<
         package_sha256: pack.package_sha256,
         game_version: document.game_version,
         loader: document.loader,
+        content_state: pack.content_state,
         resources: pack.resources,
         failed: pack.failed,
         disabled: pack.disabled,
     }))
+}
+
+// ---------------------------------------------------------------- 本地导入共用入口
+
+/// 把本地导入的包放进缓存（按摘要命名）。
+///
+/// 内容没装完时补装要按原摘要找回同一份包；导入后立刻删除源文件也不该让补装失效。
+pub(crate) fn cache_bundle(kernel: &KernelContext, path: &Path, sha256: &str) -> Result<(), KernelError> {
+    let target = package_path(kernel, sha256);
+    if target.is_file() {
+        return verify_digest(&target, sha256);
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = target.with_extension("part");
+    std::fs::copy(path, &temporary)?;
+    verify_digest(&temporary, sha256)?;
+    std::fs::rename(&temporary, &target)?;
+    Ok(())
+}
+
+/// 本地导入的游戏安装阶段：与目录安装共用同一个内核安装队列入口。
+pub(crate) async fn stage_game_public(
+    ctx: &installer::Ctx,
+    version_id: &str,
+    instance: &str,
+    loader: Option<&str>,
+) -> Result<(), KernelError> {
+    stage_game(ctx, version_id, instance, loader, &SilentReporter).await
+}
+
+/// 本地导入的内容阶段：与目录安装共用同一份落位实现。
+pub(crate) async fn install_content_public(
+    kernel: &KernelContext,
+    dir: &Path,
+    manifest: &manifest::Manifest,
+    archive: &mut Archive,
+    identity: ContentIdentity<'_>,
+) -> Result<(), KernelError> {
+    apply_content(kernel, dir, manifest, archive, identity, None, false, &SilentReporter).await?;
+    Ok(())
 }

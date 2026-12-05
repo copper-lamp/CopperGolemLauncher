@@ -81,9 +81,9 @@ pub fn default_platform() -> String {
     }
 }
 
-/// 协作式取消标记。
-#[derive(Debug, Default)]
-pub struct Cancel(AtomicBool);
+/// 协作式取消标记（可克隆：外部中止与内部检查共享同一个标记）。
+#[derive(Debug, Default, Clone)]
+pub struct Cancel(std::sync::Arc<AtomicBool>);
 
 impl Cancel {
     pub fn new() -> Self {

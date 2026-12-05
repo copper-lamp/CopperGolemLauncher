@@ -17,7 +17,10 @@ pub struct Resource {
     native_machine: Option<u16>,
 }
 
-async fn fetch(url: &str, expected: &str, path: &Path, budget: &mut u64) -> Result<(), KernelError> {
+/// 单文件下载的字节回调：已下载、响应声明的总量。
+pub type BytesCallback<'a> = dyn Fn(u64, Option<u64>) + Sync + 'a;
+
+async fn fetch(url: &str, expected: &str, path: &Path, budget: &mut u64, progress: Option<&BytesCallback<'_>>) -> Result<(), KernelError> {
     let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(180))
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -29,14 +32,25 @@ async fn fetch(url: &str, expected: &str, path: &Path, budget: &mut u64) -> Resu
         .and_then(reqwest::Response::error_for_status).map_err(|e| invalid("download", e.without_url()))?;
     let limit = MAX_BYTES.min(*budget);
     if response.content_length().is_some_and(|len| len > limit) { return Err(invalid("download", "size limit exceeded")); }
+    let declared = response.content_length();
     let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(path).await?;
     let mut digest = Sha256::new();
     let mut length = 0;
+    let mut reported = 0u64;
     while let Some(chunk) = response.chunk().await.map_err(|e| invalid("download", e.without_url()))? {
         length += chunk.len() as u64;
         if length > limit { return Err(invalid("download", "size limit exceeded")); }
         digest.update(&chunk);
         file.write_all(&chunk).await?;
+        if let Some(progress) = progress {
+            if length - reported >= 256 * 1024 {
+                reported = length;
+                progress(length, declared);
+            }
+        }
+    }
+    if let Some(progress) = progress {
+        progress(length, declared);
     }
     file.sync_all().await?;
     if format!("{:x}", digest.finalize()) != expected { return Err(invalid("sha256", "download digest mismatch")); }
@@ -191,7 +205,8 @@ pub struct ResourceFailure {
 
 /// 严格模式：任一项失败即整体失败（本地导入沿用此语义）。
 pub async fn prepare(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> Result<Vec<Resource>, KernelError> {
-    let (resources, failures) = prepare_tolerant(manifest, bundle, dir).await;
+    let noop = |_: usize, _: usize, _: u64, _: Option<u64>| {};
+    let (resources, failures) = prepare_tolerant(manifest, bundle, dir, &noop).await;
     match failures.into_iter().next() {
         Some(failure) => Err(invalid(&failure.field, failure.reason)),
         None => Ok(resources),
@@ -202,7 +217,12 @@ pub async fn prepare(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> R
 ///
 /// 整合包安装必须容忍单个外链资源失效：整包安装不应因为一个第三方站点
 /// 挂掉而全部失败。依赖校验也按"逐项"处理——依赖缺失只让该项失败。
-pub async fn prepare_tolerant(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> (Vec<Resource>, Vec<ResourceFailure>) {
+pub async fn prepare_tolerant(
+    manifest: &Manifest,
+    bundle: &mut Archive,
+    dir: &Path,
+    on_item: &(dyn Fn(usize, usize, u64, Option<u64>) + Sync),
+) -> (Vec<Resource>, Vec<ResourceFailure>) {
     let mut output: Vec<(usize, Resource)> = Vec::new();
     let mut failures = Vec::new();
     let mut packages = HashMap::new();
@@ -227,7 +247,8 @@ pub async fn prepare_tolerant(manifest: &Manifest, bundle: &mut Archive, dir: &P
                 }
                 Source::External(url, digest) => {
                     let file = dir.join(format!("download-{index}.zip"));
-                    fetch(url, digest, &file, &mut budget).await?;
+                    let report = |done: u64, total: Option<u64>| on_item(index, manifest.resources.len(), done, total);
+                    fetch(url, digest, &file, &mut budget, Some(&report)).await?;
                     if item.kind == Kind::ShaderPack {
                         verify_shader(&file, &mut expanded_budget)?;
                         (safe_filename(url, digest), file)

@@ -76,6 +76,10 @@ const {
   resumeAll,
   setConcurrency,
   refresh,
+  cancelJob,
+  retryJob,
+  removeJob,
+  clearJobs,
 } = useDownloads();
 const { get } = useSettings();
 // 移动端没有可唤起的文件管理器（内核侧明确报不支持），按钮直接不出现：
@@ -140,7 +144,7 @@ const contentClaimedTasks = computed(
 /** 该条目是否可手动触发安装：整包已落盘、且不处于下载中 / 安装中。 */
 function installableVersion(task: DownloadTask): string | null {
   // 内容记录没有游戏版本绑定；它的 id 是前端合成值，不能拿去查安装映射。
-  if (task.content_id) return null;
+  if (task.content_id || task.job_id != null) return null;
   if (task.status === "installing") return null;
   if (task.status !== "done" && task.status !== "failed") return null;
   return gameBindings.value[task.id] ?? null;
@@ -337,6 +341,20 @@ interface RowAction {
  * 图标占位——条目操作区因此始终是同样数量的按钮，不随状态忽多忽少。
  */
 function primaryAction(task: DownloadTask): RowAction {
+  if (task.job_id != null) {
+    // 安装 / 加载器任务由各自模块执行，下载中心只提供取消、重试与移除。
+    if (task.status === "installing" || task.status === "queued") {
+      return { icon: LoaderCircle, title: statusLabel(task), disabled: true };
+    }
+    if (task.status === "failed" || task.status === "cancelled") {
+      return {
+        icon: RotateCw,
+        title: t("download.actions.retry"),
+        run: () => void retryJob(task.job_kind, task.job_id!),
+      };
+    }
+    return { icon: CheckCircle2, title: t("download.status.done"), disabled: true };
+  }
   if (task.status === "installing") {
     return { icon: LoaderCircle, title: t("download.status.installing"), disabled: true };
   }
@@ -384,6 +402,7 @@ function recordOf(task: DownloadTask): ContentDownloadRecord | undefined {
  * 半成品），那条路径继续置灰，不假装能取消。
  */
 function canCancelOrRemove(task: DownloadTask): boolean {
+  if (task.job_id != null) return true;
   if (task.status !== "installing") return true;
   return recordOf(task)?.source === "lip";
 }
@@ -391,6 +410,11 @@ function canCancelOrRemove(task: DownloadTask): boolean {
 /** 移除 / 取消：内容记录走模块自己的删除命令，内核任务走下载服务。 */
 async function handleCancelOrRemove(task: DownloadTask) {
   if (!canCancelOrRemove(task)) return;
+  if (task.job_id != null) {
+    if (ACTIVE_STATUSES.has(task.status)) await cancelJob(task.job_kind, task.job_id);
+    else await removeJob(task.job_kind, task.job_id);
+    return;
+  }
   if (ACTIVE_STATUSES.has(task.status)) {
     // 内容安装不是内核下载任务，没有可取消的下载 id：只有内置 LIP 安装有取消协议。
     if (task.content_id) {
@@ -472,6 +496,7 @@ async function confirmClear() {
   try {
     await downloadClearHistory();
     await contentDownloadRecordsClear();
+    await clearJobs();
     await refresh();
     await loadRecords();
     window.dispatchEvent(new Event("content-download-records-updated"));
@@ -589,7 +614,7 @@ onBeforeUnmount(() => {
               <component :is="primaryAction(task).icon" :size="15" />
             </button>
             <button
-              v-if="!isMobile"
+              v-if="!isMobile && task.job_id == null"
               class="downloads__action"
               :title="t('download.actions.reveal')"
               @click="handleReveal(task)"
@@ -681,7 +706,7 @@ onBeforeUnmount(() => {
               <component :is="primaryAction(task).icon" :size="15" />
             </button>
             <button
-              v-if="!isMobile"
+              v-if="!isMobile && task.job_id == null"
               class="downloads__action"
               :title="t('download.actions.reveal')"
               @click="handleReveal(task)"

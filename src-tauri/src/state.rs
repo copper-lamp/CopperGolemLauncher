@@ -27,6 +27,9 @@ use crate::services::updater::UpdaterService;
 use crate::services::window::MainWindow;
 
 /// 内核上下文。
+///
+/// 全部字段都是 `Arc` / `Handle`：克隆只增加引用计数，供后台任务持有一份。
+#[derive(Clone)]
 pub struct KernelContext {
     runtime: tokio::runtime::Handle,
     paths: Arc<Paths>,

@@ -6,6 +6,7 @@ import { computed, readonly, ref } from "vue";
 
 import {
   downloadTasks,
+  type DownloadStatus,
   type DownloadTask,
   downloadPause,
   downloadResume,
@@ -17,6 +18,24 @@ import {
   downloadConcurrency,
   downloadSetConcurrency,
 } from "../api/download";
+import { listen } from "@tauri-apps/api/event";
+
+import {
+  packJobCancel,
+  packJobRemove,
+  packJobRetry,
+  packJobs,
+  type InstallJob,
+} from "../api/download";
+import {
+  LOADER_JOB_KIND,
+  loaderJobCancel,
+  loaderJobClear,
+  loaderJobRemove,
+  loaderJobRetry,
+  loaderJobs as fetchLoaderJobs,
+  type LoaderJob,
+} from "../api/loader";
 import { onDownload } from "../events";
 import { showToast } from "./useToast";
 
@@ -27,13 +46,101 @@ const coreTasks = ref<DownloadTask[]>([]);
  * 复用整包时后端直接进安装、不创建下载任务，下载引擎不会发 created/progress。
  * 这里补一条 installing 行，让下载列表仍出现该项目并播放安装动画，只是跳过下载。
  */
+/** 整合包安装任务（与下载任务同列表展示）。 */
+const jobs = ref<InstallJob[]>([]);
+/** 加载器安装任务（与下载任务同列表展示）。 */
+const loaderJobsState = ref<LoaderJob[]>([]);
 const installOverlays = ref<DownloadTask[]>([]);
 let overlaySeq = 1;
 
+/** 任务状态映射：运行中的安装任务用 installing，让列表按「进行中」渲染。 */
+function jobStatus(state: InstallJob["state"]): DownloadStatus {
+  if (state === "queued") return "queued";
+  if (state === "running") return "installing";
+  if (state === "done") return "done";
+  if (state === "cancelled") return "cancelled";
+  return "failed";
+}
+
+/** 安装任务 → 下载条目：与普通下载行同一外观，只是阶段会走更多步。 */
+function jobTask(job: InstallJob): DownloadTask {
+  return {
+    id: -1_000_000 - job.id,
+    filename: job.title,
+    url: "packjob://" + job.id,
+    dest: "",
+    total_bytes: 0,
+    downloaded_bytes: 0,
+    speed_bytes_per_sec: 0,
+    status: jobStatus(job.state),
+    error: job.error,
+    retry_count: 0,
+    created_at_ms: job.createdAt,
+    phase_progress: job.percent / 100,
+    stage: job.detail || "download.pack.stage." + job.phase,
+    stage_detail: job.detailText || job.version + " · " + job.instance,
+    job_id: job.id,
+    job_kind: job.kind,
+  };
+}
+
 const tasks = computed<DownloadTask[]>(() => [
   ...coreTasks.value,
+  ...jobs.value.map(jobTask),
+  ...loaderJobsState.value.map(loaderJobTask),
   ...installOverlays.value,
 ]);
+
+function loaderJobStatus(state: LoaderJob["state"]): DownloadStatus {
+  if (state === "queued") return "queued";
+  if (state === "running") return "installing";
+  if (state === "done") return "done";
+  if (state === "cancelled") return "cancelled";
+  return "failed";
+}
+
+/** 加载器任务 → 下载条目：标题写加载器与版本，副标题写实例。 */
+function loaderJobTask(job: LoaderJob): DownloadTask {
+  return {
+    id: -2_000_000 - job.id,
+    filename: `LeviLamina ${job.version}`,
+    url: "loaderjob://" + job.id,
+    dest: "",
+    total_bytes: 0,
+    downloaded_bytes: 0,
+    speed_bytes_per_sec: 0,
+    status: loaderJobStatus(job.state),
+    error: job.error,
+    retry_count: 0,
+    created_at_ms: job.createdAt,
+    phase_progress: job.progress,
+    stage: job.stage || "download.stage.loader_preparing",
+    stage_detail: job.detail || `${job.version} · ${job.instance}`,
+    job_id: job.id,
+    job_kind: job.kind,
+  };
+}
+
+function upsertLoaderJob(job: LoaderJob) {
+  const index = loaderJobsState.value.findIndex((item) => item.id === job.id);
+  if (index >= 0) loaderJobsState.value[index] = job;
+  else loaderJobsState.value.push(job);
+}
+
+function upsertJob(job: InstallJob) {
+  const index = jobs.value.findIndex((item) => item.id === job.id);
+  if (index >= 0) jobs.value[index] = job;
+  else jobs.value.push(job);
+}
+
+async function refreshJobs(): Promise<void> {
+  const [nextJobs, nextLoaderJobs] = await Promise.allSettled([
+    packJobs(),
+    fetchLoaderJobs(),
+  ]);
+  if (nextJobs.status === "fulfilled") jobs.value = nextJobs.value;
+  if (nextLoaderJobs.status === "fulfilled") loaderJobsState.value = nextLoaderJobs.value;
+}
 const concurrency = ref(3);
 const initialized = ref(false);
 
@@ -107,6 +214,17 @@ export async function initDownloads(): Promise<void> {
     onDownload("created", receive), onDownload("progress", receive), onDownload("status", receive),
   ]);
   try { coreTasks.value = await downloadTasks(); } catch { /* retain event state */ }
+  await refreshJobs();
+  try {
+    await listen<InstallJob>("bepack-job", (event) => upsertJob(event.payload));
+  } catch {
+    // 事件订阅失败时仍可由 refreshJobs 拉取。
+  }
+  try {
+    await listen<LoaderJob>("loader-job", (event) => upsertLoaderJob(event.payload));
+  } catch {
+    // 事件订阅失败时仍可由 refreshJobs 拉取。
+  }
   loading = false;
   for (const task of buffered.values()) upsert(task);
   try {
@@ -133,6 +251,44 @@ export function useDownloads() {
     activeCount,
     /** 重拉全量快照（批量操作后由调用方决定何时刷新）。 */
     refresh,
+    refreshJobs,
+    upsertJob,
+    async cancelJob(kind: string | undefined, id: number) {
+      try {
+        if (kind === LOADER_JOB_KIND) await loaderJobCancel(id);
+        else await packJobCancel(id);
+        await refreshJobs();
+      } catch (e) {
+        showToast(String(e), "error");
+      }
+    },
+    async retryJob(kind: string | undefined, id: number) {
+      try {
+        if (kind === LOADER_JOB_KIND) await loaderJobRetry(id);
+        else await packJobRetry(id);
+        await refreshJobs();
+      } catch (e) {
+        showToast(String(e), "error");
+      }
+    },
+    async removeJob(kind: string | undefined, id: number) {
+      try {
+        if (kind === LOADER_JOB_KIND) await loaderJobRemove(id);
+        else await packJobRemove(id);
+        await refreshJobs();
+      } catch (e) {
+        showToast(String(e), "error");
+      }
+    },
+    async clearJobs() {
+      // 加载器任务由加载器模块清理；整合包任务暂不提供批量清理。
+      try {
+        await loaderJobClear();
+        await refreshJobs();
+      } catch (e) {
+        showToast(String(e), "error");
+      }
+    },
     async setConcurrency(value: number) {
       try {
         concurrency.value = await downloadSetConcurrency(value);

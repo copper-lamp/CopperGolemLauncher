@@ -1,6 +1,7 @@
 //! Standard BePack installation. The complete instance lives in a private sibling
 //! transaction until a single rename makes it visible to the launcher.
 pub mod archive;
+pub mod job;
 pub mod manifest;
 pub mod market;
 pub mod resources;
@@ -8,7 +9,7 @@ pub mod resources;
 use std::{fs, io, path::{Path, PathBuf}};
 use serde::Serialize;
 
-use crate::{error::KernelError, modules::{game_download::installer, home::{isolate, meta}}, state::KernelContext};
+use crate::{error::KernelError, modules::game_download::installer, state::KernelContext};
 use archive::Archive;
 use manifest::Manifest;
 
@@ -187,45 +188,23 @@ pub async fn install(kernel: &KernelContext, path: &Path, snapshot_sha256: &str,
     let ctx = installer::Ctx::from_kernel(kernel);
     let check = installer::check_instance_name(&ctx, raw_name);
     if raw_name != check.name || !check.available { return Err(invalid("instance", "choose an available portable instance name")); }
-    let versions = kernel.versions_root();
-    fs::create_dir_all(&versions)?;
-    if !no_link(&fs::symlink_metadata(&versions)?) { return Err(invalid("destination", "versions root is a link or reparse point")); }
-    let version_path = versions.canonicalize()?;
-    let parent = checked_path(&version_path, Path::new(".bepack"), false)?;
-    match fs::create_dir(&parent) {
-        Ok(()) => {},
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
-        Err(e) => return Err(e.into()),
-    }
-    checked_path(&version_path, Path::new(".bepack"), false)?;
-    let transaction = tempfile::Builder::new().prefix("install-").tempdir_in(&parent)?;
-    let stage = transaction.path().join("instance");
-    let payload = transaction.path().join("resources");
-    fs::create_dir(&payload)?;
-    let resources = resources::prepare(&manifest, &mut archive, &payload).await?;
-    installer::stage_bepack_runtime(&ctx, transaction.path(), &stage, &check.name, &manifest.game_version, manifest.loader.as_ref().map(|l| l.version.as_str()))
-        .await.map_err(|e| invalid("runtime", e))?;
-    let meta = meta::VersionMeta::read(&stage).ok_or_else(|| invalid("runtime", "missing instance metadata"))?;
-    let roots = isolate::content_roots(&stage, &meta);
-    let account = kernel.account().current();
-    let xuid = account.as_ref().and_then(|account| account.xuid.as_deref())
-        .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
-    resources::place(&stage, &roots, xuid, &resources)?;
-    apply_overrides(&stage, &manifest, &mut archive)?;
-    let lock = installer::install_lock();
-    let _guard = lock.lock().await;
-    if kernel.versions_root().canonicalize()? != version_path || !installer::check_instance_name(&ctx, &check.name).available {
-        return Err(invalid("commit", "instance name or versions directory changed"));
-    }
-    let destination = version_path.join(&check.name);
-    match fs::symlink_metadata(&destination) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-        Err(e) => return Err(e.into()),
-        Ok(_) => return Err(invalid("commit", "instance already exists")),
-    }
-    // The Windows rename implementation declines to replace an occupied directory.
-    fs::rename(&stage, destination)?;
-    kernel.events().publish("version.installed", serde_json::json!({"name": check.name}));
+
+    // 与目录安装同一条链路：游戏与加载器交给内核安装队列，装完再落整合包内容。
+    let version_id = installer::resolve_game_version_id(&ctx, &manifest.game_version).await?;
+    let loader = manifest.loader.as_ref().map(|loader| loader.version.clone());
+    // 把包留在缓存里：内容没装完时补装要按原摘要找回同一份，而不是重新导入。
+    market::cache_bundle(kernel, path, snapshot_sha256)?;
+    market::stage_game_public(&ctx, &version_id, &check.name, loader.as_deref()).await?;
+
+    let dir = ctx.install_dir(&check.name);
+    let identity = market::ContentIdentity {
+        pack_id: "",
+        manifest_id: manifest.manifest_id(),
+        version: &manifest.version,
+        package_sha256: snapshot_sha256,
+    };
+    market::write_pending(&dir, identity)?;
+    market::install_content_public(kernel, &dir, &manifest, &mut archive, identity).await?;
     Ok(())
 }
 

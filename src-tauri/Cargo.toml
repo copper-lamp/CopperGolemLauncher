@@ -74,7 +74,7 @@ copper-native-module-protocol = { path = "../copper-native-module-protocol" }
 copper-core-hook = { path = "../native/hook" }
 
 [target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream", "gzip"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_ToolHelp",
@@ -115,7 +115,7 @@ windows = { version = "0.58", features = [
 ] }
 
 [target.'cfg(not(windows))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
 
 # 桌面平台专属依赖：
 # - keyring：系统密钥环，无 Android 后端（Android 走 Keystore，见 platform/secret.rs）。

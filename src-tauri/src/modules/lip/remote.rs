@@ -205,11 +205,18 @@ impl RemoteClient {
     pub(super) async fn download_zip_source(&self, urls: &[String], dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>) -> Result<String, LipError> {
         let mut last_error = String::from("no url");
         for url in urls {
-            for candidate in self.asset_candidates(url) {
+            let candidates = self.asset_candidates(url);
+            let last = candidates.len().saturating_sub(1);
+            for (index, candidate) in candidates.iter().enumerate() {
                 cancel.check()?;
-                match self.download_one(&candidate, dest, cancel, progress).await {
+                // 除最后一个候选外都允许「太慢就换源」：最后一个是兜底，跑到底。
+                let allow_switch = index < last;
+                match self.download_one(candidate, dest, cancel, progress, allow_switch).await {
                     Ok(()) => return Ok(url.clone()),
-                    Err(error) => last_error = format!("{candidate}: {error}"),
+                    Err(error) => {
+                        log::debug!("[lip] {candidate}: {error}");
+                        last_error = format!("{candidate}: {error}");
+                    }
                 }
             }
         }
@@ -230,7 +237,7 @@ impl RemoteClient {
         vec![url.to_string()]
     }
 
-    async fn download_one(&self, url: &str, dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>) -> Result<(), LipError> {
+    async fn download_one(&self, url: &str, dest: &Path, cancel: &Cancel, progress: Option<&BytesProgress<'_>>, allow_switch: bool) -> Result<(), LipError> {
         let response = tokio::time::timeout(CONNECT_TIMEOUT, self.http.get(url).send())
             .await
             .map_err(|_| LipError::Network(format!("{url}: connect timed out")))?
@@ -251,6 +258,7 @@ impl RemoteClient {
         let part = dest.with_extension("zip.part");
         let mut file = tokio::fs::File::create(&part).await.map_err(LipError::Io)?;
         let mut stream = response.bytes_stream();
+        let started = std::time::Instant::now();
         let mut total = 0u64;
         let mut reported = 0u64;
         let mut failure: Option<LipError> = None;
@@ -278,6 +286,19 @@ impl RemoteClient {
                 }
             };
             total += chunk.len() as u64;
+            // 慢速换源：3 秒、至少 512 KiB 之后仍低于 96 KB/s 就认为这条线路不可用。
+            // 只有「出错」才换源时，慢线路会一直耗到超时，这正是加载器安装慢的主因之一。
+            if allow_switch && total >= 512 * 1024 {
+                let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                let speed = total as f64 / elapsed;
+                if elapsed > 3.0 && speed < 96.0 * 1024.0 {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return Err(LipError::Network(format!(
+                        "{url}: {:.0} KB/s 太慢，换下一个源",
+                        speed / 1024.0
+                    )));
+                }
+            }
             if total > MAX_DOWNLOAD_BYTES {
                 failure = Some(LipError::Network("download exceeds size limit".into()));
                 break;

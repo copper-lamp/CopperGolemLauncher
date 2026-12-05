@@ -12,22 +12,27 @@
 // 模式写入走 `homeVersionSaveMeta({ mode })`：分段控件的选中态只跟随后端返回的视图，
 // 不做乐观更新，失败时不会留下"看起来切过去了"的假状态。开关同理。
 
-import { computed, ref, watch, type Component } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
 import {
   Boxes,
+  Download,
   Gamepad2,
   PlugZap,
   Puzzle,
+  RefreshCw,
   RotateCcw,
   Settings2,
   Trash2,
 } from "@lucide/vue";
+import { listen } from "@tauri-apps/api/event";
 
 import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import { usePlatform } from "../../composables/usePlatform";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
+import CoButton from "../../components/ui/CoButton.vue";
+import CoDropdown from "../../components/ui/CoDropdown.vue";
 import InstancePackPanel from "./InstancePackPanel.vue";
 import type { InstancePackSummary } from "../content-download/api";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
@@ -35,15 +40,20 @@ import IconEditDialog from "./IconEditDialog.vue";
 import InstanceEditDialog from "./InstanceEditDialog.vue";
 import {
   homeLaunchFileRestore,
-  homeLevilaminaOptions,
-  homeLevilaminaInstall,
-  type LoaderOption,
   homeLaunchFileState,
   homeVersionDelete,
   homeVersionSaveMeta,
   type LaunchFileState,
   type VersionView,
 } from "../../api/home";
+import {
+  loaderJobSubmit,
+  loaderStatus,
+  loaderVersions,
+  type LoaderJob,
+  type LoaderStatus,
+  type LoaderVersions,
+} from "../../api/loader";
 import { compatibilityReason, useCompatibilityText } from '../../services/compatibility-messages';
 import { useVersionInstance } from "./useVersionInstance";
 
@@ -68,7 +78,7 @@ interface EntryActionGroup {
 
 const { t } = useI18n();
 const router = useRouter();
-const { isMobile, isAndroid, isWindows } = usePlatform();
+const { isAndroid, isWindows } = usePlatform();
 const { current, currentName, loading, refresh, applyView } = useVersionInstance();
 
 const iconDialogOpen = ref(false);
@@ -77,40 +87,122 @@ const switching = ref(false);
 const saving = ref(false);
 const restoring = ref(false);
 const launchState = ref<LaunchFileState | null>(null);
-const loaderOptions = ref<LoaderOption[]>([]);
+const loaderStatusView = ref<LoaderStatus | null>(null);
+const loaderCatalog = ref<LoaderVersions | null>(null);
 const selectedLoader = ref("");
 const loaderBusy = ref(false);
 const loaderLoading = ref(false);
 
-async function refreshLoaderOptions() {
+const loaderInstalled = computed(() => loaderStatusView.value?.installed === true);
+const loaderInstalledVersion = computed(() => loaderStatusView.value?.version ?? "");
+
+const loaderOptions = computed(() =>
+  (loaderCatalog.value?.versions ?? []).map((option) => ({
+    value: option.version,
+    label: option.version,
+    hint: option.compatible ? undefined : t("module.home.loader.incompatible"),
+  })),
+);
+
+/** 最新版是列表第一项（桌面版本库与 Android tag 都按新到旧排序）。 */
+const loaderLatest = computed(() => loaderOptions.value[0]?.value ?? "");
+
+/** 已安装且最新版不同时才允许升级。 */
+const loaderCanUpgrade = computed(
+  () => loaderInstalled.value && !!loaderLatest.value && loaderLatest.value !== loaderInstalledVersion.value,
+);
+
+const loaderReason = computed(() => {
+  const reason = loaderCatalog.value?.reason;
+  if (!reason) return "";
+  const key = `module.home.loader.reason.${reason}`;
+  const text = t(key);
+  return text === key ? (loaderCatalog.value?.detail ?? reason) : text;
+});
+
+const loaderInstalledLabel = computed(() =>
+  loaderInstalled.value
+    ? t("module.home.loader.installed", { version: loaderInstalledVersion.value })
+    : t("module.home.loader.not_installed"),
+);
+
+async function refreshLoader() {
   const view = current.value;
-  loaderOptions.value = [];
+  loaderStatusView.value = null;
+  loaderCatalog.value = null;
   selectedLoader.value = "";
   if (!view || view.compatibility) return;
   loaderLoading.value = true;
   try {
-    loaderOptions.value = await homeLevilaminaOptions(view.name);
-    selectedLoader.value = view.loader && loaderOptions.value.some(option => option.version === view.loader) ? view.loader : loaderOptions.value[0]?.version ?? "";
+    const [status, versions] = await Promise.all([
+      loaderStatus(view.name),
+      loaderVersions(view.name),
+    ]);
+    loaderStatusView.value = status;
+    loaderCatalog.value = versions;
+    // 同步版本视图里的 loader 字段，避免加载器装完后「未安装」警告仍然残留。
+    if (current.value?.name === view.name && current.value.loader !== (status.version ?? "")) {
+      applyView({ ...current.value, loader: status.version ?? "" });
+    }
+    const options = versions.versions.map((option) => option.version);
+    selectedLoader.value =
+      status.version && options.includes(status.version)
+        ? status.version
+        : options[0] ?? "";
   } catch {
-    loaderOptions.value = [];
+    loaderStatusView.value = null;
+    loaderCatalog.value = null;
   } finally {
     loaderLoading.value = false;
   }
 }
 
-async function installLoader() {
+/** 投递到下载中心：安装 / 重装（`force`）与升级都走同一条任务。 */
+async function submitLoader(force: boolean, version: string) {
   const view = current.value;
-  if (!view || !selectedLoader.value || loaderBusy.value) return;
+  if (!view || !version || loaderBusy.value) return;
   loaderBusy.value = true;
   try {
-    applyView(await homeLevilaminaInstall(view.name, selectedLoader.value));
-    showToast(t("module.home.instance.mode.loader_success"), "success");
+    await loaderJobSubmit(view.name, version, force);
+    showToast(t("module.home.instance.mode.loader_job_submitted", { version }), "success");
   } catch (error) {
     showToast(t("module.home.instance.mode.loader_failed", { message: String(error) }), "error");
   } finally {
     loaderBusy.value = false;
   }
 }
+
+function reinstallOrInstallLoader() {
+  const target = selectedLoader.value || loaderLatest.value;
+  void submitLoader(loaderInstalled.value, target);
+}
+
+function upgradeLoader() {
+  if (!loaderCanUpgrade.value) return;
+  void submitLoader(false, loaderLatest.value);
+}
+
+let unlistenLoaderChanged: (() => void) | null = null;
+let unlistenLoaderJob: (() => void) | null = null;
+
+onMounted(async () => {
+  unlistenLoaderChanged = await listen<{ instance: string }>("loader-changed", (event) => {
+    if (event.payload.instance === current.value?.name) void refreshLoader();
+  });
+  unlistenLoaderJob = await listen<LoaderJob>("loader-job", (event) => {
+    if (event.payload.instance !== current.value?.name) return;
+    if (["done", "failed", "cancelled", "interrupted"].includes(event.payload.state)) {
+      void refreshLoader();
+    }
+  });
+});
+
+onBeforeUnmount(() => {
+  unlistenLoaderChanged?.();
+  unlistenLoaderJob?.();
+  unlistenLoaderChanged = null;
+  unlistenLoaderJob = null;
+});
 
 /** 创建日期只取年月日，RFC3339 的时分秒对用户没有意义。 */
 const createdLabel = computed(() => {
@@ -336,7 +428,7 @@ const actionGroups = computed<EntryActionGroup[]>(() => {
 // ---------------------------------------------------------------- 生命周期
 
 /** 当前实例变化后重取启动文件状态（还原按钮的可用性依赖它）。 */
-watch(currentName, () => { void refreshLaunchState(); void refreshLoaderOptions(); }, { immediate: true });
+watch(currentName, () => { void refreshLaunchState(); void refreshLoader(); }, { immediate: true });
 
 async function deleteVersion() {
   const target = current.value;
@@ -408,14 +500,47 @@ function onUpdated(updated: VersionView) {
           <p v-if="modeWarning" class="entry__warning">{{ modeWarning }}</p>
           <p v-else-if="modeHint" class="entry__hint">{{ modeHint }}</p>
           <div v-if="current.mode === 'levi'" class="entry__loader">
-            <span class="entry__section-label">{{ t("module.home.instance.mode.loader_label") }}</span>
-            <span class="entry__loader-version">{{ current.loader || t("module.home.instance.mode.loader_none") }}</span>
-            <select v-model="selectedLoader" class="entry__loader-select" :disabled="loaderLoading || loaderBusy || !loaderOptions.length || !!current.compatibility || isMobile">
-              <option v-for="option in loaderOptions" :key="option.version" :value="option.version">{{ option.version }}</option>
-            </select>
-            <button class="entry__loader-button" type="button" :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility || isMobile" @click="void installLoader">
-              {{ loaderBusy ? t("module.home.instance.mode.loader_installing") : current.loader ? t("module.home.instance.mode.loader_update") : t("module.home.instance.mode.loader_install") }}
-            </button>
+            <div class="entry__loader-head">
+              <span class="entry__section-label">{{ t("module.home.instance.mode.loader_label") }}</span>
+              <span class="entry__loader-version">{{ loaderInstalledLabel }}</span>
+            </div>
+            <div class="entry__loader-row">
+              <CoDropdown
+                v-model="selectedLoader"
+                class="entry__loader-select"
+                :label="t('module.home.loader.version')"
+                :options="loaderOptions"
+                :placeholder="t('module.home.loader.version_placeholder')"
+                :empty-text="loaderReason || t('module.home.loader.no_versions')"
+                :disabled="loaderLoading || loaderBusy || !loaderOptions.length || !!current.compatibility"
+              />
+              <div class="entry__loader-actions">
+                <CoButton
+                  size="sm"
+                  variant="primary"
+                  :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility"
+                  @click="reinstallOrInstallLoader"
+                >
+                  <RefreshCw v-if="loaderInstalled" :size="15" />
+                  <Download v-else :size="15" />
+                  {{
+                    loaderInstalled
+                      ? t("module.home.instance.mode.loader_reinstall")
+                      : t("module.home.instance.mode.loader_install")
+                  }}
+                </CoButton>
+                <CoButton
+                  size="sm"
+                  variant="secondary"
+                  :disabled="loaderLoading || loaderBusy || !loaderCanUpgrade || !!current.compatibility"
+                  @click="upgradeLoader"
+                >
+                  <Download :size="15" />
+                  {{ t("module.home.instance.mode.loader_upgrade") }}
+                </CoButton>
+              </div>
+            </div>
+            <p v-if="loaderReason && !loaderOptions.length" class="entry__hint">{{ loaderReason }}</p>
           </div>
         </div>
 
@@ -623,39 +748,53 @@ function onUpdated(updated: VersionView) {
 }
 
 .entry__loader {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
   gap: var(--copper-space-2);
-  padding: var(--copper-space-2);
+  padding: var(--copper-space-3);
   border-radius: var(--copper-radius-md);
   background: var(--copper-surface-raised, var(--copper-surface));
   box-shadow: var(--copper-shadow-inset);
 }
 
+.entry__loader-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--copper-space-3);
+  min-width: 0;
+}
+
 .entry__loader-version {
   color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.entry__loader-select, .entry__loader-button {
-  min-height: 34px;
-  max-width: 100%;
-  padding: 0 var(--copper-space-3);
-  border: 0;
-  border-radius: var(--copper-radius-sm);
-  background: var(--copper-surface);
-  color: var(--copper-text);
-  box-shadow: var(--copper-shadow-raised);
-  font: inherit;
+/* 左下拉吃掉剩余宽度，右侧固定操作按钮；下拉展开时按钮留在顶部。 */
+.entry__loader-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--copper-space-2);
+  min-width: 0;
 }
 
-.entry__loader-button { cursor: pointer; }
-.entry__loader-button:disabled, .entry__loader-select:disabled { opacity: .55; cursor: not-allowed; }
+.entry__loader-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.entry__loader-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--copper-space-2);
+}
+
 @media (max-width: 600px) {
-.entry__loader { grid-template-columns: minmax(0, 1fr) auto; }
-.entry__loader .entry__section-label { grid-column: 1 / -1; }
-.entry__loader-version { grid-column: 1 / -1; }
+  .entry__loader-row { flex-direction: column; align-items: stretch; }
+  .entry__loader-actions { justify-content: flex-end; }
 }
 
 .entry__hint {

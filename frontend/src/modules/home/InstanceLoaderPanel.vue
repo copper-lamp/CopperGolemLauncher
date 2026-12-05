@@ -22,6 +22,7 @@ import { usePlatform } from "../../composables/usePlatform";
 import { androidApkPickResult } from "../game-download/api";
 import {
   loaderInstall,
+  loaderJobSubmit,
   loaderRecover,
   loaderStatus,
   loaderUninstall,
@@ -112,12 +113,20 @@ async function run(action: () => Promise<LoaderStatus>, successKey: string) {
   }
 }
 
-function installSelected() {
-  if (!selected.value) return;
-  void run(
-    () => loaderInstall(props.instance, selected.value),
-    "module.home.loader.installed_toast",
-  );
+async function installSelected() {
+  if (!selected.value || busy.value) return;
+  // 远程安装投递到下载中心，进度与结果由任务条目统一展示。
+  busy.value = true;
+  errorText.value = "";
+  try {
+    await loaderJobSubmit(props.instance, selected.value, false);
+    showToast(t("module.home.loader.job_submitted"), "success");
+  } catch (error) {
+    errorText.value = String(error).replace(/^Error:\s*/, "");
+    showToast(errorText.value, "error");
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function recoverPending() {
@@ -190,6 +199,7 @@ async function installLocal() {
 }
 
 let unlisten: (() => void) | null = null;
+let unlistenChanged: (() => void) | null = null;
 
 onMounted(async () => {
   unlisten = await listen<{
@@ -201,12 +211,18 @@ onMounted(async () => {
     if (event.payload.instance !== props.instance) return;
     progress.value = { percent: event.payload.percent, item: event.payload.item };
   });
+  unlistenChanged = await listen<{ instance: string }>("loader-changed", (event) => {
+    if (event.payload.instance !== props.instance) return;
+    void refresh();
+  });
   await refresh();
 });
 
 onBeforeUnmount(() => {
   unlisten?.();
   unlisten = null;
+  unlistenChanged?.();
+  unlistenChanged = null;
 });
 
 watch(

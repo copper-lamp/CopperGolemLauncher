@@ -33,6 +33,8 @@ import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import { useSettings } from "../../composables/useSettings";
 import { flyToDownloads } from "../../composables/useDownloadFeedback";
+import { packSubmit } from "../../api/download";
+import { useDownloads } from "../../composables/useDownloads";
 import { homeVersionsList, type VersionView } from "../../api/home";
 import TipsRotator from "../../components/TipsRotator.vue";
 import CoPage from "../../components/layout/CoPage.vue";
@@ -48,6 +50,9 @@ import {
 } from "./badges";
 import { detailCrumbTitle } from "./detailCrumb";
 import RailToc from "./RailToc.vue";
+// 安装整合包复用游戏安装的命名弹窗：实例名交互与判定只有一套。
+import InstanceNameDialog from "../game-download/InstanceNameDialog.vue";
+import type { PackDialogContext } from "../game-download/pack-dialog";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
 import { usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
@@ -64,6 +69,7 @@ import {
   contentDownloadArkeStatus,
   contentDownloadLipEnv,
   contentDownloadLipInstall,
+  packPreview,
   formatBytes,
   type ContentDetail,
   type ContentFile,
@@ -79,6 +85,7 @@ const KB = `${MB_KEY}.detail`;
 const route = useRoute();
 const router = useRouter();
 const { t, locale } = useI18n();
+const downloads = useDownloads();
 const settings = useSettings();
 
 const detail = ref<ContentDetail | null>(null);
@@ -96,15 +103,53 @@ const detailRoot = ref<HTMLElement | null>(null);
 
 /** 整合包安装弹窗：默认装目录里的最新稳定版本。 */
 const packDialogOpen = ref(false);
+/** 预览准备中（下载并解析 .bepack），按钮据此给出反馈。 */
+const packPreparing = ref(false);
+const packContext = ref<PackDialogContext | null>(null);
 const packInstallVersion = computed(() => {
   const versions = detail.value?.pack?.versions ?? [];
   if (!versions.length) return null;
   return versions.find((version) => !version.version.includes("-")) ?? versions[0];
 });
 
-function openPackInstall() {
-  if (!detail.value?.pack?.versions.length) return;
-  packDialogOpen.value = true;
+/** 目录 id 从跨源 id 里取：`bedrockmod:<pack_id>`。 */
+function packId(): string {
+  const id = detail.value?.item.id ?? "";
+  return id.startsWith("bedrockmod:") ? id.slice("bedrockmod:".length) : id;
+}
+
+/**
+ * 打开安装弹窗：先让后端解析包（游戏版本、加载器、资源数、推荐实例名），
+ * 再交给游戏安装的命名弹窗；确认后走内核安装队列。
+ */
+async function openPackInstall(version?: string) {
+  const target = version ?? packInstallVersion.value?.version;
+  if (!target || packPreparing.value) return;
+  packPreparing.value = true;
+  try {
+    // 只读目录：命名弹窗立刻出现，包在确认后才下载与解析。
+    const preview = await packPreview({ packId: packId(), version: target });
+    packContext.value = {
+      packId: preview.packId,
+      version: preview.version,
+      suggestedInstance: preview.suggestedInstance,
+    };
+    packDialogOpen.value = true;
+  } catch (error) {
+    showToast(String(error).replace(/^Error:\s*/, ""), "error");
+  } finally {
+    packPreparing.value = false;
+  }
+}
+
+/** 确认后直接投递：关窗即进下载中心，与常规安装一致。 */
+function installPack(instance: string) {
+  const context = packContext.value;
+  if (!context) return;
+  const title = detail.value?.item.name ?? instance;
+  void packSubmit({ kind: "pack_install", packId: context.packId, version: context.version, instance, title })
+    .then((job) => downloads.upsertJob(job))
+    .catch((error) => showToast(String(error).replace(/^Error:\s*/, ""), "error"));
 }
 const { isMobile: drawerMode } = usePlatform();
 const tocOpen = ref(false);
@@ -431,6 +476,20 @@ async function load() {
   // 先清空面包屑末级：上一个内容的名字绝不能留在新页面上。
   detailCrumbTitle.value = "";
   const id = String(route.params.id ?? "");
+  // 加载器本体不属于内容市场：即使通过旧链接 / 手输路由进入，也不发起详情与安装。
+  const normalizedId = id
+    .replace(/^lip:/i, "")
+    .split("#")[0]
+    .replace(/^https?:\/\//i, "")
+    .replace(/^github\.com\//i, "")
+    .trim()
+    .toLowerCase();
+  if (normalizedId === "levilamina" || normalizedId === "liteldev/levilamina") {
+    readmeLoading.value = false;
+    loading.value = false;
+    error.value = t(`${KB}.levilaminaManaged`);
+    return;
+  }
   // 文档与详情同时发起：文档再慢也只影响文档页，版本列表在详情到达后立刻渲染。
   const documentsPromise = contentDownloadReadme(id, locale.value);
   try {
@@ -500,6 +559,11 @@ function rectCenter(el: Element): { x: number; y: number } {
 
 /** 点击文件卡片：CF 直链直接下载；lip / 安卓模组走目标版本确认。 */
 async function onPickFile(file: ContentFile, event: MouseEvent) {
+  // 整合包：点版本行等同于安装——先命名，确认后才下载与解析，绝不落到通用下载。
+  if (detail.value?.pack) {
+    await openPackInstall(file.version);
+    return;
+  }
   if (needsTargetConfirm.value) {
     pendingOrigin.value = event.detail === 0 && event.currentTarget instanceof Element
       ? rectCenter(event.currentTarget) : { x: event.clientX, y: event.clientY };
@@ -1009,11 +1073,12 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-    <PackInstallDialog
-      :open="packDialogOpen"
-      :detail="detail"
-      :version="packInstallVersion"
-      @update:open="packDialogOpen = $event"
+    <InstanceNameDialog
+      v-model:open="packDialogOpen"
+      :version="null"
+      :loader="null"
+      :pack="packContext"
+      :install="installPack"
     />
   </CoPage>
 </template>

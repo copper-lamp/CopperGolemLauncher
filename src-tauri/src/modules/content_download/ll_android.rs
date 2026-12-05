@@ -191,6 +191,10 @@ fn parse_mod(raw: &Value) -> Option<CatalogMod> {
         return None;
     }
     let name = str_field(raw, "name")?;
+    // 加载器本体不属于内容市场。
+    if super::is_levilamina_identifier(&id) || super::is_levilamina_name(&name) {
+        return None;
+    }
     let author = str_field(raw, "author")?;
     let description = str_field(raw, "description")?;
     let releases = raw
@@ -694,6 +698,9 @@ pub async fn list(
 /// 详情：mod id → 全部发布（按发布时间倒序）。
 pub async fn detail(_kernel: &KernelContext, id: &str) -> Result<ContentDetail, KernelError> {
     let mod_id = id.trim();
+    if super::is_levilamina_identifier(mod_id) {
+        return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
+    }
     let data = catalog(_kernel).await?;
     let found = data
         .mods

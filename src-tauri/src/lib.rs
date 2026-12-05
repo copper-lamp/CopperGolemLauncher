@@ -391,6 +391,15 @@ pub fn run() {
             app.manage(registry::native_backend::NativeBackends::default());
             app.manage(registry::native_grants::NativeGrants::new(kernel.paths().data_dir().join("host")));
             app.manage(kernel);
+            {
+                let kernel = app.state::<KernelContext>();
+                if let Err(error) = modules::bepack::job::recover(kernel.inner()) {
+                    log::warn!("[bepack] 上次未完成的安装任务标记失败: {error}");
+                }
+                if let Err(error) = modules::loader::job::recover(kernel.inner()) {
+                    log::warn!("[loader] 上次未完成的加载器任务标记失败: {error}");
+                }
+            }
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
             let app_for_addons = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -420,10 +429,15 @@ pub fn run() {
             commands::imports::imports_pending,
             commands::imports::imports_drop,
             commands::imports::imports_cancel,
-            commands::bepack::bepack_install,
+            commands::bepack::bepack_pack_preview,
+            commands::bepack::bepack_pack_submit,
+            commands::bepack::bepack_jobs,
+            commands::bepack::bepack_job_cancel,
+            commands::bepack::bepack_job_retry,
+            commands::bepack::bepack_job_remove,
+            commands::bepack::bepack_content_retry,
             commands::bepack::bepack_check_update,
             commands::bepack::bepack_instance,
-            commands::bepack::bepack_upgrade,
             commands::imports::imports_commit,
             commands::game_dependencies::game_dependencies_probe,
             commands::game_dependencies::game_dependencies_install,
@@ -623,6 +637,12 @@ pub fn run() {
             commands::loader::loader_install,
             commands::loader::loader_uninstall,
             commands::loader::loader_recover,
+            commands::loader::loader_jobs,
+            commands::loader::loader_job_submit,
+            commands::loader::loader_job_cancel,
+            commands::loader::loader_job_retry,
+            commands::loader::loader_job_remove,
+            commands::loader::loader_job_clear,
             // Google Play 正版下载（Android）
             commands::play::play_account_status,
             commands::play::play_version_catalog,

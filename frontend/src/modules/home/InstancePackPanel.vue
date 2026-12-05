@@ -6,19 +6,17 @@
 // 实例内的禁用目录并在下方列出，用户可以自己删。
 
 import { computed, onMounted, ref, watch } from "vue";
-import { listen } from "@tauri-apps/api/event";
-
 import CoButton from "../../components/ui/CoButton.vue";
 import { useI18n } from "../../i18n";
 import {
   bepackCheckUpdate,
   bepackInstance,
-  bepackUpgrade,
+  packRetryContent,
   type InstancePackSummary,
-  type PackInstallProgress,
   type PackInstallReport,
   type PackUpdateInfo,
 } from "../content-download/api";
+import { packSubmit } from "../../api/download";
 
 const props = defineProps<{ instance: string }>();
 const emit = defineEmits<{ loaded: [value: InstancePackSummary | null] }>();
@@ -31,17 +29,16 @@ const update = ref<PackUpdateInfo | null>(null);
 const checking = ref(false);
 const checkingError = ref<string | null>(null);
 const upgrading = ref(false);
-const progress = ref<PackInstallProgress | null>(null);
 const report = ref<PackInstallReport | null>(null);
 const upgradeError = ref<string | null>(null);
+/** 内容补装：游戏已装好、整合包内容没装完时重跑内容阶段。 */
+const contentBusy = ref(false);
+const contentError = ref<string | null>(null);
 
-let unlisten: (() => void) | null = null;
-
-const stageLabel = (stage: string) => {
-  const key = `${KB}.pack.stage.${stage}`;
-  const label = t(key);
-  return label === key ? stage : label;
-};
+/** 内容未完成（中断或崩溃留下的 installing 状态）。 */
+const contentPending = computed(() => summary.value !== null && summary.value.contentState !== "installed");
+/** 本地导入的整合包没有目录来源，不提供更新检查。 */
+const canUpdate = computed(() => Boolean(summary.value?.packId));
 
 async function load() {
   report.value = null;
@@ -68,35 +65,44 @@ async function check() {
   }
 }
 
-async function subscribe() {
-  unlisten?.();
-  unlisten = await listen<PackInstallProgress>("bepack.install-progress", (event) => {
-    if (event.payload.instance !== props.instance) return;
-    progress.value = event.payload;
-  });
-}
-
+/** 升级也走安装任务：确认后进下载中心，不在面板里等。 */
 async function runUpgrade() {
-  if (upgrading.value) return;
+  if (upgrading.value || !summary.value) return;
   upgrading.value = true;
   upgradeError.value = null;
-  report.value = null;
-  progress.value = null;
-  await subscribe();
   try {
-    report.value = await bepackUpgrade(props.instance, update.value?.latestVersion ?? undefined);
-    await load();
-    await check();
+    await packSubmit({
+      kind: "pack_update",
+      packId: summary.value.packId,
+      version: update.value?.latestVersion ?? "",
+      instance: props.instance,
+      title: props.instance,
+    });
+    upgrading.value = false;
+    update.value = null;
   } catch (error) {
     upgradeError.value = String(error).replace(/^Error:\s*/, "");
-  } finally {
-    unlisten?.();
-    unlisten = null;
     upgrading.value = false;
   }
 }
 
 const okCount = computed(() => summary.value?.resources.length ?? 0);
+
+/** 重跑内容阶段：游戏与加载器不重装，只补整合包声明的资源。 */
+async function runContentRetry() {
+  if (contentBusy.value) return;
+  contentBusy.value = true;
+  contentError.value = null;
+  report.value = null;
+  try {
+    report.value = await packRetryContent(props.instance);
+    await load();
+  } catch (error) {
+    contentError.value = String(error).replace(/^Error:\s*/, "");
+  } finally {
+    contentBusy.value = false;
+  }
+}
 
 onMounted(async () => {
   await load();
@@ -125,8 +131,17 @@ watch(
       <div><dt>{{ t(`${KB}.pack.resourcesOk`) }}</dt><dd>{{ okCount }}</dd></div>
     </dl>
 
-    <div class="pack__row">
-      <CoButton variant="ghost" :disabled="checking || upgrading" @click="check">
+    <div v-if="contentPending" class="pack__block pack__block--pending">
+      <span class="pack__label">{{ t(`${KB}.pack.contentPendingTitle`) }}</span>
+      <p class="pack__hint">{{ t(`${KB}.pack.contentPendingNote`) }}</p>
+      <CoButton variant="primary" :disabled="contentBusy" @click="runContentRetry">
+        {{ contentBusy ? t(`${KB}.pack.contentRetrying`) : t(`${KB}.pack.contentRetry`) }}
+      </CoButton>
+      <p v-if="contentError" class="pack__hint pack__hint--bad">{{ contentError }}</p>
+    </div>
+
+    <div v-if="canUpdate" class="pack__row">
+      <CoButton variant="ghost" :disabled="checking || upgrading || contentBusy" @click="check">
         {{ checking ? t(`${KB}.pack.checkingUpdate`) : t(`${KB}.pack.checkUpdate`) }}
       </CoButton>
       <span v-if="checkingError" class="pack__hint pack__hint--bad">{{ t(`${KB}.pack.checkFailed`) }}</span>
@@ -143,11 +158,6 @@ watch(
       >
         {{ upgrading ? t(`${KB}.pack.upgrading`) : t(`${KB}.pack.upgrade`) }}
       </CoButton>
-    </div>
-
-    <div v-if="upgrading" class="pack__progress">
-      <span>{{ progress ? stageLabel(progress.stage) : t(`${KB}.pack.stage.prepare`) }}</span>
-      <div class="pack__bar"><span :style="{ width: `${progress?.percent ?? 4}%` }" /></div>
     </div>
 
     <p v-if="upgradeError" class="pack__hint pack__hint--bad">{{ t(`${KB}.pack.resultFail`) }}：{{ upgradeError }}</p>
