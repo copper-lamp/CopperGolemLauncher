@@ -428,37 +428,43 @@ fn take_json<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_slice::<T>(&raw).ok())
 }
 
-/// 读取 Android 系统 / Wi-Fi HTTP 代理（`http://host:port`）。
+/// Android 系统 / Wi-Fi HTTP 代理。
 ///
-/// Android 的代理配置不在环境变量里，reqwest 默认发现不了；Kotlin 侧的
-/// `CopperNetworkBridge` 用公开的 `ProxySelector` 读取系统默认代理。
-/// 没有代理、直连或桥尚未就绪时返回 `None`，调用方继续直连。
+/// 由 Kotlin 在 Activity 启动时通过 `CopperNetworkBridge.nativeSetSystemProxy`
+/// 推入。方向刻意是 Kotlin → Rust：Rust 线程反向 `FindClass` 在非 Java 线程上
+/// 不可靠，失败还会留下 pending exception，可能让后续 JNI 调用直接中止进程。
 #[cfg(target_os = "android")]
-pub(crate) fn resolve_system_proxy(url: &str) -> Option<String> {
-    let vm = ANDROID_VM.get()?;
-    let mut env = vm.attach_current_thread().ok()?;
-    let value = env.new_string(url).ok()?;
-    // 与 install_apk 相同：传类名而不是 JClass，满足 jni 的 Desc 约束。
-    let result = env
-        .call_static_method(
-            "com/copperlamp/coppergolem/network/CopperNetworkBridge",
-            "resolveSystemProxy",
-            "(Ljava/lang/String;)Ljava/lang/String;",
-            &[JValue::Object(&value)],
-        )
-        .ok()?;
-    let object = result.l().ok()?;
-    if object.is_null() {
-        return None;
-    }
-    let text = JString::from(object);
-    let proxy = String::from(env.get_string(&text).ok()?);
-    let proxy = proxy.trim();
-    if proxy.is_empty() {
+static ANDROID_SYSTEM_PROXY: std::sync::RwLock<Option<String>> =
+    std::sync::RwLock::new(None);
+
+/// Kotlin → Rust：更新系统代理。`null` 或空字符串表示直连。
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_copperlamp_coppergolem_network_CopperNetworkBridge_nativeSetSystemProxy(
+    mut env: JNIEnv,
+    _class: JClass,
+    proxy: JString,
+) {
+    let value = if proxy.is_null() {
         None
     } else {
-        Some(proxy.to_string())
+        env.get_string(&proxy)
+            .ok()
+            .map(|value| String::from(value).trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    if let Ok(mut slot) = ANDROID_SYSTEM_PROXY.write() {
+        *slot = value;
     }
+}
+
+/// 读取 Kotlin 推入的 Android 系统代理。
+#[cfg(target_os = "android")]
+pub(crate) fn system_proxy() -> Option<String> {
+    ANDROID_SYSTEM_PROXY
+        .read()
+        .ok()
+        .and_then(|value| value.clone())
 }
 
 /// 把已下载的 APK 交给系统安装器（覆盖安装，保留应用数据）。

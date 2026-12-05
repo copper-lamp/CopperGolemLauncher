@@ -181,11 +181,11 @@ fn windows_system_proxy() -> Option<String> {
 
 /// Android：读取系统 / Wi-Fi HTTP 代理。
 ///
-/// 这里用一个代表性的 HTTPS 地址让系统代理选择器判断直连 / 代理；
-/// 它不会发起网络请求。桥尚未就绪或没有代理时返回 None。
+/// 值由 Kotlin 在 Activity 启动时推入内核（见 `CopperNetworkBridge`），
+/// 这里只读进程内缓存，不做 JNI 反向调用。没有代理时返回 None。
 #[cfg(target_os = "android")]
 fn android_system_proxy() -> Option<String> {
-    crate::platform::android::resolve_system_proxy("https://api.curseforge.com")
+    crate::platform::android::system_proxy()
 }
 
 /// 非 Android：没有 Android 系统代理。

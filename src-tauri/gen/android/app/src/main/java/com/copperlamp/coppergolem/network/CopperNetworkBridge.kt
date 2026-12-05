@@ -16,6 +16,26 @@ import java.net.URI
  */
 object CopperNetworkBridge {
     private const val TAG = "CopperNetworkBridge"
+    private const val PROXY_PROBE_URL = "https://api.curseforge.com"
+
+    /**
+     * 在 Activity 启动时把系统代理推给 Rust。
+     *
+     * 方向是 Kotlin → Rust：Rust 线程反向 `FindClass` 在非 Java 线程上不可靠，
+     * 失败还会留下 pending exception，可能让后续 JNI 调用中止进程。
+     */
+    @JvmStatic
+    fun publishSystemProxy() {
+        try {
+            nativeSetSystemProxy(resolveSystemProxy(PROXY_PROBE_URL))
+        } catch (error: Throwable) {
+            // 原生库未就绪或符号缺失时只放弃代理，不影响启动。
+            Log.w(TAG, "推送 Android 系统代理失败", error)
+        }
+    }
+
+    @JvmStatic
+    private external fun nativeSetSystemProxy(proxy: String?)
 
     /**
      * 返回 `http://host:port`；系统没有 HTTP 代理（或该 URL 直连）时返回 null。

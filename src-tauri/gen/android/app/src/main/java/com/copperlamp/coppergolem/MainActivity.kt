@@ -12,6 +12,7 @@ import com.copperlamp.coppergolem.game.CopperApkPickerActivity
 import com.copperlamp.coppergolem.game.CopperGameInstance
 import com.copperlamp.coppergolem.game.CopperGamePrepareActivity
 import com.copperlamp.coppergolem.game.CopperGameHostBridge
+import com.copperlamp.coppergolem.network.CopperNetworkBridge
 
 /**
  * 启动器主界面（Tauri WebView 宿主）。
@@ -37,6 +38,8 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         hideLauncherSystemUi()
         CopperGameHostBridge.attach(this)
+        // 原生库此时已由 TauriActivity 加载；把系统/Wi-Fi 代理推给内核。
+        CopperNetworkBridge.publishSystemProxy()
         if (savedInstanceState == null) handleGameIntent(intent)
         handleResourceIntent(intent)
     }
