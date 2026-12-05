@@ -624,6 +624,7 @@
     "login_retry": "重新登录",
     "login_try_again": "可重新登录或取消",
     "login_status_waiting": "等待授权…",
+    "login_status_authorized": "已授权，正在完成登录…",
     "login_status_done": "登录成功",
     "login_status_failed": "登录失败",
     "login_waiting": "等待授权完成…",

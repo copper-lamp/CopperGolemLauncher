@@ -39,7 +39,7 @@ const XSTS_AUTH_URL: &str = bedrock_auth::XSTS_AUTH_URL;
 /// Xbox 档案接口（取头像 `GameDisplayPicRaw`）。需要 XSTS 票据 + 用户 uhs。
 const XBOX_PROFILE_URL: &str = "https://profile.xboxlive.com/users/xuid({xuid})/profile/settings";
 /// 头像请求的上限：登录主流程在等它，宁可没有头像也不能卡住登录。
-const AVATAR_TIMEOUT: Duration = Duration::from_secs(6);
+const AVATAR_TIMEOUT: Duration = Duration::from_secs(2);
 const KEYRING_SERVICE: &str = "copper-golem";
 
 /// access_token 的存储命名空间。
@@ -99,6 +99,8 @@ pub struct DeviceCodeInfo {
 #[serde(rename_all = "snake_case")]
 pub enum LoginState {
     Waiting,
+    /// 浏览器里已确认授权，正在换取 Xbox 票据并保存账户。
+    Authorized,
     Done,
     Failed,
     Cancelled,
@@ -367,14 +369,15 @@ impl AccountService {
 
     /// 取消当前设备码登录：清空进行中标记并广播 `cancelled`。
     ///
+    /// 取消是幂等操作：流程已经结束时（成功、失败或已取消）直接返回成功。
+    /// 前端关闭登录弹层不应因为「没有进行中的登录」而收到错误提示。
+    ///
     /// 轮询任务在每个检查点比对 device_code，发现不是当前流程就静默退出，
     /// 因此这里不需要持有任务句柄，也不会出现「取消后又写入账户」的结果。
     pub fn cancel_login(&self) -> Result<(), KernelError> {
-        let pending = self.pending_login.lock().take();
-        if pending.is_none() {
-            return Err(KernelError::Account("没有进行中的登录流程".into()));
+        if self.pending_login.lock().take().is_some() {
+            self.publish_login_state(LoginState::Cancelled, Some("已取消登录"));
         }
-        self.publish_login_state(LoginState::Cancelled, Some("已取消登录"));
         Ok(())
     }
 
@@ -1030,7 +1033,17 @@ async fn poll_login_completion(
         user_id: oid.clone().unwrap_or_default(),
     };
 
-    // 完整认证链：XBL → 三个 XSTS → Minecraft 证书链。
+    // 浏览器已确认授权：先让界面从「等待授权」切换到「正在完成登录」，
+    // 后续换取 Xbox 票据即使在慢网络下也不会看起来像没反应。
+    if !login_is_current(&pending, &device_code) {
+        return;
+    }
+    events.publish(
+        "account.login.state",
+        json!({ "state": LoginState::Authorized, "reason": null }),
+    );
+
+    // 认证链：XBL → 三个 XSTS。登录阶段不做 Minecraft 购买校验。
     let auth = match bedrock_auth::complete(&client, msa, oid.clone()).await {
         Ok(auth) => auth,
         Err(error) => {

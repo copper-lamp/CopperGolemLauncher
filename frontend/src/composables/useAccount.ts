@@ -110,7 +110,8 @@ export async function initAccount(): Promise<void> {
     onAccountLoginState((state, reason) => {
       loginState.value = state;
       loginReason.value = reason;
-      if (state === "waiting") {
+      // authorized 仍在流程中：浏览器已确认，正在换取 Xbox 票据。
+      if (state === "waiting" || state === "authorized") {
         clearLoginDismissTimer();
         loginWaiting.value = true;
         return;
@@ -155,13 +156,19 @@ export function useAccount() {
     }
   }
 
-  /** 取消当前设备码登录：后台轮询会在下一个检查点退出。 */
+  /** 取消当前设备码登录；无论后端流程是否已结束都关闭界面。 */
   async function cancelLogin() {
     try {
       await accountCancelLogin();
-    } catch (e) {
-      showToast(String(e), "error");
+    } catch (error) {
+      // 取消是幂等操作：流程可能已经成功或失败，不应因此阻止用户关闭弹层。
+      console.warn("[account] cancel login failed", error);
     }
+    clearLoginDismissTimer();
+    loginWaiting.value = false;
+    deviceCode.value = null;
+    loginState.value = "idle";
+    loginReason.value = null;
   }
 
   /** 重新打开授权页；`inApp` 为 true 时在应用内 WebView 打开。 */

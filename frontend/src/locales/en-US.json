@@ -624,6 +624,7 @@
     "login_retry": "Try again",
     "login_try_again": "Try again or cancel",
     "login_status_waiting": "Waiting for authorization…",
+    "login_status_authorized": "Authorized, finishing sign-in…",
     "login_status_done": "Signed in",
     "login_status_failed": "Sign-in failed",
     "login_waiting": "Waiting for authorization…",

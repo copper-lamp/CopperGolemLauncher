@@ -3,18 +3,15 @@
 //! 从一次 MSA 授权结果出发，依次取得：
 //!
 //! 1. Xbox Live 用户票据（`user.auth.xboxlive.com`）；
-//! 2. 三个 RelyingParty 的 XSTS 票据：Xbox Live、PlayFab、Realms；
-//! 3. PlayFab 会话（尽力而为，失败只影响服务端功能，不阻断启动）；
-//! 4. Minecraft 多人游戏证书链（用于确认账户确实拥有游戏）。
+//! 2. 三个 RelyingParty 的 XSTS 票据：Xbox Live、PlayFab、Realms（并发请求）。
 //!
 //! 产出的 [`BedrockAuth`] 整体以 JSON 存进系统安全存储（Android Keystore /
 //! Windows Credential Manager），由 [`crate::services::xal_export`] 转成游戏
 //! 可识别的 XAL 文件。**不落明文磁盘、不进数据库**。
 //!
-//! 关于 Minecraft 证书链：这里用一次性生成的 P-384 公钥向官方接口换取证书链，
-//! 目的是确认账户具备游戏资格并把 `xuid` / 玩家名取回来。游戏启动时的 XAL
-//! 会用宿主设备密钥重新走一遍同一条链接，因此这里生成的私钥不参与后续启动，
-//! 只在本次认证过程中使用。
+//! **登录不做购买校验**：Minecraft 证书链接口同时充当「账户是否拥有游戏」的
+//! 检查，但 Android/Play 用户可能通过 Google Play 拥有游戏、却没有 Xbox 资格。
+//! 证书链由游戏启动时用宿主设备密钥自行申请，这里只负责把 Xbox 票据取齐。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -39,9 +36,6 @@ pub const MSA_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
 pub const MSA_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 pub const XBOX_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 pub const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
-pub const PLAYFAB_LOGIN_URL: &str =
-    "https://b980a380.minecraft.playfabapi.com/Client/LoginWithXbox";
-pub const MINECRAFT_AUTH_URL: &str = "https://multiplayer.minecraft.net/authentication";
 
 pub const RELYING_PARTY_XBOX: &str = "http://xboxlive.com";
 pub const RELYING_PARTY_PLAYFAB: &str = "https://b980a380.minecraft.playfabapi.com/";
@@ -202,15 +196,25 @@ pub async fn refresh_msa(
 ///
 /// `msa_user_id` 为设备码登录返回的账户对象 ID；为空时回退为 XSTS 的 XUID，
 /// 保证 XAL 文件内部（`user_id` / `msUserId` / 目录名）始终一致。
+///
+/// 这里**不做购买校验**：Minecraft 证书链接口同时充当「账户是否拥有游戏」的
+/// 检查，而 Android/Play 用户可能通过 Google Play 拥有游戏、却没有 Xbox 资格。
+/// 证书链由游戏启动时用宿主设备密钥自行申请，账户登录只需要 Xbox 票据。
 pub async fn complete(
     client: &Client,
     msa: MsaCredentials,
     msa_user_id: Option<String>,
 ) -> Result<BedrockAuth, KernelError> {
     let xbl_user = authenticate_xbox(client, &msa.access_token).await?;
-    let xsts_live = authorize_xsts(client, &xbl_user.token, RELYING_PARTY_XBOX).await?;
-    let xsts_playfab = authorize_xsts(client, &xbl_user.token, RELYING_PARTY_PLAYFAB).await?;
-    let xsts_realms = authorize_xsts(client, &xbl_user.token, RELYING_PARTY_REALMS).await?;
+    // 三个 XSTS 互相独立，并发请求，避免登录完成前串行等待三轮。
+    let (xsts_live, xsts_playfab, xsts_realms) = tokio::join!(
+        authorize_xsts(client, &xbl_user.token, RELYING_PARTY_XBOX),
+        authorize_xsts(client, &xbl_user.token, RELYING_PARTY_PLAYFAB),
+        authorize_xsts(client, &xbl_user.token, RELYING_PARTY_REALMS),
+    );
+    let xsts_live = xsts_live?;
+    let xsts_playfab = xsts_playfab?;
+    let xsts_realms = xsts_realms?;
 
     let (xuid, _gamertag) = identity_from_ticket(&xsts_live);
     let user_id = msa_user_id
@@ -221,10 +225,6 @@ pub async fn complete(
             KernelError::Account("Microsoft 与 Xbox 都没有返回账户标识，无法保存凭证".into())
         })?;
 
-    let (mc_chain, mc_identity_public_key) =
-        fetch_minecraft_chain(client, &xsts_live).await?;
-    let playfab = login_playfab(client, &xsts_playfab).await;
-
     Ok(BedrockAuth {
         msa: MsaCredentials {
             user_id,
@@ -234,9 +234,10 @@ pub async fn complete(
         xsts_live,
         xsts_playfab,
         xsts_realms,
-        playfab,
-        mc_chain,
-        mc_identity_public_key,
+        playfab: None,
+        // 登录阶段不申请证书链；保留空值以兼容既有凭证结构。
+        mc_chain: Vec::new(),
+        mc_identity_public_key: String::new(),
         updated_at_ms: now_ms(),
     })
 }
@@ -347,126 +348,6 @@ async fn authorize_xsts(
         xuid: claim(display, "xid"),
         gamertag: claim(display, "gtg").or_else(|| claim(display, "gt")),
         expires_at_ms: jwt_exp_ms(&token).unwrap_or_else(|| now_ms() + 12 * 60 * 60 * 1000),
-    })
-}
-
-/// 用一次性 P-384 公钥向官方接口换取 Minecraft 证书链。
-///
-/// 这一步同时充当「账户是否拥有游戏」的校验：没有资格的账户在这里会被拒绝，
-/// 而不是等到进入游戏后弹一个玩家看不懂的购买提示。
-async fn fetch_minecraft_chain(
-    client: &Client,
-    xsts: &XboxTicket,
-) -> Result<(Vec<String>, String), KernelError> {
-    let public_key = generate_identity_public_key()?;
-    if xsts.uhs.is_empty() {
-        return Err(KernelError::Account(
-            "XSTS 响应缺少用户哈希（uhs），无法申请 Minecraft 证书".into(),
-        ));
-    }
-    let resp = client
-        .post(MINECRAFT_AUTH_URL)
-        .header(
-            "Authorization",
-            format!("XBL3.0 x={};{}", xsts.uhs, xsts.token),
-        )
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .json(&json!({ "identityPublicKey": public_key }))
-        .send()
-        .await?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(KernelError::Account(format!(
-            "Minecraft 证书链申请失败（{status}），请确认该账户已购买 Minecraft: Bedrock Edition：{}",
-            body.chars().take(300).collect::<String>()
-        )));
-    }
-    let value: Value = serde_json::from_str(&body)
-        .map_err(|e| KernelError::Account(format!("Minecraft 认证响应不是 JSON: {e}")))?;
-    let chain = value
-        .get("chain")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if chain.is_empty() {
-        return Err(KernelError::Account("Minecraft 认证响应缺少证书链".into()));
-    }
-    Ok((chain, public_key))
-}
-
-/// 生成 P-384 公钥（X.509 SubjectPublicKeyInfo DER 的标准 Base64）。
-fn generate_identity_public_key() -> Result<String, KernelError> {
-    use openssl::ec::{EcGroup, EcKey};
-    use openssl::nid::Nid;
-    use openssl::pkey::PKey;
-
-    let group = EcGroup::from_curve_name(Nid::SECP384R1)
-        .map_err(|e| KernelError::Account(format!("创建 P-384 曲线失败: {e}")))?;
-    let key = EcKey::generate(&group)
-        .map_err(|e| KernelError::Account(format!("生成设备密钥失败: {e}")))?;
-    let pkey =
-        PKey::from_ec_key(key).map_err(|e| KernelError::Account(format!("包装设备密钥失败: {e}")))?;
-    let der = pkey
-        .public_key_to_der()
-        .map_err(|e| KernelError::Account(format!("导出设备公钥失败: {e}")))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(der))
-}
-
-/// PlayFab 登录（尽力而为）。
-///
-/// XAL 的启动链路不需要它；失败只记日志并返回 None，避免一个服务端接口
-/// 把整个账号登录阻断。
-async fn login_playfab(client: &Client, xsts: &XboxTicket) -> Option<PlayFabSession> {
-    if xsts.uhs.is_empty() || xsts.token.is_empty() {
-        return None;
-    }
-    let resp = client
-        .post(PLAYFAB_LOGIN_URL)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .json(&json!({
-            "XboxToken": format!("XBL3.0 x={};{}", xsts.uhs, xsts.token),
-            "CreateAccount": false,
-            "InfoRequestParameters": {
-                "GetUserAccountInfo": false,
-                "GetUserInventory": false,
-                "GetPlayerProfile": false,
-                "GetUserData": false,
-                "GetUserReadOnlyData": false,
-                "GetUserVirtualCurrency": false,
-                "GetCharacterInventories": false,
-                "GetCharacterList": false,
-                "GetTitleData": false,
-                "GetUserStatistics": false,
-            },
-        }))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        log::warn!("[bedrock_auth] PlayFab 登录失败（不影响启动）: {}", resp.status());
-        return None;
-    }
-    let value: Value = resp.json().await.ok()?;
-    let data = value.get("data")?;
-    let session_ticket = data.get("SessionTicket").and_then(Value::as_str)?.to_string();
-    let entity_token = data
-        .get("EntityToken")
-        .and_then(|token| token.get("EntityToken"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    Some(PlayFabSession {
-        session_ticket,
-        entity_token,
-        expires_at_ms: 0,
     })
 }
 

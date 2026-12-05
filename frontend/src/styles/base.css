@@ -24,7 +24,9 @@ html {
   background-color: var(--copper-bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  user-select: none;
+  /* 默认允许选择文本：日志、错误信息、版本说明都需要能被用户复制。
+   * 需要禁止选择的控件可在自身样式里单独设置。 */
+  user-select: text;
   /* 关掉安卓 WebView 点按元素时叠的系统蓝色高亮：它无视主题、只在触屏出现，
    * 与本项目的铜色视觉完全割裂。关掉后由下面的 :active 叠雾替代（可继承，一处生效）。 */
   -webkit-tap-highlight-color: transparent;

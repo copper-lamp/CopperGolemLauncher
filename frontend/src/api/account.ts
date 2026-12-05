@@ -32,7 +32,7 @@ export interface DeviceCodeInfo {
 }
 
 /** 登录流程状态。 */
-export type LoginState = "waiting" | "done" | "failed" | "cancelled";
+export type LoginState = "waiting" | "authorized" | "done" | "failed" | "cancelled";
 
 /** 当前启动账户。 */
 export function accountCurrent(): Promise<AccountInfo | null> {

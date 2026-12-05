@@ -36,6 +36,8 @@ const visible = computed(
   () => deviceCode.value !== null && loginState.value !== "idle",
 );
 const waiting = computed(() => loginState.value === "waiting");
+const authorized = computed(() => loginState.value === "authorized");
+const inProgress = computed(() => waiting.value || authorized.value);
 const failed = computed(() => loginState.value === "failed");
 const done = computed(() => loginState.value === "done");
 
@@ -93,6 +95,7 @@ const countdown = computed(() => {
 const statusText = computed(() => {
   if (done.value) return t("account.login_status_done");
   if (failed.value) return t("account.login_status_failed");
+  if (authorized.value) return t("account.login_status_authorized");
   return t("account.login_status_waiting");
 });
 
@@ -155,7 +158,7 @@ async function retry() {
             <div class="login-sheet__heading">
               <strong>{{ t("account.login_sheet_title") }}</strong>
               <span class="login-sheet__status" :class="`login-sheet__status--${loginState}`">
-                <LoaderCircle v-if="waiting" :size="13" class="spin" />
+                <LoaderCircle v-if="inProgress" :size="13" class="spin" />
                 <CheckCircle2 v-else-if="done" :size="13" />
                 <AlertCircle v-else :size="13" />
                 {{ statusText }}
