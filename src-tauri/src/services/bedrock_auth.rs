@@ -27,7 +27,16 @@ use crate::error::KernelError;
 
 /// Microsoft 公共客户端 ID（Minecraft: Bedrock Android）。
 pub const MS_CLIENT_ID: &str = "0000000048183522";
-pub const MSA_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+/// 设备码与令牌都用 Live Connect 端点。
+///
+/// `MS_CLIENT_ID` 是 Microsoft 账户（MSA）公共客户端，不是 Azure AD 应用：
+/// 把它发到 `login.microsoftonline.com/consumers/oauth2/v2.0/devicecode` 会得到
+/// HTTP 400（unauthorized_client）。Bedrock 的社区登录一直走 `login.live.com`
+/// 的 OAuth 设备码端点，刷新令牌也只在同一环境有效。
+pub const MSA_DEVICE_CODE_URL: &str = "https://login.live.com/oauth20_connect.srf";
+pub const MSA_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
+/// Live Connect 的 Xbox Live 作用域；换取到的 access_token 可作 XBL 的 `d=` 票据。
+pub const MSA_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 pub const XBOX_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 pub const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
 pub const PLAYFAB_LOGIN_URL: &str =
@@ -145,6 +154,7 @@ pub async fn refresh_msa(
             ("client_id", MS_CLIENT_ID),
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
+            ("scope", MSA_SCOPE),
         ])
         .send()
         .await?
@@ -167,10 +177,17 @@ pub async fn refresh_msa(
         .and_then(Value::as_i64)
         .unwrap_or(3600)
         .max(60);
+    // Live Connect 不返回 id_token，只返回 PUID（`user_id`）；优先用 oid，
+    // 没有时退回 PUID，作为 XAL 的稳定账户标识。
     let user_id = resp
         .get("id_token")
         .and_then(Value::as_str)
         .and_then(|token| jwt_claim(token, "oid").or_else(|| jwt_claim(token, "sub")))
+        .or_else(|| {
+            resp.get("user_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_default();
 
     Ok(MsaCredentials {
@@ -499,6 +516,14 @@ fn jwt_exp_ms(token: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：MSA 公共客户端必须走 Live Connect，否则设备码接口返回 HTTP 400。
+    #[test]
+    fn msa_endpoints_use_live_connect() {
+        assert!(MSA_DEVICE_CODE_URL.starts_with("https://login.live.com/"));
+        assert!(MSA_TOKEN_URL.starts_with("https://login.live.com/"));
+        assert_eq!(MSA_SCOPE, "service::user.auth.xboxlive.com::MBI_SSL");
+    }
 
     fn ticket(expires_at_ms: i64) -> XboxTicket {
         XboxTicket {

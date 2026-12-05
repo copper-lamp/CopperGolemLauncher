@@ -32,7 +32,7 @@ use crate::services::xal_export::{self, XalAccountEntry};
 /// 默认使用公开的 Minecraft: Bedrock Android 客户端 ID（社区设备码流程通用），
 /// 正式发布前应替换为自注册的 Azure 应用 ID。
 const MS_CLIENT_ID: &str = bedrock_auth::MS_CLIENT_ID;
-const MSA_DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
+const MSA_DEVICE_CODE_URL: &str = bedrock_auth::MSA_DEVICE_CODE_URL;
 const MSA_TOKEN_URL: &str = bedrock_auth::MSA_TOKEN_URL;
 const XBOX_AUTH_URL: &str = bedrock_auth::XBOX_AUTH_URL;
 const XSTS_AUTH_URL: &str = bedrock_auth::XSTS_AUTH_URL;
@@ -263,17 +263,25 @@ impl AccountService {
         }
         let params = [
             ("client_id", MS_CLIENT_ID),
-            ("scope", "XboxLive.signin offline_access"),
+            ("scope", bedrock_auth::MSA_SCOPE),
+            ("response_type", "device_code"),
         ];
-        let resp: Value = self
+        let response = self
             .client
             .post(MSA_DEVICE_CODE_URL)
             .form(&params)
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().await.unwrap_or_default();
+            return Err(KernelError::Account(format!(
+                "Microsoft 设备码请求失败（HTTP {}）：{}",
+                status.as_u16(),
+                detail.trim()
+            )));
+        }
+        let resp: Value = response.json().await?;
 
         let device_code = resp
             .get("device_code")
@@ -813,6 +821,7 @@ impl AccountService {
                 ("client_id", MS_CLIENT_ID),
                 ("grant_type", "refresh_token"),
                 ("refresh_token", &refresh_token),
+                ("scope", bedrock_auth::MSA_SCOPE),
             ])
             .send()
             .await?
@@ -894,6 +903,7 @@ async fn poll_login_completion(
         };
 
         if let Some(access) = body.get("access_token").and_then(Value::as_str) {
+            // Live Connect 不返回 id_token，只返回 PUID（`user_id`）。
             let oid = body
                 .get("id_token")
                 .and_then(Value::as_str)
@@ -902,6 +912,11 @@ async fn poll_login_completion(
                     payload
                         .get("oid")
                         .or_else(|| payload.get("sub"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    body.get("user_id")
                         .and_then(Value::as_str)
                         .map(str::to_string)
                 });
