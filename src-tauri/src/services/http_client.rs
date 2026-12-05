@@ -39,9 +39,11 @@ pub fn inject_system_proxy_env() {
 
 /// 解析当前生效的代理地址（`http://host:port`），供需要显式应用代理的组件复用（如下载引擎）。
 ///
-/// 优先级：环境变量代理 → Windows 系统代理 → `None`（直连）。
+/// 优先级：环境变量代理 → Windows 系统代理 → Android 系统 / Wi-Fi 代理 → `None`（直连）。
 pub fn resolved_proxy() -> Option<String> {
-    env_proxy().or_else(windows_system_proxy)
+    env_proxy()
+        .or_else(windows_system_proxy)
+        .or_else(android_system_proxy)
 }
 
 /// 应用代理策略后的 `ClientBuilder`，调用方可再叠加 UA / 连接参数。
@@ -174,5 +176,20 @@ fn parse_proxy_server(raw: &str) -> Option<String> {
 /// 非 Windows：无系统代理注册表，直接返回 None。
 #[cfg(not(windows))]
 fn windows_system_proxy() -> Option<String> {
+    None
+}
+
+/// Android：读取系统 / Wi-Fi HTTP 代理。
+///
+/// 这里用一个代表性的 HTTPS 地址让系统代理选择器判断直连 / 代理；
+/// 它不会发起网络请求。桥尚未就绪或没有代理时返回 None。
+#[cfg(target_os = "android")]
+fn android_system_proxy() -> Option<String> {
+    crate::platform::android::resolve_system_proxy("https://api.curseforge.com")
+}
+
+/// 非 Android：没有 Android 系统代理。
+#[cfg(not(target_os = "android"))]
+fn android_system_proxy() -> Option<String> {
     None
 }

@@ -19,7 +19,7 @@ use serde_json::json;
 #[cfg(target_os = "android")]
 use std::sync::{OnceLock, RwLock};
 #[cfg(target_os = "android")]
-use jni::{objects::{GlobalRef, JClass, JObject, JValue}, JNIEnv, JavaVM};
+use jni::{objects::{GlobalRef, JClass, JObject, JString, JValue}, JNIEnv, JavaVM};
 
 
 use crate::error::KernelError;
@@ -426,6 +426,39 @@ fn take_json<T: serde::de::DeserializeOwned>(
     // Remove first: a half-written or unparsable record must not be replayed.
     let _ = std::fs::remove_file(&path);
     Ok(serde_json::from_slice::<T>(&raw).ok())
+}
+
+/// 读取 Android 系统 / Wi-Fi HTTP 代理（`http://host:port`）。
+///
+/// Android 的代理配置不在环境变量里，reqwest 默认发现不了；Kotlin 侧的
+/// `CopperNetworkBridge` 用公开的 `ProxySelector` 读取系统默认代理。
+/// 没有代理、直连或桥尚未就绪时返回 `None`，调用方继续直连。
+#[cfg(target_os = "android")]
+pub(crate) fn resolve_system_proxy(url: &str) -> Option<String> {
+    let vm = ANDROID_VM.get()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let value = env.new_string(url).ok()?;
+    // 与 install_apk 相同：传类名而不是 JClass，满足 jni 的 Desc 约束。
+    let result = env
+        .call_static_method(
+            "com/copperlamp/coppergolem/network/CopperNetworkBridge",
+            "resolveSystemProxy",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&value)],
+        )
+        .ok()?;
+    let object = result.l().ok()?;
+    if object.is_null() {
+        return None;
+    }
+    let text = JString::from(object);
+    let proxy = String::from(env.get_string(&text).ok()?);
+    let proxy = proxy.trim();
+    if proxy.is_empty() {
+        None
+    } else {
+        Some(proxy.to_string())
+    }
 }
 
 /// 把已下载的 APK 交给系统安装器（覆盖安装，保留应用数据）。

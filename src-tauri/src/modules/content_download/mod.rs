@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use copper_downloader::DownloadOptions;
 use serde_json::Value;
@@ -992,37 +993,82 @@ async fn search_list(
     })
 }
 
+/// 单路混合列表的超时：安卓上某个来源（尤其是 GitHub 目录）不可达时，
+/// 不能让它把整页拖到 HTTP 客户端的 30 秒上限。
+const ANDROID_MIXED_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 并发请求一路混合列表来源，并把失败转换成可跳过的结果。
+///
+/// 返回 `ty` 与 `count`，便于调用方在某一路失败后仍能按其余来源计算总页数。
+async fn android_mixed_source(
+    kernel: &KernelContext,
+    ty: &'static str,
+    count: usize,
+    page: usize,
+    query: &ContentListQuery,
+) -> (
+    &'static str,
+    usize,
+    Result<(Vec<ContentItem>, bool, u64), KernelError>,
+) {
+    let request = type_pick(
+        kernel,
+        ty,
+        page * count,
+        count,
+        query.game_version.as_deref(),
+        query.sort.as_deref(),
+        query.tag.as_deref(),
+        query.search.as_deref(),
+    );
+    let result = match tokio::time::timeout(ANDROID_MIXED_SOURCE_TIMEOUT, request).await {
+        Ok(result) => result,
+        Err(_) => Err(KernelError::Config(format!("内容来源 {ty} 响应超时"))),
+    };
+    (ty, count, result)
+}
+
 async fn android_mixed_list(
     kernel: &KernelContext,
     query: &ContentListQuery,
 ) -> Result<ContentListPage, KernelError> {
-    const TYPES: [(&str, usize); 4] = [
-        (TYPE_BEHAVIOR_PACK, 12),
-        (TYPE_TEXTURE_PACK, 12),
-        (TYPE_WORLD, 10),
-        (TYPE_LL_MOD, 6),
-    ];
     let page = query.page as usize;
-    let mut pools = Vec::with_capacity(TYPES.len());
+    // 四路互相独立：并发请求，单路失败只丢该路，不再用 `?` 把整页带走。
+    let (behavior, texture, world, ll) = tokio::join!(
+        android_mixed_source(kernel, TYPE_BEHAVIOR_PACK, 12, page, query),
+        android_mixed_source(kernel, TYPE_TEXTURE_PACK, 12, page, query),
+        android_mixed_source(kernel, TYPE_WORLD, 10, page, query),
+        android_mixed_source(kernel, TYPE_LL_MOD, 6, page, query),
+    );
+
+    let mut pools = Vec::with_capacity(4);
     let mut total = 0u64;
     let mut total_pages = 0u64;
-    for &(ty, count) in &TYPES {
-        let (items, _, ty_total) = type_pick(
-            kernel,
-            ty,
-            page * count,
-            count,
-            query.game_version.as_deref(),
-            query.sort.as_deref(),
-            query.tag.as_deref(),
-            query.search.as_deref(),
-        )
-        .await?;
-        pools.push(items.into_iter());
-        total += ty_total;
-        // A pool can have more mixed-page entries left even when its provider has no next page.
-        total_pages = total_pages.max(ty_total.div_ceil(count as u64));
+    let mut succeeded = 0usize;
+    let mut first_error: Option<KernelError> = None;
+    for (ty, count, result) in [behavior, texture, world, ll] {
+        match result {
+            Ok((items, _, ty_total)) => {
+                succeeded += 1;
+                pools.push(items.into_iter());
+                total += ty_total;
+                // 每个来源按自己的配额占页，总页数取最大值。
+                total_pages = total_pages.max(ty_total.div_ceil(count as u64));
+            }
+            Err(error) => {
+                log::warn!("[content-download] 安卓混合列表来源 {ty} 失败，已跳过: {error}");
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
     }
+    // 只有全部来源都失败才返回错误：LL 目录不可达不应该把 CurseForge 内容一起带走。
+    if succeeded == 0 {
+        return Err(first_error
+            .unwrap_or_else(|| KernelError::Config("没有可用的内容来源".into())));
+    }
+
     let mut items = Vec::with_capacity(PAGE_SIZE as usize);
     loop {
         let previous_len = items.len();

@@ -14,6 +14,8 @@
 -keep class org.fmod.** { *; }
 
 -keep class com.copperlamp.coppergolem.game.** { *; }
+# Rust 通过类名调用系统代理桥（CopperNetworkBridge），R8 不能重命名或删除。
+-keep class com.copperlamp.coppergolem.network.** { *; }
 -keep class org.levimc.launcher.util.NativeBridgeHelper { native <methods>; }
 
 # JNI entry points resolved by name from libminecraftpe.so / libgxcore.so.
