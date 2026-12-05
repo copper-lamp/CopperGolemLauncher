@@ -15,6 +15,7 @@ import {
   accountSelect,
   accountWamSignIn,
   type AccountInfo,
+  type DeviceCodeInfo,
 } from "../api/account";
 import {
   onAccountChanged,
@@ -28,6 +29,7 @@ import { showToast } from "./useToast";
 const account = ref<AccountInfo | null>(null);
 const accounts = ref<AccountInfo[]>([]);
 const loginWaiting = ref(false);
+const deviceCode = ref<DeviceCodeInfo | null>(null);
 const profileMismatch = ref<ProfileMismatch | null>(null);
 
 /** 重新拉取账户列表（事件未携带列表时的兜底）。 */
@@ -83,6 +85,7 @@ export async function initAccount(): Promise<void> {
         loginWaiting.value = true;
       } else {
         loginWaiting.value = false;
+        deviceCode.value = null;
         if (state === "failed") {
           showToast(reason ?? "login failed", "error");
         }
@@ -101,8 +104,8 @@ export function useAccount() {
     try {
       const info = await accountBeginLogin();
       loginWaiting.value = true;
-      // 设备码流程：浏览器已自动打开授权页，等待事件驱动完成。
-      void info;
+      // 浏览器可能被系统拦截；把用户码留在界面里，用户仍可手动打开授权页。
+      deviceCode.value = info;
       showToast(t("account.login_begin_hint"), "info", 6000);
     } catch (e) {
       showToast(String(e), "error");
@@ -163,6 +166,7 @@ async function beginWamSignIn() {
     account: readonly(account),
     accounts: readonly(accounts),
     loginWaiting: readonly(loginWaiting),
+    deviceCode: readonly(deviceCode),
     profileMismatch: readonly(profileMismatch),
     clearProfileMismatch: () => {
       profileMismatch.value = null;

@@ -51,11 +51,22 @@ pub fn account_remove(
 }
 
 /// 发起设备码登录：返回授权信息（前端展示链接与用户码），后台自动轮询。
+///
+/// 浏览器必须走 `AppHandle` 的移动端 opener：桌面自由函数在 Android 上
+/// 只会执行 `open` 命令并失败，前端会因此完全看不到授权页。
 #[tauri::command]
 pub async fn account_begin_login(
+    app: AppHandle,
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<DeviceCodeInfo> {
-    kernel.account().begin_login().await.map_err(into_command_error)
+    use tauri_plugin_opener::OpenerExt;
+
+    let info = kernel.account().begin_login().await.map_err(into_command_error)?;
+    if let Err(error) = app.opener().open_url(info.verification_uri.as_str(), None::<&str>) {
+        // 自动打开失败不是登录失败：前端仍会展示用户码与链接供手动打开。
+        log::warn!("[account] 打开微软授权页失败: {error}");
+    }
+    Ok(info)
 }
 
 /// Microsoft 账户授权（WAM）：把系统账户界面归属到主窗口，返回选定账户身份。

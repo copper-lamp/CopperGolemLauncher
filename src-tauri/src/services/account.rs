@@ -327,9 +327,6 @@ impl AccountService {
             .await;
         });
 
-        // 打开浏览器引导授权。
-        let _ = tauri_plugin_opener::open_url(info.verification_uri.clone(), None::<String>);
-
         Ok(info)
     }
 
