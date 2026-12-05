@@ -174,7 +174,7 @@
     "sign_in_hint": "Sign in with the Google account that owns Minecraft to download the official copy you purchased. Your password never reaches the launcher.",
     "sign_in_success": "Google account connected",
     "latest": "Available to this account",
-    "version_code": "Build {code}",
+    "download_size": "Package {size}",
     "downloading": "Downloading game",
     "login": "Sign in",
     "download": "Download",

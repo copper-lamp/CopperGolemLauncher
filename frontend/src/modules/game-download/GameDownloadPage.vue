@@ -278,15 +278,19 @@ function formatBytes(bytes: number): string {
   return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
-/** Android 版本卡片的副标题：版本号 + 已下载大小。 */
+/**
+ * Android 版本卡片的副标题：已下载时只显示安装包大小。
+ *
+ * Play 的 `versionCode`（如 972607026）只是商店内部编号，版本名已经在上方展示，
+ * 再挂一行长数字既没有信息量，也会把卡片撑成两行、挤压排版，因此不展示。
+ */
 function playSubtitle(version: GameVersionView): string | undefined {
   if (!isAndroid.value) return undefined;
   const code = parsePlayVersionId(version.id);
   if (code === null) return undefined;
   const local = play.downloaded.value.find((item) => item.versionCode === code);
-  const size = local ? formatBytes(local.size) : "";
-  const codeText = t(`${MB_KEY}.play.version_code`, { code });
-  return size ? `${codeText} · ${size}` : codeText;
+  if (!local || local.size <= 0) return undefined;
+  return t(`${MB_KEY}.play.download_size`, { size: formatBytes(local.size) });
 }
 const playTaskPercent = computed(() => {
   const value = playTask.value;

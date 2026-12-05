@@ -174,7 +174,7 @@
     "sign_in_hint": "使用拥有 Minecraft 的 Google 账号登录，即可下载该账号已购买的正版。密码不会经过启动器。",
     "sign_in_success": "Google 账号已连接",
     "latest": "当前账号的版本",
-    "version_code": "版本号 {code}",
+    "download_size": "安装包 {size}",
     "downloading": "正在下载游戏",
     "login": "登录",
     "download": "下载",

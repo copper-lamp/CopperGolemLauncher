@@ -80,10 +80,14 @@ function open() {
  * 浅色主题下就是「整行发灰」，不是高亮。 */
 .version-card__subtitle {
   flex-basis: 100%;
-  padding-left: calc(32px + var(--copper-space-2));
+  min-width: 0;
+  padding-left: calc(32px + var(--copper-space-2) + var(--copper-space-1));
+  overflow: hidden;
   color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-xs);
   line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .version-card:hover,
