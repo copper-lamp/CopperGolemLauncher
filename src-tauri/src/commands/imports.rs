@@ -372,6 +372,8 @@ fn enqueue(app: &tauri::AppHandle, kernel: &KernelContext, paths: Vec<PathBuf>) 
 pub fn imports_pick(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<ImportScan> {
     #[cfg(target_os = "android")]
     {
+        // `kernel` 只在桌面分支读取待处理队列；显式忽略避免 Android 构建告警。
+        let _ = &kernel;
         use tauri_plugin_opener::OpenerExt;
         app.opener().open_url("coppergolem://import-resource", None::<&str>)
             .map_err(|_| into_command_error(KernelError::InvalidArgument("Unable to open Android file picker".into())))?;
@@ -413,20 +415,27 @@ fn take_android_inbox(kernel: &KernelContext, paths: &mut Vec<PathBuf>) -> (Vec<
     (failures, cancelled)
 }
 
-#[cfg(target_os = "android")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn read_failure_file(path: &Path) -> ImportFailure {
     #[derive(serde::Deserialize)]
     struct Raw { code: Option<String>, filename: Option<String>, detail: Option<String> }
     let raw = std::fs::read_to_string(path).unwrap_or_default();
     let parsed = serde_json::from_str::<Raw>(&raw).ok();
-    let code = parsed.as_ref().and_then(|item| item.code.as_deref()).map(str::trim).unwrap_or("");
-    let code = match code {
-        "unsupported_type" | "missing_filename" | "size_exceeded" | "queue_full" | "read_failed" | "publish_failed" => code,
-        _ => "read_failed",
+    let raw_code = parsed
+        .as_ref()
+        .and_then(|item| item.code.as_deref())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let (filename, detail) = match parsed {
+        Some(item) => (item.filename.unwrap_or_default(), item.detail.and_then(|detail| safe_detail(&detail))),
+        None => (String::new(), None),
     };
-    let filename = parsed.as_ref().and_then(|item| item.filename.clone()).unwrap_or_default();
-    let detail = parsed.and_then(|item| item.detail).and_then(|detail| safe_detail(&detail));
-    ImportFailure::new(filename, code, detail)
+    let code = match raw_code.as_str() {
+        "unsupported_type" | "missing_filename" | "size_exceeded" | "queue_full" | "read_failed" | "publish_failed" => raw_code,
+        _ => "read_failed".to_string(),
+    };
+    ImportFailure::new(filename, &code, detail)
 }
 
 #[tauri::command]
