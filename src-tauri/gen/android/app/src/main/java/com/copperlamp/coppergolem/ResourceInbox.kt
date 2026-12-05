@@ -4,15 +4,22 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+
+/** 只接受这五种资源；其它类型明确报 unsupported_type。 */
+private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mcmod", "levipack")
+
+/** 收件箱失败：code 是稳定错误码，detail 只能是无路径的短句。 */
+private class InboxFailure(val code: String, val detail: String) : Exception(detail)
 
 /** Scoped URI grants are consumed on a bounded worker and never handed to Rust as paths. */
 object ResourceInbox {
     const val REQUEST = 4317
     private val executor = Executors.newSingleThreadExecutor()
-    private val accepted = setOf("mcpack", "mcaddon", "addon", "mcworld", "mctemplate", "zip", "cglm")
+
     fun pick(activity: Activity) {
         activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -21,6 +28,13 @@ object ResourceInbox {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }, REQUEST)
     }
+
+    /** 用户在系统选择器里取消：写取消标记，由内核转成 cancelled 扫描结果。 */
+    fun cancel(activity: Activity) {
+        val inbox = File(activity.applicationContext.cacheDir, "global-import").apply { mkdirs() }
+        runCatching { File(inbox, "${UUID.randomUUID()}.cancelled").writeText("") }
+    }
+
     fun receive(activity: Activity, intent: Intent?) {
         if (intent == null) return
         val uris = linkedSetOf<Uri>()
@@ -34,28 +48,37 @@ object ResourceInbox {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(uris::addAll)
         }
         intent.clipData?.let { clip -> for (i in 0 until minOf(clip.itemCount, 32)) clip.getItemAt(i).uri?.let(uris::add) }
+        if (uris.isEmpty()) return
         val app = activity.applicationContext
         // Copy while the Activity's temporary read grant is live; no persisted grant is acquired.
         executor.execute {
             val inbox = File(app.cacheDir, "global-import").apply { mkdirs() }
             val deadline = System.currentTimeMillis() - 1_800_000L
+            // 过期清理同时覆盖 .partial / .error / .cancelled，避免失败标记堆积。
             inbox.listFiles()?.filter { it.lastModified() < deadline }?.forEach { it.delete() }
             for (uri in uris.take(32)) {
                 var partial: File? = null
+                var filename: String? = null
                 try {
-                    require(uri.scheme == "content") { "Only content URIs are accepted" }
-                    val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (uri.scheme != "content") throw InboxFailure("unsupported_type", "只支持从系统文件选择器选择文件")
+                    filename = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
-                    } ?: throw IllegalArgumentException("Missing resource name")
-                    val extension = name.substringAfterLast('.', "").lowercase()
-                    require(extension in accepted) { "Unsupported resource type" }
-                    require((inbox.listFiles()?.size ?: 0) < 32) { "Import queue is full" }
+                    }
+                    val displayName = filename
+                    if (displayName.isNullOrBlank()) throw InboxFailure("missing_filename", "无法读取文件名")
+                    val extension = displayName.substringAfterLast('.', "").lowercase()
+                    if (extension !in ACCEPTED_EXTENSIONS) {
+                        throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mcmod / levipack")
+                    }
+                    if ((inbox.listFiles()?.size ?: 0) >= 32) {
+                        throw InboxFailure("queue_full", "待导入文件过多，请先完成或取消现有导入")
+                    }
                     val id = UUID.randomUUID().toString()
                     val target = File(inbox, "$id.$extension")
                     val staging = File(inbox, "$id.partial")
                     partial = staging
                     app.contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { "Unable to open selected file" }
+                        if (input == null) throw InboxFailure("read_failed", "无法读取所选文件")
                         staging.outputStream().use { output ->
                             val buffer = ByteArray(65536)
                             var total = 0L
@@ -63,19 +86,31 @@ object ResourceInbox {
                                 val count = input.read(buffer)
                                 if (count < 0) break
                                 total += count
-                                require(total <= 512L * 1024 * 1024) { "Resource exceeds 512 MiB" }
+                                if (total > 512L * 1024 * 1024) throw InboxFailure("size_exceeded", "文件超过 512 MiB")
                                 output.write(buffer, 0, count)
                             }
                             output.fd.sync()
                         }
                     }
-                    check(staging.renameTo(target)) { "Unable to publish resource" }
+                    if (!staging.renameTo(target)) throw InboxFailure("publish_failed", "文件复制失败，请重试")
+                } catch (failure: InboxFailure) {
+                    partial?.delete()
+                    writeFailure(inbox, filename, failure)
                 } catch (_: Exception) {
                     partial?.delete()
-                    // Fixed code only: provider paths/messages can contain private information.
-                    File(inbox, "${UUID.randomUUID()}.error").writeText("resource_copy_failed")
+                    // Provider messages can contain private paths: keep a stable code and generic text.
+                    writeFailure(inbox, filename, InboxFailure("read_failed", "无法读取所选文件，请重新选择"))
                 }
             }
         }
+    }
+
+    private fun writeFailure(inbox: File, filename: String?, failure: InboxFailure) {
+        val payload = JSONObject().apply {
+            put("code", failure.code)
+            put("filename", filename ?: "")
+            put("detail", failure.detail)
+        }
+        runCatching { File(inbox, "${UUID.randomUUID()}.error").writeText(payload.toString()) }
     }
 }

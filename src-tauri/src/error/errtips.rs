@@ -25,6 +25,22 @@ pub struct ErrorContext {
 }
 
 impl ErrorContext {
+    /// 导入失败只携带稳定错误码：不含路径、URL 或 provider 原文。
+    pub fn import(code: &'static str) -> Self {
+        Self {
+            schema_version: 1,
+            error_id: format!("{}-{}", std::process::id(), NEXT_ERROR.fetch_add(1, Ordering::Relaxed)),
+            platform: std::env::consts::OS,
+            code,
+            source: "import",
+            timeout_scope: None,
+            http_status: None,
+            os_code: None,
+            host: None,
+            retry_safe: false,
+        }
+    }
+
     pub fn from_kernel(error: &KernelError) -> Self {
         let mut context = Self {
             schema_version: 1,

@@ -19,7 +19,11 @@ const en = {
   commit: 'Import', cancel: 'Cancel', working: 'Importing…', picking: 'Opening file picker…', success: 'Import completed',
   loading: 'Loading instances…', next: 'Queued files', hash: 'SHA-256', unknown: 'Not supplied',
   pack: 'Resource / behavior pack', addon: 'Add-on', world: 'World', template: 'World template', module: 'Launcher module', llomd: 'LL mod archive', llomdNeedsWorkspace: 'This .mcmod archive is identified as an llomd mod asset. Open it from the llomd workspace to install it.',
+  native_module: 'Native module', mod: 'LeviLamina mod',
   drop: 'Drop files to inspect and confirm import', failed: 'Import failed. The ticket remains available for retry until it expires.',
+  lockedInstance: 'Target instance (fixed for this import)', queued: 'Queued files', failureTitle: 'Import failed', dismiss: 'Dismiss',
+  waiting: 'Reading the selected file…', waitTimedOut: 'Reading timed out. Please select the file again.', retryPick: 'Select again', cancelWaiting: 'Cancel',
+  cancelledToast: 'Import cancelled.', technical: 'Technical details',
 };
 const zh: Record<keyof typeof en, string> = {
   bepack: 'BePack 整合包', gameVersion: '游戏版本', loader: '加载器', resourceCount: '资源数量', overrides: '覆盖文件数量', newInstance: '新实例名称',
@@ -38,9 +42,82 @@ const zh: Record<keyof typeof en, string> = {
   conflict: '此导入与已存在的内容冲突。请检查错误详情，明确同意替换后重试。', worldCopy: '世界将作为新副本导入，已有世界会保留。',
   commit: '导入', cancel: '取消', working: '正在导入…', picking: '正在打开文件选择器…', success: '导入完成', loading: '正在读取实例…',
   next: '排队文件', hash: 'SHA-256', unknown: '未提供', pack: '资源／行为包', addon: '附加包', world: '世界', template: '世界模板', module: '启动器模块', llomd: 'LL 模组归档', llomdNeedsWorkspace: '已识别为 llomd 模组资源。请在 llomd 工作区中打开并安装此 .mcmod 文件。',
+  native_module: '原生模块', mod: 'LeviLamina 模组',
   drop: '拖放文件以检查并确认导入', failed: '导入失败，票据过期前可在此重试。',
+  lockedInstance: '目标实例（本次导入固定）', queued: '排队文件', failureTitle: '导入失败', dismiss: '知道了',
+  waiting: '正在读取所选文件…', waitTimedOut: '读取超时，请重新选择文件。', retryPick: '重新选择', cancelWaiting: '取消',
+  cancelledToast: '已取消导入。', technical: '技术详情',
 };
+
+/** 失败码 → 用户可读原因。后端只返回稳定码，文案集中在这里。 */
+const failures = {
+  en: {
+    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod or levipack.',
+    wrong_page: 'This file does not belong to the current page. Open the matching resource, native module or mod page.',
+    invalid_archive: 'The file is not a valid archive and may be damaged.',
+    missing_manifest: 'The archive has no manifest.json, so it cannot be recognized as game content.',
+    invalid_manifest: 'manifest.json cannot be parsed or is missing required fields.',
+    missing_entry: 'The archive has no loadable .so entry.',
+    multiple_modules: 'The archive contains multiple modules; the launcher cannot choose one.',
+    resource_invalid: 'The resource pack is incomplete or its manifest has no usable module.',
+    world_invalid: 'The world is incomplete and missing required data.',
+    module_invalid: 'The launcher module cannot be installed.',
+    conflict: 'Content with the same name already exists. Approve replacement to continue.',
+    incompatible_version: 'This mod does not support the Minecraft version of the current instance.',
+    not_android_instance: 'The current instance is not an Android instance and cannot accept this mod.',
+    instance_not_found: 'The target instance no longer exists.',
+    instance_required: 'Choose a target instance first.',
+    permission_denied: 'No write permission. Check storage access or the target directory.',
+    disk_full: 'Not enough storage space.',
+    read_failed: 'The selected file cannot be read. Please select it again.',
+    publish_failed: 'Copying the file failed. Please retry.',
+    queue_full: 'Too many pending imports. Finish or cancel existing ones first.',
+    cancelled: 'Import cancelled.',
+    size_exceeded: 'The file is larger than 512 MiB.',
+    missing_filename: 'The file name cannot be read.',
+    expired: 'The import ticket expired. Please select the file again.',
+    acknowledge_required: 'You must confirm that you trust this source before continuing.',
+  },
+  zh: {
+    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack。',
+    wrong_page: '该文件与当前页面不匹配，请在对应的资源、原生模块或模组页导入。',
+    invalid_archive: '文件不是有效的压缩包，可能已损坏。',
+    missing_manifest: '压缩包内缺少 manifest.json，无法识别为游戏资源。',
+    invalid_manifest: 'manifest.json 无法解析，或缺少必要字段。',
+    missing_entry: '压缩包内没有可加载的 .so 入口。',
+    multiple_modules: '压缩包内包含多个模组，无法确定安装哪一个。',
+    resource_invalid: '资源包结构不完整，或 manifest 缺少可用模块。',
+    world_invalid: '世界结构不完整，缺少必要的世界数据。',
+    module_invalid: '启动器模块无法安装。',
+    conflict: '已存在同名内容，需要确认替换后才能继续。',
+    incompatible_version: '该模组不支持当前实例的 Minecraft 版本。',
+    not_android_instance: '当前实例不是安卓实例，无法安装该模组。',
+    instance_not_found: '目标实例不存在或已被删除。',
+    instance_required: '请先选择目标实例。',
+    permission_denied: '没有写入权限，请检查存储权限或目标目录。',
+    disk_full: '存储空间不足。',
+    read_failed: '无法读取所选文件，请重新选择。',
+    publish_failed: '文件复制失败，请重试。',
+    queue_full: '待导入文件过多，请先完成或取消现有导入。',
+    cancelled: '已取消导入。',
+    size_exceeded: '文件超过 512 MiB。',
+    missing_filename: '无法读取文件名。',
+    expired: '导入票据已过期，请重新选择文件。',
+    acknowledge_required: '需要确认信任该来源后才能继续。',
+  },
+};
+
 export function useImportText() {
   const locale = useLocaleRef();
   return (key: keyof typeof en) => (locale.value.toLowerCase().startsWith('zh') ? zh : en)[key];
+}
+
+/** 失败原因查询；未知码回退到通用文案。 */
+export function useImportFailureText() {
+  const locale = useLocaleRef();
+  return (code?: string | null) => {
+    const table = locale.value.toLowerCase().startsWith('zh') ? failures.zh : failures.en;
+    const key = (code ?? '') as keyof typeof table;
+    return table[key] ?? (locale.value.toLowerCase().startsWith('zh') ? '导入失败，请重试。' : 'Import failed. Please retry.');
+  };
 }

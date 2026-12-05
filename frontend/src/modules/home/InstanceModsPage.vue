@@ -13,15 +13,20 @@
 
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Package } from "@lucide/vue";
+import { Package, Upload } from "@lucide/vue";
 
 import { useI18n } from "../../i18n";
+import { usePlatform } from "../../composables/usePlatform";
 import { showToast } from "../../composables/useToast";
 import { isKernelApiError } from "../../api/core";
 import ModEditDialog from "./ModEditDialog.vue";
 import ModRow from "./ModRow.vue";
 import ModsPanel from "./ModsPanel.vue";
 import InstanceSearchBox from "./InstanceSearchBox.vue";
+import InstanceResourceLayout from "../../components/InstanceResourceLayout.vue";
+import ModDetailPanel from "./ModDetailPanel.vue";
+import CoButton from "../../components/ui/CoButton.vue";
+import { pickGlobalImport } from "../../services/import-queue";
 import {
   homeModsApplyUpdates,
   homeModsImportDll,
@@ -44,10 +49,13 @@ type ModFilter = "all" | "enabled" | "disabled" | "updatable";
 
 const { t } = useI18n();
 const router = useRouter();
+const { isAndroid } = usePlatform();
 const { currentName, current } = useVersionInstance();
 const compatText = useCompatibilityText();
 
 const mods = ref<ModView[]>([]);
+/** 安卓模组页与原生模块页分视图：这里不重复展示 `preload-native`。 */
+const baseMods = computed(() => isAndroid.value ? mods.value.filter((mod) => mod.mod_type !== "preload-native") : mods.value);
 const skipped = ref(0);
 const loading = ref(false);
 const errorText = ref("");
@@ -67,9 +75,9 @@ const editTarget = computed(
 const updateCount = computed(() => Object.keys(updates.value).length);
 
 const counts = computed(() => ({
-  all: mods.value.length,
-  enabled: mods.value.filter((mod) => mod.enabled).length,
-  disabled: mods.value.filter((mod) => !mod.enabled).length,
+  all: baseMods.value.length,
+  enabled: baseMods.value.filter((mod) => mod.enabled).length,
+  disabled: baseMods.value.filter((mod) => !mod.enabled).length,
   updatable: updateCount.value,
 }));
 
@@ -94,7 +102,7 @@ const filters = computed(() => [
 
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase();
-  return mods.value.filter((mod) => {
+  return baseMods.value.filter((mod) => {
     if (filter.value === "enabled" && !mod.enabled) return false;
     if (filter.value === "disabled" && mod.enabled) return false;
     if (filter.value === "updatable" && !updates.value[mod.folder]) return false;
@@ -110,7 +118,12 @@ const filtered = computed(() => {
 });
 
 const selectedMods = computed(() =>
-  mods.value.filter((mod) => selectedFolders.value.includes(mod.folder)),
+  baseMods.value.filter((mod) => selectedFolders.value.includes(mod.folder)),
+);
+
+/** 安卓详情面板的单选目标。 */
+const selectedMod = computed(
+  () => baseMods.value.find((mod) => mod.folder === selectedFolders.value[0]) ?? null,
 );
 
 const selectedUpdatable = computed(
@@ -120,11 +133,12 @@ const selectedUpdatable = computed(
 const emptyText = computed(() => {
   if (search.value.trim()) return t("module.home.mods.empty_search");
   if (filter.value !== "all") return t("module.home.mods.empty_filter");
+  if (isAndroid.value && mods.value.length > 0 && baseMods.value.length === 0) return t("module.home.mods.empty_native_only");
   return t("module.home.mods.empty");
 });
 
 async function refresh() {
-  if (current.value?.compatibility && !current.value.compatibility.capabilities.loader) { mods.value = []; selectedFolders.value = []; loading.value = false; return; }
+  if (!isAndroid.value && current.value?.compatibility && !current.value.compatibility.capabilities.loader) { mods.value = []; selectedFolders.value = []; loading.value = false; return; }
   // 实例名还没解析出来（刚进页面 / 刚切实例）：空名字会被后端拒绝成「版本名不能为空」，
   // 那个错误还会晚于随后成功的请求落到 UI，把已经读到的列表盖成一条报错。
   const name = currentName.value;
@@ -201,6 +215,8 @@ function isSelected(folder: string): boolean {
 }
 
 function toggle(folder: string) {
+  // 安卓是单选详情：再次点击保持选中，不切换取消。
+  if (isAndroid.value) { selectedFolders.value = [folder]; return; }
   selectedFolders.value = isSelected(folder)
     ? selectedFolders.value.filter((item) => item !== folder)
     : [...selectedFolders.value, folder];
@@ -239,6 +255,12 @@ async function runImport(attempt: (overwrite: boolean) => Promise<unknown>) {
 
 async function importZipPath(path: string) {
   await runImport((overwrite) => homeModsImportZip(currentName.value, path, overwrite));
+}
+
+/** 安卓：通过全局导入票据选择 `.mcmod`，由内核校验并安装。 */
+function importMod() {
+  if (!currentName.value) { showToast(t("module.home.mods.empty"), "info"); return; }
+  void pickGlobalImport({ target: "mod", instance: currentName.value });
 }
 
 async function importZipDialog() {
@@ -359,58 +381,70 @@ function editMod(mod: ModView) {
 </script>
 
 <template>
-  <p v-if="current?.compatibility && !current.compatibility.capabilities.loader" role="status">{{ compatText('unsupported') }}</p>
-  <div v-else class="mods">
-    <section class="mods__main">
-      <div class="mods__filters" role="tablist">
-        <button
-          v-for="item in filters"
-          :key="item.value"
-          type="button"
-          role="tab"
-          :aria-selected="filter === item.value"
-          :class="['chip', { 'chip--active': filter === item.value }]"
-          @click="filter = item.value"
-        >
-          <span>{{ item.label }}</span>
-          <span class="chip__count">{{ item.count }}</span>
-        </button>
+  <p v-if="!isAndroid && current?.compatibility && !current.compatibility.capabilities.loader" role="status">{{ compatText('unsupported') }}</p>
+  <InstanceResourceLayout v-else>
+    <div class="mods__filters" role="tablist">
+      <button
+        v-for="item in filters"
+        :key="item.value"
+        type="button"
+        role="tab"
+        :aria-selected="filter === item.value"
+        :class="['chip', { 'chip--active': filter === item.value }]"
+        @click="filter = item.value"
+      >
+        <span>{{ item.label }}</span>
+        <span class="chip__count">{{ item.count }}</span>
+      </button>
+    </div>
+
+    <div class="mods__body">
+      <div v-if="loading" class="mods__state">{{ t("common.loading") }}</div>
+      <div v-else-if="errorText" class="mods__state">{{ errorText }}</div>
+      <div v-else-if="filtered.length === 0" class="mods__state">
+        <Package :size="22" :stroke-width="1.5" />
+        <span>{{ emptyText }}</span>
       </div>
-
-      <div class="mods__body">
-        <div v-if="loading" class="mods__state">{{ t("common.loading") }}</div>
-        <div v-else-if="errorText" class="mods__state">{{ errorText }}</div>
-        <div v-else-if="filtered.length === 0" class="mods__state">
-          <Package :size="22" :stroke-width="1.5" />
-          <span>{{ emptyText }}</span>
-        </div>
-        <div v-else class="mods__list" role="listbox" aria-multiselectable="true">
-          <ModRow
-            v-for="mod in filtered"
-            :key="mod.folder"
-            :mod="mod"
-            :selected="isSelected(mod.folder)"
-            :update-version="updates[mod.folder] ?? null"
-            @toggle="toggle(mod.folder)"
-            @detail="openDetail(mod)"
-            @folder="openFolder"
-            @enable="setEnabled(mod, !mod.enabled)"
-            @remove="remove(mod)"
-          />
-        </div>
+      <div v-else class="mods__list" role="listbox" :aria-multiselectable="!isAndroid">
+        <ModRow
+          v-for="mod in filtered"
+          :key="mod.folder"
+          :mod="mod"
+          :selected="isSelected(mod.folder)"
+          :hide-actions="isAndroid"
+          :update-version="updates[mod.folder] ?? null"
+          @toggle="toggle(mod.folder)"
+          @detail="openDetail(mod)"
+          @folder="openFolder"
+          @enable="setEnabled(mod, !mod.enabled)"
+          @remove="remove(mod)"
+        />
       </div>
+    </div>
 
-      <p v-if="skipped > 0" class="mods__skipped">
-        {{ t("module.home.mods.skipped", { count: skipped }) }}
-      </p>
-    </section>
+    <p v-if="skipped > 0 && !isAndroid" class="mods__skipped">
+      {{ t("module.home.mods.skipped", { count: skipped }) }}
+    </p>
 
-    <aside class="mods__aside">
+    <template #aside>
       <InstanceSearchBox
         v-model="search"
         :placeholder="t('module.home.mods.search_placeholder')"
       />
+      <template v-if="isAndroid">
+        <CoButton variant="primary" class="import-button" :disabled="!currentName" @click="importMod">
+          <Upload :size="16" />
+          <span>{{ t("module.home.mods.import_mod") }}</span>
+        </CoButton>
+        <ModDetailPanel
+          :mod="selectedMod"
+          kind="mod"
+          @toggle="selectedMod && setEnabled(selectedMod, $event)"
+          @remove="selectedMod && remove(selectedMod)"
+        />
+      </template>
       <ModsPanel
+        v-else
         :selected-count="selectedFolders.length"
         :can-edit="selectedFolders.length === 1"
         :selected-updatable="selectedUpdatable"
@@ -431,31 +465,14 @@ function editMod(mod: ModView) {
         @clear="clearSelection"
         @reject-drop="showToast(t('module.home.mods.drop_not_zip'), 'error')"
       />
-    </aside>
+    </template>
+  </InstanceResourceLayout>
 
-    <ModEditDialog v-model:open="editOpen" :version-name="currentName" :mod="editTarget" />
-  </div>
+  <ModEditDialog v-model:open="editOpen" :version-name="currentName" :mod="editTarget" />
 </template>
 
 <style scoped>
-.mods {
-  display: grid;
-  grid-template-columns: minmax(0, 6fr) minmax(0, 4fr);
-  gap: var(--copper-space-4);
-  height: 100%;
-  min-height: 0;
-  padding: var(--copper-space-4);
-}
-
 /* 左：筛选按钮 + 整列模组。不套卡片，靠行底色区分层次。 */
-.mods__main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  gap: var(--copper-space-3);
-}
-
 .mods__filters {
   flex-shrink: 0;
   display: flex;
@@ -542,25 +559,16 @@ function editMod(mod: ModView) {
   color: var(--copper-text-disabled);
 }
 
-/* 右：搜索独立在顶部，下面是操作面板。 */
-.mods__aside {
-  display: flex;
-  flex-direction: column;
-  gap: var(--copper-space-3);
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
+/* 导入按钮：全宽，触屏高度不小于 44px。 */
+.import-button {
+  width: 100%;
+  min-height: 44px;
+  flex-shrink: 0;
 }
 
-@media (max-width: 900px) {
-  .mods {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-    overflow-y: auto;
-  }
-
-  .mods__aside {
-    overflow: visible;
-  }
+.import-button :deep(span) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--copper-space-2);
 }
 </style>

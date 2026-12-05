@@ -59,7 +59,10 @@ class MainActivity : TauriActivity() {
     @Deprecated("Activity result bridge retained for native SAF picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == ResourceInbox.REQUEST && resultCode == RESULT_OK) ResourceInbox.receive(this, data)
+        if (requestCode != ResourceInbox.REQUEST) return
+        // 取消也要有明确反馈：写入 .cancelled 标记，内核扫描后回传 cancelled=true。
+        if (resultCode == RESULT_OK) ResourceInbox.receive(this, data)
+        else if (resultCode == RESULT_CANCELED) ResourceInbox.cancel(this)
     }
 
     /**

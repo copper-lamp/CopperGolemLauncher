@@ -339,6 +339,24 @@ fn valid_mod_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
+/// 本地导入目录名：把文件名 / 清单名规范成合法 mod id。
+///
+/// 非 ASCII 或非法字符被丢弃；两端的分隔符被裁掉；结果必须满足
+/// [`valid_mod_id`]，否则返回 `None` 由调用方回退到稳定兜底名。
+pub fn normalize_mod_id(value: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in value.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || matches!(lower, '.' | '_' | '-') {
+            out.push(lower);
+        } else if ch.is_whitespace() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches(|c| matches!(c, '.' | '_' | '-')).to_string();
+    valid_mod_id(&trimmed).then_some(trimmed)
+}
+
 fn valid_asset_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".levipack") || lower.ends_with(".zip") || lower.ends_with(".so")
@@ -800,6 +818,96 @@ fn release_type_of(version: &str) -> String {
     }
 }
 
+/// 本地导入预检结果（只读，不写实例目录）。
+#[derive(Debug, Clone)]
+pub struct ModArchiveInfo {
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub entry: String,
+    /// 清单声明的类型（`.levipack` 导入时会被规范为 `preload-native`）。
+    pub manifest_type: String,
+    pub minecraft_versions: Vec<String>,
+}
+
+/// 解包并校验归档结构，返回可安装的模组元信息。
+///
+/// `work` 必须是调用方独占的临时目录；本函数只在其中解包，不触碰实例目录。
+/// 返回的错误码是稳定字符串，供导入事务映射成前端可翻译的失败原因。
+pub fn inspect_mod_archive(archive: &Path, work: &Path) -> Result<ModArchiveInfo, (&'static str, String)> {
+    if work.exists() {
+        std::fs::remove_dir_all(work)
+            .map_err(|e| ("publish_failed", format!("清理预检目录失败：{e}")))?;
+    }
+    std::fs::create_dir_all(work)
+        .map_err(|e| ("publish_failed", format!("创建预检目录失败：{e}")))?;
+    let file = std::fs::File::open(archive)
+        .map_err(|e| ("read_failed", format!("打开归档失败：{e}")))?;
+    extract_archive(file, work).map_err(|(code, message)| {
+        (if code == ERR_LLA_BAD_ARCHIVE { "invalid_archive" } else { "publish_failed" }, message)
+    })?;
+    let root = root_for_inspection(work)?;
+    let raw = std::fs::read(root.join(MANIFEST_FILE))
+        .map_err(|_| ("missing_manifest", "归档内找不到 manifest.json".to_string()))?;
+    let manifest: Value = serde_json::from_slice(&raw)
+        .map_err(|e| ("invalid_manifest", format!("manifest.json 解析失败：{e}")))?;
+    if !manifest.is_object() {
+        return Err(("invalid_manifest", "manifest.json 必须是 JSON 对象".into()));
+    }
+    let so_files = collect_so_files(&root);
+    if so_files.is_empty() {
+        return Err(("missing_entry", "模组内没有任何 .so 入口".to_string()));
+    }
+    let entry = resolve_entry(&manifest, &so_files)
+        .ok_or(("missing_entry", "无法确定唯一 .so 入口".to_string()))?;
+    let text = |key: &str| {
+        manifest
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    let minecraft_versions = manifest
+        .get("minecraft_versions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ModArchiveInfo {
+        name: text("name"),
+        author: text("author"),
+        version: text("version"),
+        entry,
+        manifest_type: text("type"),
+        minecraft_versions,
+    })
+}
+
+/// 预检用的模组根定位：把「缺清单 / 多模组」区分为独立失败码。
+fn root_for_inspection(root: &Path) -> Result<PathBuf, (&'static str, String)> {
+    if root.join(MANIFEST_FILE).is_file() {
+        return Ok(root.to_path_buf());
+    }
+    let mut candidates = Vec::new();
+    collect_mod_roots(root, &mut candidates);
+    match candidates.len() {
+        1 => Ok(candidates.remove(0)),
+        0 => Err(("missing_manifest", "归档内找不到 manifest.json".to_string())),
+        _ => Err((
+            "multiple_modules",
+            "归档内存在多个模组目录，无法确定安装哪一个".to_string(),
+        )),
+    }
+}
+
 /// 安装归档或裸 .so，将有效的模组根直接落到 `target_dir`。
 /// 工作目录位于同一文件系统内，校验完成后再替换旧版本。
 pub fn install_archive(
@@ -807,11 +915,30 @@ pub fn install_archive(
     target_dir: &Path,
     display: &ModDisplay,
 ) -> Result<(), (&'static str, String)> {
-    install_archive_with_evidence(archive, target_dir, display, None).map(|_| ())
+    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Normalize).map(|_| ())
+}
+
+/// 安装 `.mcmod`：结构校验与安全标准与 `.levipack` 完全一致，
+/// 但保留清单里已有的 `type`（发布方类型），便于后续 LeviLamina 区分。
+pub fn install_archive_keep_type(
+    archive: &Path,
+    target_dir: &Path,
+    display: &ModDisplay,
+) -> Result<(), (&'static str, String)> {
+    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Preserve).map(|_| ())
+}
+
+/// manifest.type 的写入策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestTypePolicy {
+    /// `.levipack`：强制规范为 `preload-native`。
+    Normalize,
+    /// `.mcmod`：清单已有 type 时保留，缺省才回退到 `preload-native`。
+    Preserve,
 }
 
 pub(super) fn install_archive_with_evidence(
-    archive: &Path, target_dir: &Path, display: &ModDisplay, receipt: Option<&super::ReceiptInput>,
+    archive: &Path, target_dir: &Path, display: &ModDisplay, receipt: Option<&super::ReceiptInput>, policy: ManifestTypePolicy,
 ) -> Result<Option<(String, String)>, (&'static str, String)> {
     let parent = target_dir
         .parent()
@@ -837,7 +964,7 @@ pub(super) fn install_archive_with_evidence(
         extract_archive(file, &staging)?;
     }
     let root = resolve_mod_root(&staging)?;
-    finalize_mod_root(&root, display)?;
+    finalize_mod_root(&root, display, policy)?;
 
     // 只串行化目录交换，同一模组的并发下载各自解包、校验。
     static COMMIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
@@ -947,7 +1074,7 @@ fn sanitize_relative(rel: &str) -> Option<String> {
 ///
 /// `staging` 本身是根时原地处理；否则要求其下**有且仅有一个**含
 /// `manifest.json` 的候选目录（对齐 `FileHandler.findImportedModRoot`）。
-fn finalize_mod_root(root: &Path, display: &ModDisplay) -> Result<(), (&'static str, String)> {
+fn finalize_mod_root(root: &Path, display: &ModDisplay, policy: ManifestTypePolicy) -> Result<(), (&'static str, String)> {
     let manifest_path = root.join(MANIFEST_FILE);
     let raw = std::fs::read(&manifest_path)
         .map_err(|e| (ERR_LLA_BAD_ARCHIVE, format!("模组缺少 manifest.json：{e}")))?;
@@ -972,7 +1099,14 @@ fn finalize_mod_root(root: &Path, display: &ModDisplay) -> Result<(), (&'static 
             ERR_LLA_BAD_ARCHIVE,
             "manifest.json 必须是 JSON 对象".into(),
         ))?;
-        map.insert("type".into(), Value::from(MOD_TYPE));
+        let preserved_type = policy == ManifestTypePolicy::Preserve
+            && map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| !kind.trim().is_empty());
+        if !preserved_type {
+            map.insert("type".into(), Value::from(MOD_TYPE));
+        }
         map.insert("name".into(), Value::from(display.name.clone()));
         map.insert("author".into(), Value::from(display.author.clone()));
         map.insert("version".into(), Value::from(display.version.clone()));
@@ -1254,6 +1388,26 @@ mod tests {
 
         // 暂存目录不得残留。
         assert!(!target.parent().unwrap().join(".chickpet.new").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_keep_type_preserves_manifest_type_and_inspect_reads_metadata() {
+        let base = temp_dir("keep_type");
+        let manifest = r#"{"type":"mcmod","name":"ChickPet","author":"someone","version":"1.0.0","entry":"libchick.so","minecraft_versions":["1.21.*"]}"#;
+        let archive = write_levipack(&base, manifest, &[("libchick.so", b"\x7fELF")]);
+
+        let info = inspect_mod_archive(&archive, &base.join("inspect")).expect("预检应通过");
+        assert_eq!(info.name, "ChickPet");
+        assert_eq!(info.entry, "libchick.so");
+        assert_eq!(info.manifest_type, "mcmod");
+        assert_eq!(info.minecraft_versions, vec!["1.21.*".to_string()]);
+
+        let target = base.join("mods").join("chickpet");
+        install_archive_keep_type(&archive, &target, &display()).expect("应安装成功");
+        let raw = std::fs::read(target.join("manifest.json")).unwrap();
+        let manifest: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(manifest["type"], "mcmod", "`.mcmod` 应保留清单类型");
         let _ = std::fs::remove_dir_all(&base);
     }
 

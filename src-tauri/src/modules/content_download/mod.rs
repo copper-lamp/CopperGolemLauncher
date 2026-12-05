@@ -2185,7 +2185,7 @@ fn install_ll_android_mod(
         minecraft_versions: pending.game_versions.clone(),
     };
 
-    match ll_android::install_archive_with_evidence(&archive, &mod_dir, &display, pending.remote.as_ref()) {
+    match ll_android::install_archive_with_evidence(&archive, &mod_dir, &display, pending.remote.as_ref(), ll_android::ManifestTypePolicy::Normalize) {
         Ok(evidence) => {
             if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
                 write_source_receipt(&mod_dir, &tree, &RemoteSource { url: input.url.clone(), sha256 });

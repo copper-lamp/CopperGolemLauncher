@@ -191,6 +191,7 @@
     "empty_search": "没有匹配的内容",
     "load_failed": "内容目录不可用",
     "search_placeholder": "搜索内容…",
+    "import": "导入资源",
     "all": "全部",
     "types": {
       "resources": "资源包",
@@ -224,6 +225,7 @@
     "loader_hint": "模组由版本内置的加载器读取，本页只管理模组文件",
     "import_zip": "导入 ZIP",
     "import_dll": "导入 DLL",
+    "import_mod": "导入模组",
     "open_folder": "打开模组目录",
     "dll_filter": "DLL 模组",
     "zip_filter": "模组压缩包",
@@ -258,6 +260,19 @@
     },
     "detail": "详情",
     "detail_unavailable": "该模组不是从内容目录安装的，没有详情页",
+    "detail_panel": {
+      "empty": "选择左侧模组查看详情",
+      "status": "状态",
+      "version": "版本",
+      "type": "类型",
+      "author": "作者",
+      "entry": "入口",
+      "folder": "文件夹",
+      "path": "路径",
+      "description": "介绍",
+      "no_description": "未提供介绍"
+    },
+    "empty_native_only": "该实例当前只有原生模块，可在「原生模块」页管理",
     "drop_title": "拖入 ZIP 安装模组",
     "drop_hint": "也可以点击打开模组文件夹",
     "drop_not_zip": "只支持拖入 ZIP 压缩包",
@@ -277,6 +292,7 @@
     "empty": "该版本暂无原生模块",
     "empty_search": "没有匹配的原生模块",
     "search_placeholder": "搜索原生模块…",
+    "import": "导入原生模块",
     "enabled": "已启用",
     "disabled": "已停用",
     "enable": "启用",
@@ -284,7 +300,19 @@
     "remove": "删除",
     "remove_confirm": "确定删除原生模块「{name}」吗？其文件夹将被移除。",
     "removed": "原生模块已删除",
-    "filters": { "all": "全部", "enabled": "启用", "disabled": "停用" }
+    "filters": { "all": "全部", "enabled": "启用", "disabled": "停用" },
+    "detail": {
+      "empty": "选择左侧原生模块查看详情",
+      "status": "状态",
+      "version": "版本",
+      "type": "类型",
+      "author": "作者",
+      "entry": "入口",
+      "folder": "文件夹",
+      "path": "路径",
+      "description": "介绍",
+      "no_description": "未提供介绍"
+    }
   },
   "loader": {
     "title": "加载器",

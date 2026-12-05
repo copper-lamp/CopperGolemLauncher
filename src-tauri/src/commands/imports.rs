@@ -1,25 +1,126 @@
 //! User-confirmed import tickets. External paths never reach the commit command.
+//!
+//! # 扫描结果
+//!
+//! `imports_pick` / `imports_drop` / `imports_pending` 返回 [`ImportScan`]：成功的文件进入
+//! 预览票据队列，失败的文件带稳定错误码返回给前端翻译。单个文件失败不会再清空其它
+//! 文件已经建好的票据——旧的「一损俱损」行为会让多选导入变得不可用。
 use std::{collections::HashMap, path::{Path, PathBuf}, time::{Duration, Instant}};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{Manager, State};
-use crate::{error::{CommandResult, KernelError}, state::KernelContext};
+use crate::{error::{CommandError, CommandResult, KernelError}, state::KernelContext};
 use super::into_command_error;
 use crate::modules::bepack;
 use crate::modules::content_download::install_target::{self, ExtKind};
+use crate::modules::content_download::ll_android;
+
+/// 最多同时保留的预览票据数。
+const MAX_TICKETS: usize = 32;
+/// 单文件大小上限（512 MiB）。
+const MAX_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
+/// 票据有效期。
+const TICKET_TTL: Duration = Duration::from_secs(1800);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview { pub ticket: String, pub filename: String, pub kind: String, pub name: String, pub version: Option<String>, pub permissions: Vec<String>, pub module_id: Option<String>, pub publisher_verified: bool, pub installed_version: Option<String>, pub sha256: String, pub native_backend: bool, pub native_capabilities: Vec<String>, #[serde(skip_serializing_if = "Option::is_none")] pub bepack: Option<bepack::Preview> }
+
+/// 单个文件的预检失败。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFailure {
+    pub filename: String,
+    /// 稳定错误码，前端据此翻译成用户可读原因。
+    pub code: String,
+    /// 安全、简短的技术补充，不含完整路径。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl ImportFailure {
+    fn new(filename: impl Into<String>, code: &str, detail: Option<String>) -> Self {
+        Self { filename: filename.into(), code: code.to_string(), detail }
+    }
+}
+
+/// 一次扫描的完整结果。
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportScan {
+    pub previews: Vec<ImportPreview>,
+    pub failures: Vec<ImportFailure>,
+    pub cancelled: bool,
+}
+
+/// 安卓模组导入的提交信息（`.levipack` / `.mcmod`）。
 #[derive(Clone)]
-struct Ticket { path: PathBuf, work: PathBuf, created: Instant, preview: ImportPreview }
+struct ModTicket {
+    folder: String,
+    name: String,
+    author: String,
+    version: String,
+    minecraft_versions: Vec<String>,
+    /// `true` 表示 `.levipack`，安装时规范为 `preload-native`。
+    levipack: bool,
+}
+
+#[derive(Clone)]
+struct Ticket {
+    path: PathBuf,
+    work: PathBuf,
+    created: Instant,
+    preview: ImportPreview,
+    module: Option<ModTicket>,
+}
+
 #[derive(Default)]
 pub struct ImportCoordinator { tickets: Mutex<HashMap<String, Ticket>>, pending: Mutex<Vec<PathBuf>> }
+
 impl ImportCoordinator {
-    pub fn receive(&self, paths: impl IntoIterator<Item=PathBuf>) { let mut pending = self.pending.lock(); for path in paths { if pending.len() >= 32 { break; } if accepted(&path) { pending.push(path); } } }
+    pub fn receive(&self, paths: impl IntoIterator<Item=PathBuf>) { let mut pending = self.pending.lock(); for path in paths { if pending.len() >= MAX_TICKETS { break; } if accepted(&path) { pending.push(path); } } }
 }
-fn accepted(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mcpack"|"mcaddon"|"addon"|"mcworld"|"mctemplate"|"zip"|"cglm"|"mcmod"|"bepack")) }
+
+fn accepted(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mcpack"|"mcaddon"|"addon"|"mcworld"|"mctemplate"|"zip"|"cglm"|"mcmod"|"levipack"|"bepack")) }
+
 fn is_mcmod(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mcmod")) }
+
+fn is_levipack(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("levipack")) }
+
+fn extension_of(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
+/// 预检失败：稳定错误码 + 可选安全详情。
+struct InspectError { code: &'static str, detail: Option<String> }
+
+impl InspectError {
+    fn code(code: &'static str) -> Self { Self { code, detail: None } }
+
+    fn kernel(error: KernelError, fallback: &'static str) -> Self {
+        let (code, detail) = match &error {
+            KernelError::Io(e) => match e.kind() {
+                std::io::ErrorKind::PermissionDenied => ("permission_denied", None),
+                _ if matches!(e.raw_os_error(), Some(28 | 112)) => ("disk_full", None),
+                _ => (fallback, None),
+            },
+            KernelError::Conflict(_) => ("conflict", None),
+            KernelError::Cancelled(_) => ("cancelled", None),
+            _ => (fallback, safe_detail(&error.payload())),
+        };
+        Self { code, detail }
+    }
+}
+
+/// 只保留不含路径 / URL / 邮箱的短消息，避免把私有信息带到前端。
+fn safe_detail(message: &str) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    if ["\\", "/", ":/", "http://", "https://", "@"].iter().any(|marker| lower.contains(marker)) {
+        return None;
+    }
+    Some(message.chars().take(300).collect())
+}
+
 fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
     let roots = install_target::discover_addon_pack_roots(root);
     if roots.is_empty() { return Err(KernelError::InvalidArgument("Resource archive has no manifest.json".into())); }
@@ -38,85 +139,159 @@ fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
     }
     Ok((found_count, first_name.unwrap_or_default()))
 }
-fn inspect_mcmod(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String) -> Result<Ticket, KernelError> {
-    let archive = crate::modules::lip::archive::ArchiveView::from_zip(snapshot).map_err(|e| KernelError::InvalidArgument(format!("Invalid .mcmod archive: {e}")))?;
-    let name = crate::modules::lip::workspace::inspect_mcmod_name(&archive).map_err(|e| KernelError::InvalidArgument(format!("Invalid .mcmod resource info: {e}")))?;
-    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None } })
+
+fn sha256_of(path: &Path) -> Result<String, InspectError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut digest = Sha256::new();
+    let mut file = std::fs::File::open(path).map_err(|e| InspectError::kernel(e.into(), "read_failed"))?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| InspectError::kernel(e.into(), "read_failed"))?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
-fn inspect(path: &Path, cache: &Path) -> Result<Ticket, KernelError> {
-    use std::io::{Read, Write};
-    if !accepted(path) || !bepack::no_link(&std::fs::symlink_metadata(path)?) { return Err(KernelError::InvalidArgument("Unsupported or linked import source".into())); }
-    let work = cache.join(format!("import-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&work)?;
-    let result = (|| {
-        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("resource").to_owned();
-        let snapshot = work.join(format!("snapshot.{}", path.extension().unwrap().to_string_lossy()));
-        let mut input = std::fs::File::open(path)?;
-        if !input.metadata()?.is_file() || input.metadata()?.len() > 512 * 1024 * 1024 { return Err(KernelError::InvalidArgument("Import must be a regular file up to 512 MiB".into())); }
-        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&snapshot)?;
-        if std::io::copy(&mut Read::by_ref(&mut input).take(512 * 1024 * 1024 + 1), &mut output)? > 512 * 1024 * 1024 { return Err(KernelError::InvalidArgument("Import exceeds size limit".into())); }
-        output.flush()?; output.sync_all()?;
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        let mut file = std::fs::File::open(&snapshot)?;
-        let mut buffer = [0u8; 65536];
-        loop { let count = file.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
-        let sha256 = format!("{:x}", digest.finalize());
-        let ticket = uuid::Uuid::new_v4().to_string();
-        if is_mcmod(&snapshot) { return inspect_mcmod(&snapshot, &work, &filename, sha256, ticket); }
-        let mut preview = ImportPreview { ticket, filename: filename.clone(), kind: String::new(), name: install_target::dir_name_hint(&filename), version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None };
-        if snapshot.extension().is_some_and(|e| e.eq_ignore_ascii_case("bepack")) {
-            let pack = bepack::inspect(&snapshot)?;
-            preview.kind = "bepack".into();
-            preview.name.clone_from(&pack.name);
-            preview.version = Some(pack.version.clone());
-            preview.bepack = Some(pack);
-        } else if snapshot.extension().is_some_and(|e| e.eq_ignore_ascii_case("cglm")) {
-            let package = crate::registry::package::extract_package(&snapshot, &work.join("inspect"))?;
-            let m = package.manifest; m.validate()?;
-            if !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) { return Err(KernelError::InvalidArgument("Module platform or launcher version is incompatible".into())); }
-            if let Some(backend) = m.native_backend() {
-                preview.native_backend = true;
-                preview.native_capabilities = backend.capabilities.clone();
-            }
-            preview.kind = "module".into(); preview.name = m.display_name; preview.version = Some(m.version); preview.permissions = m.permissions; preview.module_id = Some(m.id);
-        } else {
-            let extracted = work.join("inspect"); std::fs::create_dir(&extracted)?;
-            install_target::extract_archive(&snapshot, &extracted)?;
-            let ext = install_target::classify(&filename).ok_or_else(|| KernelError::InvalidArgument("Unsupported import".into()))?;
-            preview.kind = match ext { ExtKind::World => "world", ExtKind::Template => "template", ExtKind::Addon => "addon", ExtKind::Pack => "pack", ExtKind::Zip => {
-                if let Ok(root) = install_target::resolve_world_root(&extracted) {
-                    if root.join("manifest.json").exists() {
-                        install_target::resolve_template_root(&extracted)?;
-                        "template"
-                    } else {
-                        "world"
-                    }
-                } else {
-                    let (manifests, _) = resource_manifest(&extracted)?;
-                    if manifests == 1 { "pack" } else if manifests > 1 { "addon" } else { return Err(KernelError::InvalidArgument("Zip does not uniquely identify a supported resource".into())); }
-                }
-            }, _ => return Err(KernelError::InvalidArgument("Unsupported import".into())) }.into();
-            match preview.kind.as_str() {
-                "world" => { install_target::resolve_world_root(&extracted)?; }
-                "template" => {
-                    let root = install_target::resolve_template_root(&extracted)?;
-                    let (_, name) = resource_manifest(&root)?;
-                    preview.name = name;
-                }
-                "pack" | "addon" => {
-                    let (count, name) = resource_manifest(&extracted)?;
-                    if preview.kind == "pack" && count != 1 {
-                        return Err(KernelError::InvalidArgument("Pack archive must contain exactly one manifest".into()));
-                    }
-                    preview.name = name;
-                }
-                _ => {}
-            }
-        }
-        Ok(Ticket { path: snapshot, work: work.clone(), created: Instant::now(), preview })
-    })();
+
+fn inspect_mcmod(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String) -> Result<Ticket, InspectError> {
+    let archive = crate::modules::lip::archive::ArchiveView::from_zip(snapshot)
+        .map_err(|e| InspectError { code: "invalid_archive", detail: safe_detail(&e.to_string()) })?;
+    let name = crate::modules::lip::workspace::inspect_mcmod_name(&archive)
+        .map_err(|e| InspectError { code: "invalid_manifest", detail: safe_detail(&e.to_string()) })?;
+    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), module: None, preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None } })
+}
+
+/// 安卓原生模块 / 模组归档预检：只读解包到票据工作目录，校验清单与 `.so` 入口。
+fn inspect_android_module(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String, levipack: bool) -> Result<Ticket, InspectError> {
+    let info = ll_android::inspect_mod_archive(snapshot, &work.join("mod-inspect"))
+        .map_err(|(code, detail)| InspectError { code: known_lla_code(code), detail: safe_detail(&detail) })?;
+    let stem = Path::new(filename).file_stem().and_then(|value| value.to_str()).unwrap_or("mod");
+    let folder = ll_android::normalize_mod_id(stem)
+        .or_else(|| ll_android::normalize_mod_id(&info.name))
+        .unwrap_or_else(|| format!("mod-{}", sha256.chars().take(8).collect::<String>()));
+    let name = if info.name.is_empty() { stem.to_string() } else { info.name.clone() };
+    let version = (!info.version.is_empty()).then(|| info.version.clone());
+    let preview = ImportPreview { ticket, filename: filename.to_owned(), kind: (if levipack || info.manifest_type.eq_ignore_ascii_case("preload-native") { "native_module" } else { "mod" }).into(), name: name.clone(), version, permissions: vec![], module_id: Some(folder.clone()), publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None };
+    Ok(Ticket {
+        path: snapshot.to_path_buf(),
+        work: work.to_path_buf(),
+        created: Instant::now(),
+        preview,
+        module: Some(ModTicket {
+            folder,
+            name,
+            author: info.author,
+            version: info.version,
+            minecraft_versions: info.minecraft_versions,
+            levipack,
+        }),
+    })
+}
+
+/// 预检返回的错误码只允许稳定集合，未知码统一视为坏归档。
+fn known_lla_code(code: &'static str) -> &'static str {
+    match code {
+        "invalid_archive" | "missing_manifest" | "invalid_manifest" | "missing_entry"
+        | "multiple_modules" | "read_failed" | "publish_failed" | "permission_denied" | "disk_full" => code,
+        _ => "invalid_archive",
+    }
+}
+
+fn inspect(path: &Path, cache: &Path) -> Result<Ticket, InspectError> {
+    if !accepted(path) { return Err(InspectError::code("unsupported_type")); }
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| InspectError::kernel(e.into(), "read_failed"))?;
+    if !bepack::no_link(&metadata) { return Err(InspectError::code("invalid_archive")); }
+    if !metadata.is_file() { return Err(InspectError::code("read_failed")); }
+    if metadata.len() > MAX_IMPORT_BYTES { return Err(InspectError::code("size_exceeded")); }
+    let extension = extension_of(path);
+    let work = cache.join(format!("import-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&work).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
+    let result = inspect_into(path, &work, &extension);
     if result.is_err() { let _ = std::fs::remove_dir_all(&work); } result
 }
+
+fn inspect_into(path: &Path, work: &Path, extension: &str) -> Result<Ticket, InspectError> {
+    use std::io::{Read, Write};
+    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("resource").to_owned();
+    let snapshot = work.join(format!("snapshot.{extension}"));
+    let mut input = std::fs::File::open(path).map_err(|e| InspectError::kernel(e.into(), "read_failed"))?;
+    let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&snapshot).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
+    if std::io::copy(&mut Read::by_ref(&mut input).take(MAX_IMPORT_BYTES + 1), &mut output).map_err(|e| InspectError::kernel(e.into(), "read_failed"))? > MAX_IMPORT_BYTES {
+        return Err(InspectError::code("size_exceeded"));
+    }
+    output.flush().map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
+    output.sync_all().map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
+    let sha256 = sha256_of(&snapshot)?;
+    let ticket = uuid::Uuid::new_v4().to_string();
+    if extension == "mcmod" {
+        return if cfg!(target_os = "android") {
+            inspect_android_module(&snapshot, work, &filename, sha256, ticket, false)
+        } else {
+            inspect_mcmod(&snapshot, work, &filename, sha256, ticket)
+        };
+    }
+    if extension == "levipack" {
+        // `.levipack` 只作为安卓原生模块导入入口；桌面没有对应的加载器。
+        if !cfg!(target_os = "android") { return Err(InspectError::code("unsupported_type")); }
+        return inspect_android_module(&snapshot, work, &filename, sha256, ticket, true);
+    }
+    let fallback = match extension {
+        "mcworld" | "mctemplate" => "world_invalid",
+        "cglm" => "module_invalid",
+        "bepack" => "invalid_archive",
+        _ => "resource_invalid",
+    };
+    let mut preview = ImportPreview { ticket, filename: filename.clone(), kind: String::new(), name: install_target::dir_name_hint(&filename), version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None };
+    if extension == "bepack" {
+        let pack = bepack::inspect(&snapshot).map_err(|e| InspectError::kernel(e, fallback))?;
+        preview.kind = "bepack".into();
+        preview.name.clone_from(&pack.name);
+        preview.version = Some(pack.version.clone());
+        preview.bepack = Some(pack);
+    } else if extension == "cglm" {
+        let package = crate::registry::package::extract_package(&snapshot, &work.join("inspect")).map_err(|e| InspectError::kernel(e, fallback))?;
+        let m = package.manifest; m.validate().map_err(|e| InspectError::kernel(e, fallback))?;
+        if !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) { return Err(InspectError::code("incompatible_version")); }
+        if let Some(backend) = m.native_backend() {
+            preview.native_backend = true;
+            preview.native_capabilities = backend.capabilities.clone();
+        }
+        preview.kind = "module".into(); preview.name = m.display_name; preview.version = Some(m.version); preview.permissions = m.permissions; preview.module_id = Some(m.id);
+    } else {
+        let extracted = work.join("inspect"); std::fs::create_dir(&extracted).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
+        install_target::extract_archive(&snapshot, &extracted).map_err(|e| InspectError::kernel(e, fallback))?;
+        let ext = install_target::classify(&filename).ok_or_else(|| InspectError::code("unsupported_type"))?;
+        preview.kind = match ext { ExtKind::World => "world", ExtKind::Template => "template", ExtKind::Addon => "addon", ExtKind::Pack => "pack", ExtKind::Zip => {
+            if let Ok(root) = install_target::resolve_world_root(&extracted) {
+                if root.join("manifest.json").exists() {
+                    install_target::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
+                    "template"
+                } else {
+                    "world"
+                }
+            } else {
+                let (manifests, _) = resource_manifest(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
+                if manifests == 1 { "pack" } else if manifests > 1 { "addon" } else { return Err(InspectError::code("resource_invalid")); }
+            }
+        }, _ => return Err(InspectError::code("unsupported_type")) }.into();
+        match preview.kind.as_str() {
+            "world" => { install_target::resolve_world_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?; }
+            "template" => {
+                let root = install_target::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
+                let (_, name) = resource_manifest(&root).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
+                preview.name = name;
+            }
+            "pack" | "addon" => {
+                let (count, name) = resource_manifest(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
+                if preview.kind == "pack" && count != 1 { return Err(InspectError::code("resource_invalid")); }
+                preview.name = name;
+            }
+            _ => {}
+        }
+    }
+    Ok(Ticket { path: snapshot, work: work.to_path_buf(), created: Instant::now(), preview, module: None })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,7 +307,9 @@ mod tests {
         std::fs::write(pack.join("manifest.json"), b"not-json").unwrap();
         assert!(resource_manifest(&pack).is_err());
         assert!(accepted(Path::new("test.mcmod")));
+        assert!(accepted(Path::new("test.levipack")));
         assert!(is_mcmod(Path::new("test.MCMOD")));
+        assert!(is_levipack(Path::new("test.LEVIPACK")));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -143,95 +320,142 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
         zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(br#"{"header":{"name":"Example"},"modules":[{"type":"resources"}]}"#).unwrap(); zip.finish().unwrap();
-        let item = inspect(&archive, &root).unwrap();
+        let item = match inspect(&archive, &root) { Ok(item) => item, Err(error) => panic!("unexpected failure: {}", error.code) };
         let snapshot = std::fs::read(&item.path).unwrap();
         std::fs::write(&archive, b"changed externally").unwrap();
         assert_eq!(std::fs::read(&item.path).unwrap(), snapshot);
         assert_eq!(item.preview.kind, "pack"); assert_eq!(item.preview.sha256.len(), 64);
         let unknown = root.join("unknown.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&unknown).unwrap());
-        zip.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap(); zip.write_all(b"not a resource").unwrap(); zip.finish().unwrap();
-        assert!(inspect(&unknown, &root).is_err());
+        zip.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"not a resource").unwrap(); zip.finish().unwrap();
+        let error = match inspect(&unknown, &root) { Ok(_) => panic!("expected an inspection failure"), Err(error) => error };
+        assert_eq!(error.code, "resource_invalid");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
 
-fn enqueue(app: &tauri::AppHandle, kernel: &KernelContext, paths: Vec<PathBuf>) -> CommandResult<Vec<ImportPreview>> {
-    let state = app.state::<ImportCoordinator>(); let mut previews = vec![];
-    {
+fn enqueue(app: &tauri::AppHandle, kernel: &KernelContext, paths: Vec<PathBuf>) -> ImportScan {
+    let state = app.state::<ImportCoordinator>();
+    let mut scan = ImportScan::default();
+    let mut capacity = {
         let mut tickets = state.tickets.lock();
-        tickets.retain(|_, ticket| { if ticket.created.elapsed() > Duration::from_secs(1800) { let _ = std::fs::remove_dir_all(&ticket.work); false } else { true } });
-        if tickets.len() + paths.len().min(32) > 32 { return Err(into_command_error(KernelError::Conflict("Import queue is full; finish or cancel pending imports".into()))); }
-    }
-    for path in paths.into_iter().take(32) {
-        let mut ticket = match inspect(&path, &kernel.paths().cache_dir()) {
-            Ok(ticket) => ticket,
-            Err(error) => {
-                for preview in &previews {
-                    let preview: &ImportPreview = preview;
-                    if let Some(ticket) = state.tickets.lock().remove(&preview.ticket) { let _ = std::fs::remove_dir_all(ticket.work); }
-                }
-                return Err(into_command_error(error));
-            }
-        };
-        if let Some(id) = &ticket.preview.module_id {
-            ticket.preview.installed_version = std::fs::read(kernel.paths().modules_dir().join(id).join("module.json")).ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|value| value.get("version").and_then(|v| v.as_str()).map(str::to_owned));
+        tickets.retain(|_, ticket| { if ticket.created.elapsed() > TICKET_TTL { let _ = std::fs::remove_dir_all(&ticket.work); false } else { true } });
+        MAX_TICKETS.saturating_sub(tickets.len())
+    };
+    for path in paths {
+        let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_owned();
+        if capacity == 0 {
+            scan.failures.push(ImportFailure::new(filename, "queue_full", None));
+            continue;
         }
-        previews.push(ticket.preview.clone()); state.tickets.lock().insert(ticket.preview.ticket.clone(), ticket);
-    } Ok(previews)
+        match inspect(&path, &kernel.paths().cache_dir()) {
+            Ok(mut ticket) => {
+                if ticket.preview.kind == "module" {
+                    if let Some(id) = &ticket.preview.module_id {
+                        ticket.preview.installed_version = std::fs::read(kernel.paths().modules_dir().join(id).join("module.json")).ok()
+                            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                            .and_then(|value| value.get("version").and_then(|v| v.as_str()).map(str::to_owned));
+                    }
+                }
+                scan.previews.push(ticket.preview.clone());
+                state.tickets.lock().insert(ticket.preview.ticket.clone(), ticket);
+                capacity -= 1;
+            }
+            Err(error) => scan.failures.push(ImportFailure::new(filename, error.code, error.detail)),
+        }
+    }
+    scan
 }
+
 #[tauri::command]
-pub fn imports_pick(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<Vec<ImportPreview>> {
+pub fn imports_pick(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<ImportScan> {
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener().open_url("coppergolem://import-resource", None::<&str>)
             .map_err(|_| into_command_error(KernelError::InvalidArgument("Unable to open Android file picker".into())))?;
-        return Ok(Vec::new());
+        return Ok(ImportScan::default());
     }
     #[cfg(not(target_os = "android"))]
     {
     use tauri_plugin_dialog::DialogExt;
     let paths = app.dialog().file().add_filter("Minecraft / Copper", &["mcpack","mcaddon","addon","mcworld","mctemplate","zip","cglm","mcmod","bepack"]).blocking_pick_files().unwrap_or_default();
     let paths = paths.into_iter().map(|p| p.into_path().map_err(|_| into_command_error(KernelError::InvalidArgument("Invalid file selection".into())))).collect::<CommandResult<Vec<_>>>()?;
-    enqueue(&app, kernel.inner(), paths)
+    Ok(enqueue(&app, kernel.inner(), paths))
     }
-}
-#[tauri::command]
-pub fn imports_drop(app: tauri::AppHandle, kernel: State<'_, KernelContext>, paths: Vec<String>) -> CommandResult<Vec<ImportPreview>> {
-    enqueue(&app, kernel.inner(), paths.into_iter().take(32).map(PathBuf::from).collect())
 }
 
 #[tauri::command]
-pub fn imports_pending(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<Vec<ImportPreview>> {
-    let paths = std::mem::take(&mut *app.state::<ImportCoordinator>().pending.lock());
-    #[cfg(target_os = "android")]
-    let paths = {
-        let mut paths = paths;
-        let inbox = kernel.paths().cache_dir().join("global-import");
-        if let Ok(entries) = std::fs::read_dir(&inbox) {
-            for entry in entries.flatten().take(32) {
-                let path = entry.path();
-                if path.extension().is_some_and(|e| e == "error") {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(into_command_error(KernelError::InvalidArgument("Android resource copy failed; select the file again".into())));
-                }
-                if accepted(&path) { paths.push(path); }
+pub fn imports_drop(app: tauri::AppHandle, kernel: State<'_, KernelContext>, paths: Vec<String>) -> CommandResult<ImportScan> {
+    Ok(enqueue(&app, kernel.inner(), paths.into_iter().map(PathBuf::from).collect()))
+}
+
+/// 读取安卓 SAF 收件箱：成功文件、结构化失败项与取消标记都在这里汇合。
+#[cfg(target_os = "android")]
+fn take_android_inbox(kernel: &KernelContext, paths: &mut Vec<PathBuf>) -> (Vec<ImportFailure>, bool) {
+    let inbox = kernel.paths().cache_dir().join("global-import");
+    let mut failures = Vec::new();
+    let mut cancelled = false;
+    if let Ok(entries) = std::fs::read_dir(&inbox) {
+        for entry in entries.flatten().take(96) {
+            let path = entry.path();
+            match extension_of(&path).as_str() {
+                "error" => { failures.push(read_failure_file(&path)); let _ = std::fs::remove_file(&path); }
+                "cancelled" => { cancelled = true; let _ = std::fs::remove_file(&path); }
+                // 复制中的文件：等 Kotlin 完成后重命名，下一轮再处理。
+                "partial" => {}
+                _ if accepted(&path) => paths.push(path),
+                _ => {}
             }
         }
-        paths
-    };
-    let result = enqueue(&app, kernel.inner(), paths.clone());
-    #[cfg(target_os = "android")]
-    for path in paths { if path.starts_with(kernel.paths().cache_dir().join("global-import")) { let _ = std::fs::remove_file(path); } }
-    result
+    }
+    (failures, cancelled)
 }
+
+#[cfg(target_os = "android")]
+fn read_failure_file(path: &Path) -> ImportFailure {
+    #[derive(serde::Deserialize)]
+    struct Raw { code: Option<String>, filename: Option<String>, detail: Option<String> }
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let parsed = serde_json::from_str::<Raw>(&raw).ok();
+    let code = parsed.as_ref().and_then(|item| item.code.as_deref()).map(str::trim).unwrap_or("");
+    let code = match code {
+        "unsupported_type" | "missing_filename" | "size_exceeded" | "queue_full" | "read_failed" | "publish_failed" => code,
+        _ => "read_failed",
+    };
+    let filename = parsed.as_ref().and_then(|item| item.filename.clone()).unwrap_or_default();
+    let detail = parsed.and_then(|item| item.detail).and_then(|detail| safe_detail(&detail));
+    ImportFailure::new(filename, code, detail)
+}
+
+#[tauri::command]
+pub fn imports_pending(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<ImportScan> {
+    let paths = std::mem::take(&mut *app.state::<ImportCoordinator>().pending.lock());
+    #[cfg(target_os = "android")]
+    let mut paths = paths;
+    #[cfg(target_os = "android")]
+    {
+        let inbox = kernel.paths().cache_dir().join("global-import");
+        let (mut failures, cancelled) = take_android_inbox(kernel.inner(), &mut paths);
+        let mut scan = enqueue(&app, kernel.inner(), paths.clone());
+        scan.cancelled = cancelled;
+        failures.append(&mut scan.failures);
+        scan.failures = failures;
+        for path in paths { if path.starts_with(&inbox) { let _ = std::fs::remove_file(path); } }
+        return Ok(scan);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(enqueue(&app, kernel.inner(), paths))
+    }
+}
+
 #[tauri::command]
 pub fn imports_cancel(app: tauri::AppHandle, ticket: String) {
     if let Some(item) = app.state::<ImportCoordinator>().tickets.lock().remove(&ticket) { let _ = std::fs::remove_dir_all(item.work); }
 }
+
 #[tauri::command]
 pub async fn imports_commit(app: tauri::AppHandle, kernel: State<'_, KernelContext>, ticket: String, instance: Option<String>, replace: bool, acknowledge_risk: bool) -> CommandResult<()> {
     let state = app.state::<ImportCoordinator>();
@@ -242,14 +466,14 @@ pub async fn imports_commit(app: tauri::AppHandle, kernel: State<'_, KernelConte
         } else { None }
     };
     if let Some(item) = bepack_ticket {
-        let result = if item.created.elapsed() > Duration::from_secs(1800) {
+        let result = if item.created.elapsed() > TICKET_TTL {
             Err(KernelError::InvalidArgument("Import ticket expired".into()))
         } else if let Some(name) = instance {
             bepack::install(kernel.inner(), &item.path, &item.preview.sha256, &name, acknowledge_risk).await
         } else {
             Err(KernelError::InvalidArgument("Choose a name for the new instance".into()))
         };
-        if result.is_ok() || item.created.elapsed() > Duration::from_secs(1800) {
+        if result.is_ok() || item.created.elapsed() > TICKET_TTL {
             let _ = std::fs::remove_dir_all(&item.work);
         } else {
             state.tickets.lock().insert(ticket, item);
@@ -263,50 +487,126 @@ pub async fn imports_commit(app: tauri::AppHandle, kernel: State<'_, KernelConte
     commit_existing(&app, kernel.inner(), ticket, instance, replace, acknowledge_risk)
 }
 
+fn verify_snapshot(path: &Path, expected: &str) -> CommandResult<()> {
+    let hash = sha256_of(path).map_err(|error| CommandError::import_failure(error.code, "无法读取导入文件，请重新选择。"))?;
+    if hash != expected {
+        return Err(CommandError::import_failure("conflict", "导入文件已发生变化，请重新选择文件。"));
+    }
+    Ok(())
+}
+
+fn lla_failure(code: &str) -> CommandError {
+    let (code, message): (&'static str, &'static str) = match code {
+        "missing_manifest" => ("missing_manifest", "压缩包内缺少 manifest.json，无法识别为游戏资源。"),
+        "invalid_manifest" => ("invalid_manifest", "manifest.json 无法解析，或缺少必要字段。"),
+        "missing_entry" => ("missing_entry", "压缩包内没有可加载的 .so 入口。"),
+        "multiple_modules" => ("multiple_modules", "压缩包内包含多个模组，无法确定安装哪一个。"),
+        "permission_denied" => ("permission_denied", "没有写入权限，请检查存储权限或目标目录。"),
+        "disk_full" => ("disk_full", "存储空间不足。"),
+        "read_failed" => ("read_failed", "无法读取所选文件，请重新选择。"),
+        "publish_failed" | "ERR_LLA_INSTALL_FAILED" => ("publish_failed", "文件写入失败，请重试。"),
+        "incompatible_version" | "ERR_LLA_INCOMPATIBLE" => ("incompatible_version", "该模组不支持当前实例的 Minecraft 版本。"),
+        "not_android_instance" | "ERR_LLA_TARGET_NOT_ANDROID" => ("not_android_instance", "当前实例不是安卓实例，无法安装该模组。"),
+        "ERR_LLA_TARGET_NOT_FOUND" => ("instance_not_found", "目标实例不存在或已被删除。"),
+        _ => ("invalid_archive", "文件不是有效的压缩包，可能已损坏。"),
+    };
+    CommandError::import_failure(code, message)
+}
+
+/// `.levipack` / `.mcmod` 提交：校验快照、锁定安卓实例、原子替换模组目录。
+fn commit_android_module(kernel: &KernelContext, item: &Ticket, instance: Option<String>, replace: bool) -> CommandResult<()> {
+    let meta = item.module.as_ref().ok_or_else(|| CommandError::import_failure("invalid_archive", "导入信息不完整，请重新选择文件。"))?;
+    verify_snapshot(&item.path, &item.preview.sha256)?;
+    let instance = instance.map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+        .ok_or_else(|| CommandError::import_failure("instance_required", "请选择目标实例。"))?;
+    let target = ll_android::resolve_install_target(kernel, &instance, &meta.folder, &meta.minecraft_versions)
+        .map_err(|(code, _)| lla_failure(code))?;
+    if target.mod_dir.exists() && !replace {
+        return Err(CommandError::import_failure("conflict", "已存在同名模组，确认替换后才能继续。"));
+    }
+    let display = ll_android::ModDisplay {
+        name: meta.name.clone(),
+        author: meta.author.clone(),
+        version: meta.version.clone(),
+        minecraft_versions: meta.minecraft_versions.clone(),
+    };
+    let result = if meta.levipack {
+        ll_android::install_archive(&item.path, &target.mod_dir, &display)
+    } else {
+        ll_android::install_archive_keep_type(&item.path, &target.mod_dir, &display)
+    };
+    result.map_err(|(code, _)| lla_failure(code))?;
+    kernel.events().publish("imports.completed", serde_json::json!({ "kind": item.preview.kind, "moduleId": meta.folder }));
+    kernel.events().publish("mods.changed", serde_json::json!({ "name": instance }));
+    Ok(())
+}
+
+fn map_install_error(error: KernelError, kind: &str) -> CommandError {
+    match error {
+        KernelError::Conflict(_) => CommandError::import_failure("conflict", "已存在同名内容，需要确认替换后才能继续。"),
+        KernelError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => CommandError::import_failure("permission_denied", "没有写入权限，请检查存储权限或目标目录。"),
+        KernelError::Io(e) if matches!(e.raw_os_error(), Some(28 | 112)) => CommandError::import_failure("disk_full", "存储空间不足。"),
+        _ if matches!(kind, "world" | "template") => CommandError::import_failure("world_invalid", "世界结构不完整，缺少必要的世界数据。"),
+        _ => CommandError::import_failure("resource_invalid", "资源包结构不完整或无法识别。"),
+    }
+}
+
 fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: String, instance: Option<String>, replace: bool, acknowledge_risk: bool) -> CommandResult<()> {
     let state = app.state::<ImportCoordinator>();
-    let mut tickets = state.tickets.lock();
-    let item = tickets.get(&ticket).cloned().ok_or_else(|| into_command_error(KernelError::InvalidArgument("Import ticket expired or already used".into())))?;
-    if item.preview.bepack.is_some() {
-        return Err(into_command_error(KernelError::Conflict("BePack import state changed; retry the ticket".into())));
+    let item = state.tickets.lock().get(&ticket).cloned()
+        .ok_or_else(|| CommandError::import_failure("expired", "导入票据已过期或已使用，请重新选择文件。"))?;
+    if item.created.elapsed() > TICKET_TTL {
+        if let Some(expired) = state.tickets.lock().remove(&ticket) { let _ = std::fs::remove_dir_all(expired.work); }
+        return Err(CommandError::import_failure("expired", "导入票据已过期，请重新选择文件。"));
     }
-    let result = (|| {
-        if item.created.elapsed() > Duration::from_secs(1800) { return Err(KernelError::InvalidArgument("Import ticket expired".into())); }
+    if item.preview.bepack.is_some() {
+        return Err(CommandError::import_failure("conflict", "导入状态已变化，请重新选择文件。"));
+    }
+    let instance_name = instance.clone();
+    let result = (|| -> CommandResult<()> {
         if item.preview.kind == "module" {
-            if !acknowledge_risk { return Err(KernelError::InvalidArgument("Module risk acknowledgement required".into())); }
+            if !acknowledge_risk { return Err(CommandError::import_failure("acknowledge_required", "需要确认信任该来源后才能继续。")); }
             let native = app.state::<crate::registry::native_backend::NativeBackends>();
             crate::registry::install::install_confirmed_package(
                 kernel, &item.path, &item.preview.sha256, replace,
                 &|id| native.retire_blocking(id),
-            )?;
+            ).map_err(|error| {
+                if matches!(error, KernelError::Conflict(_)) { CommandError::import_failure("conflict", "已存在同名内容，需要确认替换后才能继续。") }
+                else { CommandError::import_failure("module_invalid", "模块安装失败，请检查文件或权限。") }
+            })?;
+        } else if item.module.is_some() {
+            commit_android_module(kernel, &item, instance, replace)?;
         } else {
-            use sha2::{Digest, Sha256};
-            use std::io::Read;
-            let mut hash = Sha256::new();
-            let mut source = std::fs::File::open(&item.path)?;
-            let mut buffer = [0u8; 65536];
-            loop { let n = source.read(&mut buffer)?; if n == 0 { break; } hash.update(&buffer[..n]); }
-            if format!("{:x}", hash.finalize()) != item.preview.sha256 { return Err(KernelError::Conflict("Import snapshot changed; inspect the source again".into())); }
-            let instance = instance.ok_or_else(|| KernelError::InvalidArgument("Select an instance".into()))?;
-            let roots = crate::modules::home::content::content_roots_for_write(kernel, &instance)?;
-            if item.preview.kind == "llomd" { return Err(KernelError::InvalidArgument(".mcmod installation requires an llomd workspace selection".into())); }
+            verify_snapshot(&item.path, &item.preview.sha256)?;
+            let instance = instance.ok_or_else(|| CommandError::import_failure("instance_required", "请选择目标实例。"))?;
+            let roots = crate::modules::home::content::content_roots_for_write(kernel, &instance)
+                .map_err(|_| CommandError::import_failure("instance_not_found", "目标实例不存在或不可写入。"))?;
+            if item.preview.kind == "llomd" {
+                return Err(CommandError::import_failure("wrong_page", "该文件应在安卓端的原生模块或模组页导入。"));
+            }
             let ext = match item.preview.kind.as_str() { "world" => ExtKind::World, "template" => ExtKind::Template, "addon" => ExtKind::Addon, _ => ExtKind::Pack };
-            install_target::install_confirmed(&item.path, ext, &roots, &item.preview.name, replace)?;
-        } Ok(())
+            install_target::install_confirmed(&item.path, ext, &roots, &item.preview.name, replace).map_err(|error| map_install_error(error, &item.preview.kind))?;
+        }
+        Ok(())
     })();
     if result.is_ok() {
         kernel.events().publish("imports.completed", serde_json::json!({ "kind": item.preview.kind, "moduleId": item.preview.module_id }));
-        if item.preview.kind == "module" {
-            if let Some(id) = item.preview.module_id.as_deref() {
-                crate::commands::modules::boot_module_after_install(kernel, id);
+        match item.preview.kind.as_str() {
+            "module" => {
+                if let Some(id) = item.preview.module_id.as_deref() {
+                    crate::commands::modules::boot_module_after_install(kernel, id);
+                }
+                kernel.events().publish("modules-changed", serde_json::json!({ "id": item.preview.module_id }));
             }
-            kernel.events().publish("modules-changed", serde_json::json!({ "id": item.preview.module_id }));
+            "native_module" | "mod" => {
+                kernel.events().publish("mods.changed", serde_json::json!({ "name": instance_name.unwrap_or_default() }));
+            }
+            _ => { kernel.events().publish("home.content-changed", serde_json::json!({})); }
         }
-        else { kernel.events().publish("home.content-changed", serde_json::json!({})); }
     }
-    if result.is_ok() || item.created.elapsed() > Duration::from_secs(1800) {
-        tickets.remove(&ticket);
-        let _ = std::fs::remove_dir_all(item.work);
+    if result.is_ok() {
+        state.tickets.lock().remove(&ticket);
+        let _ = std::fs::remove_dir_all(&item.work);
     }
-    result.map_err(into_command_error)
+    result
 }

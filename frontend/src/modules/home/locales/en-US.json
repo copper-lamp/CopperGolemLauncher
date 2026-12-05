@@ -191,6 +191,7 @@
     "empty_search": "No matching content",
     "load_failed": "Content directory unavailable",
     "search_placeholder": "Search content…",
+    "import": "Import content",
     "all": "All",
     "types": {
       "resources": "Resource Packs",
@@ -224,6 +225,7 @@
     "loader_hint": "Mods are read by the loader inside the version; this page only manages mod files",
     "import_zip": "Import ZIP",
     "import_dll": "Import DLL",
+    "import_mod": "Import mod",
     "open_folder": "Open mods folder",
     "dll_filter": "DLL mods",
     "zip_filter": "Mod archives",
@@ -258,6 +260,19 @@
     },
     "detail": "Details",
     "detail_unavailable": "This mod was not installed from the content catalog, so it has no detail page",
+    "detail_panel": {
+      "empty": "Select a mod to inspect it",
+      "status": "Status",
+      "version": "Version",
+      "type": "Type",
+      "author": "Author",
+      "entry": "Entry",
+      "folder": "Folder",
+      "path": "Path",
+      "description": "Description",
+      "no_description": "No description provided"
+    },
+    "empty_native_only": "This instance only has native modules; manage them on the Native modules page",
     "drop_title": "Drop a ZIP to install a mod",
     "drop_hint": "Or click to open the mods folder",
     "drop_not_zip": "Only ZIP archives are supported",
@@ -277,6 +292,7 @@
     "empty": "No native modules for this version",
     "empty_search": "No matching native modules",
     "search_placeholder": "Search native modules…",
+    "import": "Import native module",
     "enabled": "Enabled",
     "disabled": "Disabled",
     "enable": "Enable",
@@ -284,7 +300,19 @@
     "remove": "Remove",
     "remove_confirm": "Remove native module \"{name}\"? Its folder will be deleted.",
     "removed": "Native module removed",
-    "filters": { "all": "All", "enabled": "Enabled", "disabled": "Disabled" }
+    "filters": { "all": "All", "enabled": "Enabled", "disabled": "Disabled" },
+    "detail": {
+      "empty": "Select a native module to inspect it",
+      "status": "Status",
+      "version": "Version",
+      "type": "Type",
+      "author": "Author",
+      "entry": "Entry",
+      "folder": "Folder",
+      "path": "Path",
+      "description": "Description",
+      "no_description": "No description provided"
+    }
   },
   "loader": {
     "title": "Loader",

@@ -125,6 +125,15 @@ pub struct CommandError {
 }
 
 impl CommandError {
+    /// 可预期的导入失败：固定错误码 + 已翻译的安全短句。
+    pub fn import_failure(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind: "import".into(),
+            message: message.into(),
+            context: errtips::ErrorContext::import(code),
+        }
+    }
+
     pub fn from_kernel(e: &KernelError) -> Self {
         Self {
             kind: match e {

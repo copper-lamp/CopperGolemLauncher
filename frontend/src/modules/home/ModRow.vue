@@ -19,6 +19,8 @@ const props = defineProps<{
   selected: boolean;
   /** 目录里的最新版本号；有值表示该模组可更新。 */
   updateVersion?: string | null;
+  /** 触屏 / 详情面板模式：隐藏行内快捷操作，动作统一进右侧面板。 */
+  hideActions?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -78,7 +80,7 @@ const description = computed(() => {
       </span>
     </span>
 
-    <span class="row__actions" @click.stop>
+    <span v-if="!hideActions" class="row__actions" @click.stop>
       <button
         type="button"
         class="row__action"

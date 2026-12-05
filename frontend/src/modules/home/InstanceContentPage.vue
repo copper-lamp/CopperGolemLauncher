@@ -10,12 +10,15 @@
 
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { listen } from '@tauri-apps/api/event';
-import { Box, FileBox, Globe, Image, PackageOpen } from "@lucide/vue";
+import { Box, FileBox, Globe, Image, PackageOpen, Upload } from "@lucide/vue";
 
 import { useI18n } from "../../i18n";
 import { compatibilityReason, useCompatibilityText } from "../../services/compatibility-messages";
 import ContentDetail from "./ContentDetail.vue";
 import InstanceSearchBox from "./InstanceSearchBox.vue";
+import InstanceResourceLayout from "../../components/InstanceResourceLayout.vue";
+import CoButton from "../../components/ui/CoButton.vue";
+import { pickGlobalImport } from "../../services/import-queue";
 import { homeContentList, type ContentItem, type ContentKind } from "../../api/home";
 import { useVersionInstance } from "./useVersionInstance";
 
@@ -106,6 +109,12 @@ function select(item: ContentItem) {
   selectedId.value = item.id;
 }
 
+/** 资源页只导入资源 / 行为包与世界；原生模块与模组各有独立入口。 */
+function importContent() {
+  if (!contentAllowed.value || !currentName.value) return;
+  void pickGlobalImport({ target: "resource", instance: currentName.value });
+}
+
 watch([currentName, contentAllowed], () => void refresh(), { immediate: true });
 let disposed = false;
 let offContentChanged: (() => void) | undefined;
@@ -117,81 +126,67 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
 </script>
 
 <template>
-  <div class="content">
-    <section class="content__main">
-      <div class="content__body">
-        <div v-if="!contentAllowed" class="content__state" role="status">{{ blockedReason }}</div>
-        <div v-else-if="loading" class="content__state">{{ t("common.loading") }}</div>
-        <div v-else-if="unavailable" class="content__state">
-          {{ t("module.home.content.load_failed") }}
-        </div>
-        <div v-else-if="groups.length === 0" class="content__state">
-          <Box :size="22" :stroke-width="1.5" />
-          <span>{{ emptyText }}</span>
-        </div>
-
-        <template v-else>
-          <section v-for="group in groups" :key="group.kind" class="group">
-            <header class="group__head">
-              <component :is="group.icon" :size="14" :stroke-width="1.75" class="group__icon" />
-              <span class="group__label">{{ group.label }}</span>
-              <span class="group__count">{{ group.items.length }}</span>
-            </header>
-            <div class="group__list">
-              <button
-                v-for="item in group.items"
-                :key="item.id"
-                type="button"
-                :class="['item', { 'item--active': selectedId === item.id }]"
-                :title="item.name"
-                @click="select(item)"
-              >
-                <span class="item__icon">
-                  <component :is="iconOf(item.kind)" :size="16" :stroke-width="1.6" />
-                </span>
-                <span class="item__name">{{ item.name }}</span>
-              </button>
-            </div>
-          </section>
-        </template>
+  <InstanceResourceLayout>
+    <div class="content__body">
+      <div v-if="!contentAllowed" class="content__state" role="status">{{ blockedReason }}</div>
+      <div v-else-if="loading" class="content__state">{{ t("common.loading") }}</div>
+      <div v-else-if="unavailable" class="content__state">
+        {{ t("module.home.content.load_failed") }}
       </div>
-    </section>
+      <div v-else-if="groups.length === 0" class="content__state">
+        <Box :size="22" :stroke-width="1.5" />
+        <span>{{ emptyText }}</span>
+      </div>
 
-    <aside class="content__aside">
+      <template v-else>
+        <section v-for="group in groups" :key="group.kind" class="group">
+          <header class="group__head">
+            <component :is="group.icon" :size="14" :stroke-width="1.75" class="group__icon" />
+            <span class="group__label">{{ group.label }}</span>
+            <span class="group__count">{{ group.items.length }}</span>
+          </header>
+          <div class="group__list">
+            <button
+              v-for="item in group.items"
+              :key="item.id"
+              type="button"
+              :class="['item', { 'item--active': selectedId === item.id }]"
+              :title="item.name"
+              @click="select(item)"
+            >
+              <span class="item__icon">
+                <component :is="iconOf(item.kind)" :size="16" :stroke-width="1.6" />
+              </span>
+              <span class="item__name">{{ item.name }}</span>
+            </button>
+          </div>
+        </section>
+      </template>
+    </div>
+
+    <template #aside>
       <div class="content__search">
         <InstanceSearchBox
           v-model="search"
           :placeholder="t('module.home.content.search_placeholder')"
         />
       </div>
+      <CoButton variant="primary" class="import-button" :disabled="!contentAllowed" @click="importContent">
+        <Upload :size="16" />
+        <span>{{ t("module.home.content.import") }}</span>
+      </CoButton>
       <ContentDetail
         :item="contentAllowed ? selected : null"
         :can-manage="contentAllowed"
         :version-name="currentName"
         @removed="refresh"
       />
-    </aside>
-  </div>
+    </template>
+  </InstanceResourceLayout>
 </template>
 
 <style scoped>
-.content {
-  display: grid;
-  grid-template-columns: minmax(0, 6fr) minmax(0, 4fr);
-  gap: var(--copper-space-4);
-  height: 100%;
-  min-height: 0;
-  padding: var(--copper-space-4);
-}
-
 /* 左：分组列表铺满整列，不套卡片。 */
-.content__main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
 .content__body {
   flex: 1;
   min-height: 0;
@@ -306,23 +301,20 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
   white-space: nowrap;
 }
 
-/* 右：搜索独立在顶部，详情面板撑满剩余高度。 */
-.content__aside {
-  display: flex;
-  flex-direction: column;
-  gap: var(--copper-space-3);
-  min-width: 0;
-  min-height: 0;
-}
-
+/* 右：搜索与导入固定在顶部，详情面板撑满剩余高度。 */
 .content__search {
   flex-shrink: 0;
 }
 
-@media (max-width: 900px) {
-  .content {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-  }
+.import-button {
+  width: 100%;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.import-button :deep(span) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--copper-space-2);
 }
 </style>
