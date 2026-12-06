@@ -32,6 +32,7 @@ pub mod native_install;
 pub mod modules;
 pub mod package;
 pub mod sandbox;
+mod theme_host;
 mod workshop_host;
 
 // 插件 ABI 与宿主 IPC 契约位于独立 crate `copper-module-abi`：内核、隔离的 helper

@@ -42,6 +42,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "credentials:manage",
     "game:inject",
     copper_native_module_protocol::instance_source::CAPABILITY,
+    super::theme_host::THEME_READ_CAPABILITY,
     super::workshop_host::OPEN_PROJECT_CAPABILITY,
     super::workshop_host::ACCOUNT_DISPLAY_CAPABILITY,
 ];

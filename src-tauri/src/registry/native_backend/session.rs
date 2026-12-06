@@ -278,6 +278,8 @@ impl Session {
                             tasks.spawn(async move {
                                 let result = if crate::registry::instance_source::is_method(&method) {
                                     sources.dispatch(app, &caps, &method, params).await
+                                } else if crate::registry::theme_host::is_method(&method) {
+                                    crate::registry::theme_host::dispatch(&app, &caps, &method, params).await
                                 } else if crate::registry::workshop_host::is_method(&method) {
                                     crate::registry::workshop_host::dispatch(&app, &module_id, &caps, &data, &method, params).await
                                 } else {
