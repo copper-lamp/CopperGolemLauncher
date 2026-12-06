@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 游戏会话前台服务：授权期间保活 :game 进程（见 CopperGameForegroundService）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 授权完成后把游戏任务带回前台（ActivityManager.moveTaskToFront）。 -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <!-- 自更新：下载完 APK 后交给系统 PackageInstaller 覆盖安装（见 CopperApkInstaller）。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -147,6 +153,7 @@
         <activity
             android:name=".game.CopperGamePrepareActivity"
             android:process=":game"
+            android:taskAffinity="com.copperlamp.coppergolem.game"
             android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale"
             android:screenOrientation="landscape"
@@ -156,6 +163,7 @@
         <activity
             android:name=".game.CopperGameActivity"
             android:process=":game"
+            android:taskAffinity="com.copperlamp.coppergolem.game"
             android:exported="false"
             android:screenOrientation="landscape"
             android:resizeableActivity="false"
@@ -163,6 +171,45 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation"
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.copper_core" />
+
+        <!--
+            XAL 授权重定向入口。
+
+            浏览器完成授权后回调 `ms-xal-<clientId>://auth`。它必须在 `:game` 进程
+            内处理，才能命中游戏已加载的 XAL native 会话；同时使用 `standard` 启动
+            模式与独立任务栈，避免把游戏 Activity 从栈里清掉。
+            收到回调后转交 XAL 的 BrowserLaunchActivity，并触发游戏任务回到前台。
+        -->
+        <activity
+            android:name=".game.CopperXalRedirectActivity"
+            android:process=":game"
+            android:exported="true"
+            android:launchMode="standard"
+            android:taskAffinity="com.copperlamp.coppergolem.xal"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="@string/xal_token" android:host="auth" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            游戏会话前台服务：授权期间把整个 :game 进程保持在前台优先级，
+            防止浏览器覆盖到前台后系统回收游戏进程。
+        -->
+        <service
+            android:name=".game.CopperGameForegroundService"
+            android:process=":game"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-started Minecraft runtime at foreground-process priority while the game activity is backgrounded during external account authorization." />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

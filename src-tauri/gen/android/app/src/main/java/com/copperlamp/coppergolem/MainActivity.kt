@@ -119,6 +119,9 @@ class MainActivity : TauriActivity() {
             Intent(this, CopperGamePrepareActivity::class.java)
                 .putExtra(CopperGameInstance.EXTRA_INSTANCE, instance)
                 .putExtra(CopperGameInstance.EXTRA_VERSION_HINT, versionHint.orEmpty())
+                // 与 CopperGameHostBridge 保持一致：游戏必须落在独立任务栈，
+                // 避免 XAL 授权或 singleTask 启动器清栈时把游戏 Activity 带走。
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
 

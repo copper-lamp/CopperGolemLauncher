@@ -337,6 +337,9 @@ public class BrowserLaunchActivity extends Activity {
         long opId = mOperationId;
         mOperationId = 0;
         finish();
+        // 授权流程结束时把游戏任务带回前台。否则本任务清空后系统会回到浏览器，
+        // 用户看到的是「登录完了但没回到游戏」。位于 finish() 之后，保证界面已收尾。
+        GameRedirectBridge.notifyFinished();
 
         if (opId == 0) {
             mLogger.Error("No operation ID to complete.");

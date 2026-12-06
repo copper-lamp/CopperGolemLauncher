@@ -54,6 +54,11 @@ object CopperGameHostBridge {
                     launchIntent.action = Intent.ACTION_VIEW
                     launchIntent.data = Uri.parse(it)
                 }
+                // 游戏必须在独立任务栈里运行：
+                // 1) XAL 授权回调不会因为 singleTask 的启动器任务清栈而销毁游戏；
+                // 2) 启动器 MainActivity 是 singleTask，游戏若与其同栈，点图标回启动器
+                //    时会把游戏 Activity 清掉并触发进程退出。
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 host.startActivity(launchIntent)
             } catch (error: Throwable) {
                 failure.set(error)

@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">"CopperGolem"</string>
     <string name="main_activity_title">"CopperGolem"</string>
+    <string name="game_session_channel">"游戏会话"</string>
+    <string name="game_session_title">"游戏正在运行"</string>
+    <string name="game_session_text">"点按返回游戏"</string>
+    <!--
+        XAL 授权回调 scheme。与 :minecraft 模块 strings.xml 中的定义保持一致，
+        在应用资源里显式声明一份，确保应用清单的 intent-filter 解析不依赖库资源合并顺序。
+    -->
+    <string name="xal_token" translatable="false">ms-xal-0000000048183522</string>
 </resources>

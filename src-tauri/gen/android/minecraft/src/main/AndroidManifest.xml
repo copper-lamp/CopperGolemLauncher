@@ -33,46 +33,38 @@
 
     <application>
 
+        <!--
+            XAL 自带的授权回调入口已停用：重定向统一由宿主
+            `.game.CopperXalRedirectActivity` 接收，再显式转交 BrowserLaunchActivity。
+            保留这个 Activity 类（游戏原生代码可能引用），但不再对外暴露，
+            也移除了 intent-filter，避免与宿主入口竞争。
+        -->
         <activity
             android:name="com.microsoft.xal.browser.IntentHandler"
             android:process=":game"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTask"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
-            android:alwaysRetainTaskState="true">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <data
-                    android:scheme="@string/xal_token"
-                    android:host="auth"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-            </intent-filter>
-        </activity>
+            android:alwaysRetainTaskState="true" />
 
         <activity
             android:name="com.microsoft.xal.browser.BrowserLaunchActivity"
             android:process=":game"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTask"
+            android:taskAffinity="com.copperlamp.coppergolem.xal"
+            android:excludeFromRecents="true"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
             android:alwaysRetainTaskState="true"
-            android:theme="@style/WebViewTheme">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <data
-                    android:scheme="@string/xal_token"
-                    android:host="auth"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-            </intent-filter>
-        </activity>
+            android:theme="@style/WebViewTheme" />
 
         <activity
             android:name="com.microsoft.xal.browser.WebKitWebViewController"
             android:process=":game"
             android:exported="false"
             android:launchMode="singleTask"
+            android:taskAffinity="com.copperlamp.coppergolem.xal"
+            android:excludeFromRecents="true"
             android:configChanges="screenSize|uiMode|orientation|keyboardHidden"
             android:alwaysRetainTaskState="true"
             android:hardwareAccelerated="false"

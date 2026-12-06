@@ -1,11 +1,14 @@
 package com.copperlamp.coppergolem.game
 
+import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import com.microsoft.xal.browser.GameRedirectBridge
 import com.mojang.minecraftpe.MainActivity
 import java.io.File
 
@@ -32,6 +35,9 @@ import java.io.File
 class CopperGameActivity : MainActivity() {
     private lateinit var runtime: CopperGameSession.Prepared
 
+    /** XAL 授权结束后由 [GameRedirectBridge] 调用，把游戏任务带回前台。 */
+    private val redirectHandler = GameRedirectBridge.Handler { bringToFront() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val trace = trace()
         trace.mark("游戏 Activity onCreate 进入")
@@ -42,6 +48,8 @@ class CopperGameActivity : MainActivity() {
             CopperGameProcess.retire(this)
         }
         runtime = prepared
+        // 注册早于父类初始化：授权回调可能在本界面刚可见时就到达。
+        GameRedirectBridge.register(redirectHandler)
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             trace.mark("开始游戏父类初始化")
@@ -114,6 +122,9 @@ class CopperGameActivity : MainActivity() {
     }
 
     override fun onDestroy() {
+        // 游戏 Activity 结束即会话结束：撤掉回前台钩子。前台服务在原生收尾之后、
+        // 释放进程之前停止，避免收尾过程中失去优先级被 LMK 打断。
+        GameRedirectBridge.unregister(redirectHandler)
         val reason = if (isFinishing && !isChangingConfigurations) {
             CopperGameExitRecord.Reason.NORMAL
         } else {
@@ -123,9 +134,41 @@ class CopperGameActivity : MainActivity() {
             // Keep assets and storage mappings available until native teardown completes.
             super.onDestroy()
         } finally {
-            CopperGameExitRecord.report(applicationContext, runtime.instance.name, reason)
+            CopperGameForegroundService.stop(this)
+            val instanceName = if (::runtime.isInitialized) runtime.instance.name else "unknown"
+            CopperGameExitRecord.report(applicationContext, instanceName, reason)
             trace().milestone("游戏 Activity onDestroy，释放独立宿主进程")
             CopperGameProcess.retire(this)
+        }
+    }
+
+    /**
+     * 把游戏任务带回前台。
+     *
+     * 用 `moveTaskToFront` 而不是再次 `startActivity`：后者在 Activity 已销毁时会
+     * 重新走 `onCreate` 的 handoff 校验，拿到空 token 后直接 `finish()` 并退出进程。
+     * 任务按 baseIntent 的组件精确匹配，避免误把启动器任务拉到前台。
+     */
+    private fun bringToFront() {
+        try {
+            val manager = getSystemService(ActivityManager::class.java) ?: return
+            // 任务根是先启动的 CopperGamePrepareActivity；prepare 结束后根会换成游戏
+            // Activity，但 RecentTaskInfo.baseIntent 仍记录最初的启动意图，所以两个
+            // 组件都要匹配，否则找不到游戏任务。
+            val gameComponents = setOf(
+                ComponentName(this, CopperGamePrepareActivity::class.java),
+                ComponentName(this, CopperGameActivity::class.java),
+            )
+            for (task in manager.appTasks) {
+                val component = task.taskInfo?.baseIntent?.component ?: continue
+                if (component in gameComponents) {
+                    task.moveToFront()
+                    return
+                }
+            }
+            trace().warning("回到游戏任务失败：未找到游戏任务")
+        } catch (error: Throwable) {
+            trace().warning("回到游戏任务失败: ${error.message}")
         }
     }
 }

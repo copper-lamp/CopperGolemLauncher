@@ -413,9 +413,13 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
         val token = java.util.UUID.randomUUID().toString()
         CopperGameSession.publish(token, prepared)
         gameIntent.putExtra(CopperGameSession.EXTRA_HANDOFF, token)
+        // 先开前台服务再进游戏：浏览器被拉起后 :game 进程才不会降级被回收，
+        // XAL 授权回调才能在同一个进程里命中已加载的原生会话。
+        CopperGameForegroundService.start(this)
         try {
             startActivity(gameIntent)
         } catch (error: Exception) {
+            CopperGameForegroundService.stop(this)
             showFailure(error)
             return
         }
