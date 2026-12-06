@@ -92,6 +92,9 @@ pub fn modules_set_enabled(
             crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
             native.retire_blocking(&id);
             kernel.modules().mark_native_stopped(&id);
+        } else {
+            // A backend already mapped into this process can never be replaced.
+            native_install::reject_loaded_backend(&native, &id)?;
         }
         native_install::set_enabled(kernel, &id, enabled, native_digest.as_deref(), native_approval_id.as_deref())
             .map_err(into_command_error)?;
@@ -172,8 +175,12 @@ pub fn sandbox_revoke_permission(
 #[tauri::command]
 pub async fn modules_install(
     kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
 ) -> CommandResult<crate::registry::install::InstallOutcome> {
+    // Upgrading a module whose backend already ran in-process would leave the old
+    // image mapped, so the new version could not be started.
+    crate::registry::native_install::reject_loaded_backend(&native, &id)?;
     crate::registry::install::install_addon(kernel.inner(), &id)
         .await
         .map_err(into_command_error)
@@ -182,6 +189,19 @@ pub async fn modules_install(
 /// 本地导入仅接受原生文件选择结果；调用方不能传入任意路径。
 #[tauri::command]
 pub async fn modules_import_local(app: tauri::AppHandle, kernel: State<'_, KernelContext>, native: State<'_, crate::registry::native_backend::NativeBackends>) -> CommandResult<Option<crate::registry::install::InstallOutcome>> {
+    #[cfg(target_os = "android")]
+    {
+        // Android 只回 `content://`，`into_path()` 必然失败。这里改为打开系统选择器：
+        // 结果由 SAF 收件箱进入既有导入票据链路（`imports_pending` → `imports_commit`），
+        // 本命令因此没有可返回的安装回执。
+        let _ = (&kernel, &native);
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url("coppergolem://import-resource", None::<&str>)
+            .map_err(|_| into_command_error(KernelError::InvalidArgument("无法打开安卓文件选择器".into())))?;
+        return Ok(None);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     use tauri_plugin_dialog::DialogExt;
     let selected = app.dialog().file().add_filter("Copper module", &["cglm"]).blocking_pick_file();
     let Some(selected) = selected else { return Ok(None) };
@@ -205,6 +225,7 @@ pub async fn modules_import_local(app: tauri::AppHandle, kernel: State<'_, Kerne
     }
     kernel.events().publish("modules-changed", serde_json::json!({ "id": outcome.id }));
     Ok(Some(outcome))
+    }
 }
 
 /// 附加模块前端入口清单（供前端 Shell 运行期装配）。
@@ -323,7 +344,11 @@ pub fn modules_uninstall(
     // 运行中的模块拒绝卸载（与 unregister 的口径一致，提前给出更准确的文案）。
     let is_native = crate::registry::native_install::is_native_target(kernel, &id)
         .map_err(into_command_error)?;
-    if !is_native && kernel.modules().is_running(&id) {
+    if is_native {
+        // An in-process backend stays mapped: removing the files would leave the
+        // old image resident and a later install could not be loaded.
+        crate::registry::native_install::reject_loaded_backend(&native, &id)?;
+    } else if kernel.modules().is_running(&id) {
         return Err(into_command_error(KernelError::Module(format!(
             "模块 `{id}` 正在运行，请先停止后再卸载"
         ))));

@@ -9,8 +9,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** 只接受这五种资源；其它类型明确报 unsupported_type。 */
-private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mcmod", "levipack")
+/** 只接受这些资源；其它类型明确报 unsupported_type。 */
+private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mcmod", "levipack", "cglm")
 
 /** 文件名里不允许出现在磁盘上的字符（路径分隔符、控制字符等）。 */
 private val UNSAFE_NAME = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
@@ -78,7 +78,7 @@ object ResourceInbox {
                     if (safeName.isEmpty()) throw InboxFailure("missing_filename", "无法读取文件名")
                     val extension = safeName.substringAfterLast('.', "").lowercase()
                     if (extension !in ACCEPTED_EXTENSIONS) {
-                        throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mcmod / levipack")
+                        throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mcmod / levipack / cglm")
                     }
                     if ((inbox.listFiles()?.size ?: 0) >= 32) {
                         throw InboxFailure("queue_full", "待导入文件过多，请先完成或取消现有导入")

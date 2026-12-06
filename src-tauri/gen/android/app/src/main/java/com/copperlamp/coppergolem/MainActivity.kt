@@ -31,6 +31,7 @@ class MainActivity : TauriActivity() {
         private const val TAG = "CopperMainActivity"
         private const val DEEP_LINK_HOST = "game"
         private const val DEEP_LINK_HOST_IMPORT = "import-apk"
+        private const val DEEP_LINK_HOST_NATIVE_SCOPE = "native-select-scope"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,18 +52,28 @@ class MainActivity : TauriActivity() {
     }
 
     private fun handleResourceIntent(intent: Intent?) {
-        if (intent?.data?.scheme == "coppergolem" && intent.data?.host == "import-resource") {
+        val data = intent?.data
+        if (data?.scheme == "coppergolem" && data.host == "import-resource") {
             ResourceInbox.pick(this)
+        } else if (data?.scheme == "coppergolem" && data.host == DEEP_LINK_HOST_NATIVE_SCOPE) {
+            NativeScopeInbox.pick(this)
         } else ResourceInbox.receive(this, intent)
     }
 
     @Deprecated("Activity result bridge retained for native SAF picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != ResourceInbox.REQUEST) return
-        // 取消也要有明确反馈：写入 .cancelled 标记，内核扫描后回传 cancelled=true。
-        if (resultCode == RESULT_OK) ResourceInbox.receive(this, data)
-        else if (resultCode == RESULT_CANCELED) ResourceInbox.cancel(this)
+        when (requestCode) {
+            ResourceInbox.REQUEST -> {
+                // 取消也要有明确反馈：写入 .cancelled 标记，内核扫描后回传 cancelled=true。
+                if (resultCode == RESULT_OK) ResourceInbox.receive(this, data)
+                else if (resultCode == RESULT_CANCELED) ResourceInbox.cancel(this)
+            }
+            NativeScopeInbox.REQUEST -> {
+                if (resultCode == RESULT_OK) NativeScopeInbox.receive(this, data)
+                else if (resultCode == RESULT_CANCELED) NativeScopeInbox.cancel(this)
+            }
+        }
     }
 
     /**

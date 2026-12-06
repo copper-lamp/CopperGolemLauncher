@@ -41,6 +41,22 @@ impl ErrorContext {
         }
     }
 
+    /// 命令层已知原因、需要前端按码翻译的失败：只带稳定码，不带路径或原文。
+    pub fn coded(code: &'static str, source: &'static str) -> Self {
+        Self {
+            schema_version: 1,
+            error_id: format!("{}-{}", std::process::id(), NEXT_ERROR.fetch_add(1, Ordering::Relaxed)),
+            platform: std::env::consts::OS,
+            code,
+            source,
+            timeout_scope: None,
+            http_status: None,
+            os_code: None,
+            host: None,
+            retry_safe: false,
+        }
+    }
+
     pub fn from_kernel(error: &KernelError) -> Self {
         let mut context = Self {
             schema_version: 1,

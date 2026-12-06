@@ -427,6 +427,7 @@
       "native_no_capabilities": "None declared",
       "native_label": "Native backend",
       "native_approval_needed": "Native backend: explicit approval required",
+      "native_restart_required": "This module already loaded its native backend in this launcher session. Restart the launcher before re-enabling, replacing or removing it.",
       "restart_required": "Module changes are saved. Restart the launcher to apply them.",
       "working": "Working; please wait. Installation does not hot-load code."
     },

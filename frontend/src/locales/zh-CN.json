@@ -427,6 +427,7 @@
       "native_no_capabilities": "未声明",
       "native_label": "原生后端",
       "native_approval_needed": "原生后端：需要明确批准",
+      "native_restart_required": "该模块的原生后端已在本次启动中装载，需重启启动器后才能再次启用、替换或卸载。",
       "restart_required": "模块变更已保存，请重启启动器后生效。",
       "working": "正在处理，请稍候；安装不会热加载代码。"
     },

@@ -189,6 +189,11 @@ pub(crate) fn unregister(
     module_id: &str,
     platform: &str,
 ) -> Result<bool, NativeError> {
+    // Never report a successful removal for a platform this build cannot inject
+    // into: an Android module would otherwise see a clean "removed" answer.
+    if platform != supported_platform() {
+        return Err(unsupported_platform());
+    }
     let db = open(host_root)?;
     let changed = db
         .execute(

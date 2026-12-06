@@ -472,6 +472,26 @@ pub(crate) fn is_native_target_at(data: &Path, modules: &Path, id: &str) -> Resu
     Ok(ModuleManifest::parse(&raw).is_ok_and(|m| m.is_native()))
 }
 
+/// Refuse to re-enable, replace or remove a module whose backend already ran
+/// inside this process.
+///
+/// An Android backend is mapped into the launcher and can never be unloaded, so
+/// a second image for the same module cannot be started and the old one would
+/// silently stay resident. Every mutating entry point must ask for a restart
+/// instead of leaving a half-replaced backend behind.
+pub(crate) fn reject_loaded_backend(
+    native: &crate::registry::native_backend::NativeBackends,
+    id: &str,
+) -> Result<(), crate::error::CommandError> {
+    if native.requires_restart(id) {
+        return Err(crate::error::CommandError::module_failure(
+            "restart_required",
+            format!("模块 `{id}` 的原生后端已装载进当前进程，需重启启动器后才能再次启用、替换或卸载"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn install_view(kernel: &KernelContext, id: &str) -> Option<NativeInstallView> {
     let paths = Paths::new(kernel, id, false).ok()??;
     let State::Ready { active, .. } = paths.read().ok()?? else { return None };

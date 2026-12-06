@@ -508,6 +508,14 @@ fn verify_native_image_for(
     if !digest.eq_ignore_ascii_case(expected_sha256) {
         return Err(KernelError::Module("原生模块可执行文件 SHA-256 与安装摘要不符".into()));
     }
+    // Android refuses to map a writable file into a process. Seal the verified
+    // image before anything can dlopen it, and never fall back to writable.
+    #[cfg(target_os = "android")]
+    if platform == "android-arm64" {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&verified.path, fs::Permissions::from_mode(0o444))
+            .map_err(|_| KernelError::Module("无法把原生模块镜像置为只读，拒绝装载".into()))?;
+    }
     Ok(verified)
 }
 
@@ -566,6 +574,7 @@ fn inspect_native_image_for(
         "windows-x86_64" => validate_windows_pe(&mut image, meta.len(), 0x8664)?,
         "windows-aarch64" => validate_windows_pe(&mut image, meta.len(), 0xaa64)?,
         "linux-x86_64" => validate_linux_x64_elf(&mut image, meta.len())?,
+        "android-arm64" => validate_android_arm64_elf(&mut image, meta.len())?,
         _ => return Err(KernelError::Module(format!("不支持的原生模块平台: {platform}"))),
     }
     image.rewind()?;
@@ -756,6 +765,124 @@ fn elf_dynamic_has_pie(reader: &mut (impl Read + Seek), offset: u64, size: u64) 
         }
     }
     Ok(false)
+}
+
+// Android arm64 in-process backend. The host dlopen()s this image into its own
+// process, so classification is stricter than for a supervised executable: it
+// must be an ET_DYN shared object without an interpreter, every loadable segment
+// must be 16 KB page aligned (16 KB page devices refuse smaller alignment), and
+// its DT_NEEDED set must stay inside the platform libraries the linker namespace
+// can always resolve. Anything else would fail at load time, or worse, pull in a
+// library the module author does not control.
+fn validate_android_arm64_elf(reader: &mut (impl Read + Seek), len: u64) -> Result<(), KernelError> {
+    const ET_DYN: u16 = 3;
+    const EM_AARCH64: u16 = 183;
+    const PT_LOAD: u32 = 1;
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    const DT_NULL: u64 = 0;
+    const DT_NEEDED: u64 = 1;
+    const DT_STRTAB: u64 = 5;
+    const PAGE: u64 = 16 * 1024;
+    const MAX_NAME: usize = 256;
+    const ALLOWED: &[&str] = &["libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"];
+    let bad = || KernelError::Module("原生模块入口不是自包含的 Android ARM64 ELF64 共享库".into());
+    let mut header = [0; 64];
+    reader.read_exact(&mut header).map_err(|_| bad())?;
+    let file_type = le16(&header, 16);
+    let phoff = le64(&header, 32);
+    let phnum = u64::from(le16(&header, 56));
+    if &header[..4] != b"\x7fELF" || header[4..7] != [2, 1, 1]
+        || le16(&header, 18) != EM_AARCH64 || le32(&header, 20) != 1
+        || le16(&header, 52) != 64 || le16(&header, 54) != 56
+        || !(1..=1024).contains(&phnum) || phoff < 64
+        || phoff.checked_add(phnum * 56).is_none_or(|end| end > len)
+        || file_type != ET_DYN
+    {
+        return Err(bad());
+    }
+    // (file offset, virtual address, file size) of every loadable segment.
+    let mut loads: Vec<(u64, u64, u64)> = Vec::new();
+    let mut dynamic = None;
+    for n in 0..phnum {
+        reader.seek(SeekFrom::Start(phoff + n * 56))?;
+        let mut ph = [0; 56];
+        reader.read_exact(&mut ph).map_err(|_| bad())?;
+        let ty = le32(&ph, 0);
+        let offset = le64(&ph, 8);
+        let address = le64(&ph, 16);
+        let size = le64(&ph, 32);
+        let mem_size = le64(&ph, 40);
+        let align = le64(&ph, 48);
+        if size > 0 && offset.checked_add(size).is_none_or(|end| end > len) {
+            return Err(bad());
+        }
+        match ty {
+            PT_LOAD => {
+                if size > mem_size || address.checked_add(mem_size).is_none()
+                    || align < PAGE || !align.is_power_of_two()
+                    || offset % align != address % align
+                {
+                    return Err(bad());
+                }
+                loads.push((offset, address, size));
+            }
+            PT_DYNAMIC => {
+                if dynamic.replace((offset, size)).is_some() || size < 16 || size % 16 != 0 {
+                    return Err(bad());
+                }
+            }
+            // An interpreter makes the image a PIE executable, not a library.
+            PT_INTERP => return Err(bad()),
+            _ => {}
+        }
+    }
+    if loads.is_empty() {
+        return Err(bad());
+    }
+    let (dynamic_offset, dynamic_size) = dynamic.ok_or_else(bad)?;
+    let mut strtab = None;
+    let mut needed = Vec::new();
+    reader.seek(SeekFrom::Start(dynamic_offset))?;
+    for _ in 0..(dynamic_size / 16).min(4096) {
+        let mut entry = [0; 16];
+        reader.read_exact(&mut entry).map_err(|_| bad())?;
+        match le64(&entry, 0) {
+            DT_NULL => break,
+            DT_STRTAB => {
+                if strtab.replace(le64(&entry, 8)).is_some() {
+                    return Err(bad());
+                }
+            }
+            DT_NEEDED => needed.push(le64(&entry, 8)),
+            _ => {}
+        }
+    }
+    if needed.is_empty() {
+        return Ok(());
+    }
+    let strtab = strtab.ok_or_else(bad)?;
+    let strtab_offset = loads.iter().find_map(|&(offset, address, size)| {
+        strtab.checked_sub(address).filter(|delta| *delta < size).map(|delta| offset + delta)
+    }).ok_or_else(bad)?;
+    for value in needed {
+        let start = strtab_offset.checked_add(value).filter(|start| *start < len).ok_or_else(bad)?;
+        reader.seek(SeekFrom::Start(start))?;
+        let mut name = Vec::new();
+        let mut byte = [0; 1];
+        while name.len() < MAX_NAME {
+            reader.read_exact(&mut byte).map_err(|_| bad())?;
+            if byte[0] == 0 {
+                break;
+            }
+            name.push(byte[0]);
+        }
+        let name = std::str::from_utf8(&name).map_err(|_| bad())?;
+        if !ALLOWED.contains(&name) {
+            return Err(bad());
+        }
+    }
+    Ok(())
 }
 
 /// 计算字节的 sha256 十六进制串。
@@ -1032,6 +1159,126 @@ mod tests {
             set(520, &0x0800_0000u64.to_le_bytes());
         }
         image
+    }
+
+    /// Synthetic Android shared object: never loaded, only classified.
+    fn android_so(needed: &[&str], align: u64, machine: u16, kind: u16, with_interp: bool) -> Vec<u8> {
+        const DYNAMIC: usize = 1024;
+        const STRTAB: usize = 2048;
+        let mut image = vec![0u8; 4096];
+        let mut set = |offset: usize, data: &[u8]| image[offset..offset + data.len()].copy_from_slice(data);
+        set(0, b"\x7fELF\x02\x01\x01");
+        set(16, &kind.to_le_bytes());
+        set(18, &machine.to_le_bytes());
+        set(20, &1u32.to_le_bytes());
+        set(32, &64u64.to_le_bytes());
+        set(52, &64u16.to_le_bytes());
+        set(54, &56u16.to_le_bytes());
+        set(56, &(if with_interp { 3u16 } else { 2u16 }).to_le_bytes());
+        // PT_LOAD covering the whole image.
+        set(64, &1u32.to_le_bytes());
+        set(68, &5u32.to_le_bytes());
+        set(72, &0u64.to_le_bytes());
+        set(80, &0u64.to_le_bytes());
+        set(96, &4096u64.to_le_bytes());
+        set(104, &4096u64.to_le_bytes());
+        set(112, &align.to_le_bytes());
+        // PT_DYNAMIC.
+        let entries = needed.len() + 2;
+        set(120, &2u32.to_le_bytes());
+        set(128, &(DYNAMIC as u64).to_le_bytes());
+        set(152, &((entries * 16) as u64).to_le_bytes());
+        if with_interp {
+            set(176, &3u32.to_le_bytes());
+            set(184, &3072u64.to_le_bytes());
+            set(208, &16u64.to_le_bytes());
+            set(3072, b"/system/bin/linker\0");
+        }
+        let mut cursor = STRTAB;
+        let mut offsets = Vec::new();
+        for name in needed {
+            offsets.push((cursor - STRTAB) as u64);
+            let mut bytes = name.as_bytes().to_vec();
+            bytes.push(0);
+            set(cursor, &bytes);
+            cursor += bytes.len();
+        }
+        let mut entry = DYNAMIC;
+        for offset in offsets {
+            set(entry, &1u64.to_le_bytes());
+            set(entry + 8, &offset.to_le_bytes());
+            entry += 16;
+        }
+        set(entry, &5u64.to_le_bytes());
+        set(entry + 8, &(STRTAB as u64).to_le_bytes());
+        set(entry + 16, &0u64.to_le_bytes());
+        image
+    }
+
+    #[test]
+    fn android_shared_object_must_be_aarch64_dyn_aligned_and_self_contained() {
+        let valid = android_so(&["libc.so", "liblog.so"], 16384, 183, 3, false);
+        assert!(validate_android_arm64_elf(&mut io::Cursor::new(&valid), valid.len() as u64).is_ok());
+        assert!(validate_android_arm64_elf(&mut io::Cursor::new(&android_so(&[], 16384, 183, 3, false)), 4096).is_ok());
+
+        let mut missing_dynamic = android_so(&[], 16384, 183, 3, false);
+        missing_dynamic[120..124].copy_from_slice(&4u32.to_le_bytes());
+        let mut misaligned = android_so(&[], 16384, 183, 3, false);
+        misaligned[80..88].copy_from_slice(&4096u64.to_le_bytes());
+        for (tag, image) in [
+            ("wrong-machine", android_so(&[], 16384, 62, 3, false)),
+            ("executable", android_so(&[], 16384, 183, 2, false)),
+            ("interpreter", android_so(&[], 16384, 183, 3, true)),
+            ("small-alignment", android_so(&[], 4096, 183, 3, false)),
+            ("foreign-dependency", android_so(&["libcurl.so"], 16384, 183, 3, false)),
+            ("missing-dynamic", missing_dynamic),
+            ("misaligned", misaligned),
+        ] {
+            assert!(
+                validate_android_arm64_elf(&mut io::Cursor::new(&image), image.len() as u64).is_err(),
+                "{tag}"
+            );
+        }
+        // A truncated image must be rejected rather than read past its end.
+        assert!(validate_android_arm64_elf(&mut io::Cursor::new(&valid[..512]), 512).is_err());
+    }
+
+    #[test]
+    fn android_native_package_is_validated_on_every_host_and_pinned_only_on_android() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap();
+        let manifest = serde_json::to_vec(&schema["examples"][2]).unwrap();
+        let entry = "backend/android-native-demo.so";
+        for (tag, image, valid) in [
+            ("android-valid", android_so(&["libc.so"], 16384, 183, 3, false), true),
+            ("android-foreign", android_so(&["libcurl.so"], 16384, 183, 3, false), false),
+            ("android-executable", android_so(&[], 16384, 183, 2, false), false),
+        ] {
+            let files = [(MANIFEST_FILE, manifest.as_slice()), (FRONTEND, b"export {};".as_slice()), (entry, image.as_slice())];
+            let checksums = sums(&files);
+            let mut files = files.to_vec();
+            files.push((CHECKSUM_FILE, checksums.as_bytes()));
+            let archive = build_package(tag, &files);
+            let dest = temp_dest(tag);
+            let result = extract_package(&archive, &dest);
+            if valid {
+                let extracted = result.unwrap_or_else(|error| panic!("{tag}: {}", error.friendly()));
+                let is_android = cfg!(all(target_os = "android", target_arch = "aarch64"));
+                assert_eq!(extracted.native_executable_sha256, is_android.then(|| hex_digest(&image)));
+                // The pinned digest must re-verify through the load path too.
+                assert!(verify_native_image_for(&dest, &extracted.manifest, "android-arm64", &hex_digest(&image)).is_ok());
+                assert!(verify_native_image_for(&dest, &extracted.manifest, "android-arm64", "bad").is_err());
+            } else {
+                assert!(result.is_err(), "{tag}");
+                assert!(!dest.exists());
+            }
+            let _ = fs::remove_dir_all(archive.parent().unwrap());
+            let _ = fs::remove_dir_all(dest);
+        }
+        // A manifest that declares android-arm64 without the in-process ABI never
+        // reaches extraction.
+        let mut invalid: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        invalid["backend"].as_object_mut().unwrap().remove("inprocess_abi");
+        assert!(ModuleManifest::parse_and_validate(&serde_json::to_vec(&invalid).unwrap()).is_err());
     }
 
     #[test]

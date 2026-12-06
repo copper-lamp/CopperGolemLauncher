@@ -28,6 +28,7 @@ import CoButton from "../../components/ui/CoButton.vue";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import { modulesInstall, modulesRuntimeReload, modulesUninstall, modulesSetEnabled } from "../../api/modules";
+import { isKernelApiError } from "../../api/core";
 import { kernelInfo } from "../../api/theme";
 import type { RegistryPermission } from "../../api/registry";
 import {
@@ -64,6 +65,25 @@ const M = "settings.modules";
 const actionId = ref<string | null>(null);
 const actionError = ref("");
 const restartRequired = ref(false);
+/** 进程内原生后端已装载：必须重启启动器才能再次启用、替换或卸载。 */
+const nativeRestartRequired = ref(false);
+
+/** 内核是否以稳定码要求重启启动器。 */
+function needsLauncherRestart(error: unknown): boolean {
+  return isKernelApiError(error) && error.context.code === "restart_required";
+}
+
+/** 统一的失败反馈：重启要求走专用文案，其余保留原始错误。 */
+function reportActionFailure(error: unknown) {
+  if (needsLauncherRestart(error)) {
+    nativeRestartRequired.value = true;
+    actionError.value = t(`${M}.native_restart_required`);
+    showToast(actionError.value, "error");
+    return;
+  }
+  actionError.value = String(error);
+  showToast(String(error), "error");
+}
 
 async function runInstall(row?: ModuleRowView) {
   if (busy.value || (row && row.blockedBy.length)) return;
@@ -78,7 +98,7 @@ async function runInstall(row?: ModuleRowView) {
       try { await modulesRuntimeReload(result.id); } catch { restartRequired.value = result.restart_required; }
       await refresh();
     }
-  } catch (error) { actionError.value = String(error); showToast(String(error), "error"); }
+  } catch (error) { reportActionFailure(error); }
   finally { actionId.value = null; }
 }
 function uninstallBlocked(row: ModuleRowView): boolean {
@@ -90,7 +110,7 @@ async function uninstall(row: ModuleRowView) {
   if (!window.confirm(t(M + ".uninstall_confirm", { name: row.displayName }))) return;
   actionId.value = row.id; actionError.value = "";
   try { await modulesUninstall(row.id); await refresh(); }
-  catch (error) { actionError.value = String(error); showToast(String(error), "error"); }
+  catch (error) { reportActionFailure(error); }
   finally { actionId.value = null; }
 }
 
@@ -153,8 +173,7 @@ async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
     else restartRequired.value = true;
   } catch (e) {
     enabledOverride.value = { ...enabledOverride.value, [row.id]: previous };
-    actionError.value = String(e);
-    showToast(String(e), "error");
+    reportActionFailure(e);
   } finally {
     actionId.value = null;
   }
@@ -292,6 +311,7 @@ const availableEmptyText = computed(() =>
 <template>
   <div class="modules-tab">
     <div v-if="restartRequired" role="status" class="modules-tab__banner modules-tab__banner--info">{{ t(M + ".restart_required") }}</div>
+    <div v-if="nativeRestartRequired" role="alert" class="modules-tab__banner modules-tab__banner--warning">{{ t(M + ".native_restart_required") }}</div>
     <div v-if="actionId" role="status" class="modules-tab__banner modules-tab__banner--info"><LoaderCircle :size="15" class="spin" />{{ t(M + ".working") }}</div>
     <div v-if="actionError" role="alert" class="modules-tab__banner modules-tab__banner--warning">{{ actionError }}</div>
     <!-- 元数据状态条：加载中 / 降级 / 陈旧必须可见，不得以空列表代替 -->

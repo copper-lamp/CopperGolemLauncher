@@ -1,10 +1,10 @@
-use super::{cancelled, NativeChild, NativeError};
+use super::{cancelled, transport, NativeError};
 use crate::registry::{manifest::ModuleManifest, native_grants::NativeGrants, native_install, package};
 use crate::state::KernelContext;
-use copper_native_module_protocol::{encode_frame, read_frame, Outcome, WireMessage, IPC_VERSION, MAX_IN_FLIGHT};
+use copper_native_module_protocol::{encode_frame, Outcome, WireMessage, IPC_VERSION, MAX_IN_FLIGHT};
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, path::Path, sync::{Arc, Weak}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, path::Path, sync::{Arc, Weak}, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::{sync::{mpsc, oneshot, watch}, time::{self, Instant}};
 
@@ -72,7 +72,11 @@ impl ModuleSlot {
         let data_root = kernel.paths().data_dir();
         let durable_root = data_root.join("module_data").join(id);
         let mut guard = PendingUpgrade::new(app.clone(), id, &receipt.digest, receipt.pending_upgrade);
-        if receipt.pending_upgrade {
+        // An in-process candidate cannot be probed: the probe would map the
+        // candidate library, and a mapped library can never be unloaded, so the
+        // real generation could not start afterwards. The first real handshake is
+        // the probe; a failure rolls the upgrade back and asks for a restart.
+        if receipt.pending_upgrade && !transport::in_process() {
             let probe = tempfile::Builder::new().prefix("cglm-probe-").tempdir_in(data_root)
                 .map_err(|_| NativeError::new("data_unavailable", "Cannot open isolated upgrade data"))?;
             let session = self.spawn(app, id, manifest, &dir, probe.path(), &receipt.executable_sha256, true)?;
@@ -102,12 +106,19 @@ impl ModuleSlot {
         let mut state = self.state.lock();
         if state.retired { return Err(NativeError::inactive()); }
         if !probe {
-            let now = Instant::now();
-            state.starts.retain(|t| now - *t < RESTART_WINDOW);
-            if state.starts.len() >= MAX_STARTS {
-                return Err(NativeError::new("restart_limit", "Native module restart limit reached; try again later"));
+            if transport::in_process() {
+                // A mapped library cannot be unloaded, so a second generation of
+                // this image can never run in this process, whatever happened to
+                // the first one. Ask for a launcher restart instead of pretending.
+                if transport::already_loaded(id) { return Err(transport::restart_required()); }
+            } else {
+                let now = Instant::now();
+                state.starts.retain(|t| now - *t < RESTART_WINDOW);
+                if state.starts.len() >= MAX_STARTS {
+                    return Err(NativeError::new("restart_limit", "Native module restart limit reached; try again later"));
+                }
+                state.starts.push_back(now);
             }
-            state.starts.push_back(now);
         }
         if let Some(previous) = state.session.take() { previous.shutdown(); }
         let verified = package::verify_native_executable(dir, manifest, sha)
@@ -148,7 +159,7 @@ enum Status { Starting, Ready, Failed(NativeError) }
 pub(super) struct Session {
     identity: String,
     module_id: String,
-    child: NativeChild,
+    backend: Arc<dyn transport::Transport>,
     outbox: mpsc::Sender<Vec<u8>>,
     status: watch::Sender<Status>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, NativeError>>>>,
@@ -156,44 +167,31 @@ pub(super) struct Session {
 
 impl Session {
     fn start(app: &AppHandle, id: &str, caps: Vec<String>, exe: &Path, dir: &Path, data: &Path, probe: bool) -> Result<Arc<Self>, NativeError> {
-        let (child, mut stdin, mut stdout, mut stderr) = NativeChild::spawn(exe, dir, data)
-            .map_err(|error| {
-                log::warn!("Native module process creation failed for {id}: {error}");
-                NativeError::new("spawn_failed", "Native module process could not be created")
-            })?;
+        let identity = uuid::Uuid::new_v4().to_string();
+        let channel = transport::open(exe, dir, data, id, &identity)?;
         let (outbox, mut frames) = mpsc::channel::<Vec<u8>>(MAX_IN_FLIGHT * 2);
-        let (incoming, messages) = mpsc::channel(MAX_IN_FLIGHT * 2);
         let (status, _) = watch::channel(Status::Starting);
-        let session = Arc::new(Self { identity: uuid::Uuid::new_v4().to_string(), module_id: id.to_owned(), child, outbox, status, pending: Mutex::new(HashMap::new()) });
+        let session = Arc::new(Self {
+            identity,
+            module_id: id.to_owned(),
+            backend: channel.transport.clone(),
+            outbox,
+            status,
+            pending: Mutex::new(HashMap::new()),
+        });
         let writer = Arc::downgrade(&session);
-        thread("cglm-pipe-write", move || {
+        let sink = channel.transport.clone();
+        transport::thread("cglm-frame-write", move || {
             while let Some(frame) = frames.blocking_recv() {
-                if stdin.write_all(&frame).is_err() {
-                    if let Some(s) = writer.upgrade() { s.fail(NativeError::new("process_exit", "Native module pipe closed")); }
+                if sink.send_frame(&frame).is_err() {
+                    if let Some(s) = writer.upgrade() { s.fail(NativeError::new("process_exit", "Native module channel closed")); }
                     break;
                 }
                 if writer.upgrade().is_none_or(|s| !s.running()) { break; }
             }
         })?;
-        thread("cglm-pipe-read", move || loop {
-            let next = read_frame(&mut stdout);
-            let stop = !matches!(next, Ok(Some(_)));
-            if incoming.blocking_send(next).is_err() || stop { break; }
-        })?;
-        // Raw stderr can contain secrets. Drain it with a fixed buffer and report only a measure.
-        let diagnostic_id = id.to_owned();
-        thread("cglm-stderr", move || {
-            let mut bytes = [0; 4096];
-            let mut count = 0_usize;
-            while let Ok(len) = stderr.read(&mut bytes) {
-                if len == 0 { break; }
-                count = count.saturating_add(len);
-                bytes[..len].fill(0);
-            }
-            if count != 0 { log::debug!("Native module {diagnostic_id}: stderr discarded ({count} bytes)"); }
-        })?;
         session.send(&WireMessage::Hello { version: IPC_VERSION, module_id: id.to_owned(), session: session.identity.clone() })?;
-        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, messages, probe, data.to_path_buf()));
+        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, channel.inbound, probe, data.to_path_buf()));
         Ok(session)
     }
 
@@ -240,7 +238,9 @@ impl Session {
                 }
                 _ = exit_checks.tick() => {
                     let Some(s) = session.upgrade() else { return; };
-                    if !matches!(s.child.try_wait(), Ok(None)) { break NativeError::new("process_exit", "Native module process exited"); }
+                    if !s.backend.alive() {
+                        break s.backend.failure().unwrap_or_else(|| NativeError::new("process_exit", "Native module process exited"));
+                    }
                 }
                 result = tasks.join_next(), if !tasks.is_empty() => {
                     let Some(s) = session.upgrade() else { return; };
@@ -292,7 +292,7 @@ impl Session {
                                 (id, outcome)
                             });
                         }
-                        None | Some(Ok(None)) => break NativeError::new("process_exit", "Native module pipe closed"),
+                        None | Some(Ok(None)) => break s.backend.failure().unwrap_or_else(|| NativeError::new("process_exit", "Native module pipe closed")),
                         _ if !ready => break NativeError::new("handshake_invalid", "Native module handshake did not match this session"),
                         _ => break NativeError::new("protocol_error", "Invalid native module message"),
                     }
@@ -335,7 +335,7 @@ impl Session {
 
     fn fail(&self, error: NativeError) {
         self.mark_stopped(error);
-        self.child.terminate();
+        self.backend.terminate();
     }
 
     fn mark_stopped(&self, error: NativeError) {
@@ -351,18 +351,10 @@ impl Session {
         if self.running() {
             let _ = self.send(&WireMessage::Shutdown { session: self.identity.clone() });
             self.mark_stopped(NativeError::inactive());
-            let until = std::time::Instant::now() + KILL_GRACE;
-            while std::time::Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
-                std::thread::park_timeout(Duration::from_millis(10));
-            }
+            self.backend.await_closed(KILL_GRACE);
         }
-        self.child.terminate();
+        self.backend.terminate();
     }
-}
-
-fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), NativeError> {
-    std::thread::Builder::new().name(name.into()).spawn(run)
-        .map(|_| ()).map_err(|_| NativeError::new("spawn_failed", "Could not start native pipe worker"))
 }
 
 struct PendingCall<'a> { session: &'a Session, id: &'a str, sent: bool }

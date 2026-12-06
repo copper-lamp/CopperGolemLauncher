@@ -1,11 +1,19 @@
 //! Lazy, per-module native sessions. The WebView is a trusted shared realm;
 //! activation tokens scope host APIs, not an OS sandbox for installed code.
+//!
+//! Two hosting shapes share one session loop: desktop supervises a child process
+//! (`session.rs` over `transport::process`), Android loads the backend into the
+//! launcher itself (`transport` over `android_inprocess`). The Android shape has
+//! no crash isolation, cannot force termination and cannot unload, so callers that
+//! replace or re-enable a module must ask [`NativeBackends::requires_restart`].
 use crate::state::KernelContext;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
+
+mod transport;
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod windows_process;
@@ -15,8 +23,29 @@ use windows_process::NativeChild;
 mod unix_process;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use unix_process::NativeChild;
-#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
-mod session;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod android_inprocess;
+
+// Native sessions exist where a backend can actually be hosted: desktop spawns a
+// child process, Android maps the library into this process. Keep the platform
+// list in this one macro; the remaining inline cfgs below only gate the three
+// places a macro cannot expand (struct fields and statements).
+macro_rules! hosted_backends {
+    ($($item:item)*) => {
+        $(
+            #[cfg(any(
+                all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "android", target_arch = "aarch64")
+            ))]
+            $item
+        )*
+    };
+}
+
+hosted_backends! {
+    mod session;
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeError {
@@ -49,7 +78,11 @@ struct Activation {
 struct Control {
     stopped: bool,
     activations: HashMap<String, Activation>,
-    #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "android", target_arch = "aarch64")
+    ))]
     sessions: HashMap<String, Arc<session::ModuleSlot>>,
 }
 
@@ -122,15 +155,30 @@ impl NativeBackends {
         Ok(())
     }
 
+    /// Whether this process already mapped the module's backend. A mapped library
+    /// stays resident, so replacing, re-enabling or removing such a module must
+    /// wait for a launcher restart instead of loading a second image.
+    pub(crate) fn requires_restart(&self, id: &str) -> bool {
+        transport::already_loaded(id)
+    }
+
     pub(crate) async fn call(&self, app: &AppHandle, window: &str, token: &str, request_id: &str, method: &str,
         params: serde_json::Value, timeout_ms: Option<u64>) -> Result<serde_json::Value, NativeError>
     {
-        #[cfg(not(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64"))))]
+        #[cfg(not(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        )))]
         {
             let _ = (app, window, token, request_id, method, params, timeout_ms);
             Err(NativeError::new("unsupported_platform", "A native backend is not available on this platform"))
         }
-        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
         {
             use copper_native_module_protocol::MAX_IN_FLIGHT;
             use std::time::Duration;
@@ -179,7 +227,11 @@ impl NativeBackends {
             Self::cancel_requests(entry);
             false
         });
-        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
         if let Some(slot) = ctrl.sessions.remove(id) { slot.retire(); }
     }
 
@@ -188,7 +240,11 @@ impl NativeBackends {
         ctrl.stopped = true;
         for entry in ctrl.activations.values() { Self::cancel_requests(entry); }
         ctrl.activations.clear();
-        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
         for (_, slot) in ctrl.sessions.drain() { slot.retire(); }
     }
 }
@@ -198,20 +254,20 @@ fn request_uuid(id: &str) -> Result<(), NativeError> {
     Err(NativeError::new("invalid_request", "Expected a UUID request ID"))
 }
 
-#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
-struct RequestReservation<'a>(&'a NativeBackends, &'a str, &'a str);
-#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
-impl Drop for RequestReservation<'_> {
-    fn drop(&mut self) {
-        if let Some(entry) = self.0.control.lock().activations.get_mut(self.1) {
-            entry.requests.remove(self.2);
+hosted_backends! {
+    struct RequestReservation<'a>(&'a NativeBackends, &'a str, &'a str);
+
+    impl Drop for RequestReservation<'_> {
+        fn drop(&mut self) {
+            if let Some(entry) = self.0.control.lock().activations.get_mut(self.1) {
+                entry.requests.remove(self.2);
+            }
         }
     }
-}
 
-#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
-async fn cancelled(rx: &mut watch::Receiver<bool>) {
-    while !*rx.borrow_and_update() {
-        if rx.changed().await.is_err() { return; }
+    async fn cancelled(rx: &mut watch::Receiver<bool>) {
+        while !*rx.borrow_and_update() {
+            if rx.changed().await.is_err() { return; }
+        }
     }
 }

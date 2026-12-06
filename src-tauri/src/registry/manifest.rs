@@ -36,6 +36,14 @@ pub const SUPPORTED_SCHEMA_VERSIONS: &[&str] = &[
 pub const NATIVE_IPC_VERSION_V1: u32 = 1;
 /// First native-capable core. Keep fixed when the core advances to newer versions.
 pub const NATIVE_MIN_LAUNCHER: &str = "0.0.6";
+/// First core that can host an in-process Android native backend. A manifest that
+/// declares an `android-arm64` entrypoint must not claim compatibility with an
+/// older core, because those cores reject the declaration outright.
+pub const NATIVE_ANDROID_MIN_LAUNCHER: &str = "0.0.9";
+/// The only in-process (dlopen) ABI a module may declare. It is versioned apart
+/// from `ipc_version`: the frame protocol is shared with desktop child processes,
+/// while this ABI describes the function table the host hands to the library.
+pub const NATIVE_INPROCESS_ABI_V1: u32 = 1;
 pub const NATIVE_CAPABILITIES: &[&str] = &[
     "filesystem:select",
     "browser:open",
@@ -245,6 +253,10 @@ enum BackendWire {
 pub struct NativeBackendManifest {
     kind: NativeKind,
     pub ipc_version: u32,
+    /// Required by, and only by, an `android-arm64` entrypoint: Android backends
+    /// run inside the host process, so the function table version must be pinned.
+    #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    pub inprocess_abi: Option<u32>,
     entrypoints: NativeEntrypoints,
     pub methods: Vec<String>,
     #[serde(default)]
@@ -266,6 +278,8 @@ struct NativeEntrypoints {
     windows_aarch64: Option<String>,
     #[serde(rename = "linux-x86_64", default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
     linux_x86_64: Option<String>,
+    #[serde(rename = "android-arm64", default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    android_arm64: Option<String>,
 }
 
 impl NativeBackendManifest {
@@ -280,8 +294,15 @@ impl NativeBackendManifest {
             "windows-x86_64" => self.entrypoints.windows_x86_64.as_deref(),
             "windows-aarch64" => self.entrypoints.windows_aarch64.as_deref(),
             "linux-x86_64" => self.entrypoints.linux_x86_64.as_deref(),
+            "android-arm64" => self.entrypoints.android_arm64.as_deref(),
             _ => None,
         }
+    }
+
+    /// Whether this backend is hosted inside the launcher process rather than in
+    /// a supervised child process.
+    pub fn is_inprocess(&self, platform: &str) -> bool {
+        platform == "android-arm64"
     }
 
     pub(crate) fn entrypoint_path(&self, platform: &str) -> Result<PathBuf, KernelError> {
@@ -297,6 +318,7 @@ impl NativeBackendManifest {
                     "linux-x86_64" => {
                         !filename.starts_with('.') && matches!(extension, None | Some("elf"))
                     }
+                    "android-arm64" => extension == Some("so") && !filename.starts_with('.'),
                     _ => false,
                 };
                 if valid_extension {
@@ -309,12 +331,9 @@ impl NativeBackendManifest {
         )))
     }
 
-    fn validate(&self, platforms: &[String]) -> Result<(), KernelError> {
+    fn validate(&self, platforms: &[String], launcher_min: &str) -> Result<(), KernelError> {
         if self.ipc_version != NATIVE_IPC_VERSION_V1 {
             return Err(KernelError::Module("backend.ipc_version 必须为 1".into()));
-        }
-        if platforms.iter().any(|platform| platform == "android-arm64") {
-            return Err(KernelError::Module("Android v4 模块目前只支持纯前端，不能声明原生 backend".into()));
         }
         for &platform in SUPPORTED_PLATFORMS {
             let declared = platforms.iter().any(|value| value == platform);
@@ -324,6 +343,24 @@ impl NativeBackendManifest {
             if declared {
                 self.entrypoint_path(platform)?;
             }
+        }
+        // The in-process ABI is not optional metadata: an Android library is
+        // dlopen'ed into the launcher, so an unpinned function table would let a
+        // manifest decide which host symbols it receives.
+        let android = self.entrypoint_for("android-arm64").is_some();
+        if android {
+            if self.inprocess_abi != Some(NATIVE_INPROCESS_ABI_V1) {
+                return Err(KernelError::Module(format!(
+                    "声明 android-arm64 原生后端时 backend.inprocess_abi 必须为 {NATIVE_INPROCESS_ABI_V1}"
+                )));
+            }
+            if model::launcher_range_covers(launcher_min, NATIVE_ANDROID_MIN_LAUNCHER, None) != Some(true) {
+                return Err(KernelError::Module(format!(
+                    "声明 android-arm64 原生后端时 launcher.min 不得低于 {NATIVE_ANDROID_MIN_LAUNCHER}"
+                )));
+            }
+        } else if self.inprocess_abi.is_some() {
+            return Err(KernelError::Module("backend.inprocess_abi 只允许与 android-arm64 入口一起声明".into()));
         }
         if self.methods.is_empty() || self.methods.len() > MAX_NATIVE_METHODS {
             return Err(KernelError::Module(format!("backend.methods 必须声明 1 至 {MAX_NATIVE_METHODS} 项")));
@@ -582,7 +619,7 @@ impl ModuleManifest {
                     return Err(KernelError::Module(format!("platforms 含重复平台 {duplicate:?}")));
                 }
                 if let Some(backend) = self.native_backend() {
-                    backend.validate(&self.platforms)?;
+                    backend.validate(&self.platforms, &self.launcher.min)?;
                 }
                 if semver::Version::parse(&self.launcher.min).is_err()
                     || self.launcher.max.as_ref().is_some_and(|max| semver::Version::parse(max).is_err())
@@ -1017,7 +1054,7 @@ mod tests {
         }
         let mut invalid = mixed.clone();
         invalid["platforms"] = json!(["windows-x86_64", "windows-aarch64", "linux-x86_64", "android-arm64"]);
-        assert!(parse(&invalid).unwrap_err().friendly().contains("Android"));
+        assert!(parse(&invalid).unwrap_err().friendly().contains("android-arm64"));
         let mut invalid = mixed.clone();
         invalid["platforms"] = json!(["windows-x86_64"]);
         assert!(parse(&invalid).is_err());
@@ -1031,6 +1068,64 @@ mod tests {
         }
         mixed["backend"]["entrypoints"]["linux-x86_64"] = json!("backend/demo-linux");
         assert!(parse(&mixed).is_ok());
+    }
+
+    #[test]
+    fn android_native_requires_the_inprocess_abi_and_a_recent_core() {
+        use serde_json::json;
+        let schema = v4_schema();
+        let parse = |raw: &serde_json::Value| ModuleManifest::parse_and_validate(&serde_json::to_vec(raw).unwrap());
+
+        let mut android = schema["examples"][0].clone();
+        android["platforms"] = json!(["android-arm64"]);
+        android["launcher"]["min"] = json!(NATIVE_ANDROID_MIN_LAUNCHER);
+        android["backend"]["entrypoints"] = json!({ "android-arm64": "backend/demo-android.so" });
+        android["backend"]["inprocess_abi"] = json!(NATIVE_INPROCESS_ABI_V1);
+        let parsed = parse(&android).unwrap();
+        let native = parsed.native_backend().unwrap();
+        assert_eq!(native.entrypoint_for("android-arm64"), Some("backend/demo-android.so"));
+        assert_eq!(native.entrypoint_path("android-arm64").unwrap(), PathBuf::from("backend/demo-android.so"));
+        assert_eq!(native.inprocess_abi, Some(NATIVE_INPROCESS_ABI_V1));
+        assert!(native.is_inprocess("android-arm64"));
+        assert!(!native.is_inprocess("windows-x86_64"));
+        // The declaration must survive a round trip, so an installed receipt can
+        // be re-read from the same bytes it was pinned from.
+        assert_eq!(parse(&serde_json::to_value(&parsed).unwrap()).unwrap(), parsed);
+
+        // Missing, wrong or misplaced ABI declarations are all rejected.
+        for (pointer, value) in [
+            ("/backend/inprocess_abi", json!(null)),
+            ("/backend/inprocess_abi", json!(2)),
+        ] {
+            let mut invalid = android.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value.clone();
+            assert!(parse(&invalid).is_err(), "{pointer}: {value}");
+        }
+        let mut missing = android.clone();
+        missing["backend"].as_object_mut().unwrap().remove("inprocess_abi");
+        assert!(parse(&missing).unwrap_err().friendly().contains("inprocess_abi"));
+
+        let mut desktop = schema["examples"][0].clone();
+        desktop["backend"]["inprocess_abi"] = json!(NATIVE_INPROCESS_ABI_V1);
+        assert!(parse(&desktop).unwrap_err().friendly().contains("inprocess_abi"));
+
+        // A core that predates in-process hosting must not accept the declaration.
+        let mut old = android.clone();
+        old["launcher"]["min"] = json!(NATIVE_MIN_LAUNCHER);
+        assert!(parse(&old).unwrap_err().friendly().contains(NATIVE_ANDROID_MIN_LAUNCHER));
+
+        for path in ["backend/demo-android.elf", "backend/demo-android", "backend/demo-android.SO", "backend/.so", "frontend/demo.so"] {
+            let mut invalid = android.clone();
+            invalid["backend"]["entrypoints"]["android-arm64"] = json!(path);
+            assert!(parse(&invalid).is_err(), "{path}");
+        }
+
+        // The running core must itself be new enough to host such a module.
+        assert_eq!(
+            model::launcher_range_covers(env!("CARGO_PKG_VERSION"), NATIVE_ANDROID_MIN_LAUNCHER, None),
+            Some(true),
+            "this core version cannot host an android-arm64 native backend"
+        );
     }
 
     #[test]

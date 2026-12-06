@@ -623,6 +623,13 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
         if item.preview.kind == "module" {
             if !acknowledge_risk { return Err(CommandError::import_failure("acknowledge_required", "需要确认信任该来源后才能继续。")); }
             let native = app.state::<crate::registry::native_backend::NativeBackends>();
+            // Replacing a module whose backend already ran in-process would leave
+            // the old image mapped, so the imported version could never start.
+            if let Some(id) = item.preview.module_id.as_deref() {
+                if let Err(error) = crate::registry::native_install::reject_loaded_backend(&native, id) {
+                    return Err(CommandError::import_failure("restart_required", error.message));
+                }
+            }
             crate::registry::install::install_confirmed_package(
                 kernel, &item.path, &item.preview.sha256, replace,
                 &|id| native.retire_blocking(id),

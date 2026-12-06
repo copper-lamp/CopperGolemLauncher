@@ -15,6 +15,13 @@ use crate::{
     state::KernelContext,
 };
 
+/// Largest file a module may receive through the Android scope picker.
+#[cfg(target_os = "android")]
+const MAX_SCOPE_BYTES: u64 = 64 * 1024 * 1024;
+/// The system picker can stay open for a long time; stop waiting after this.
+#[cfg(target_os = "android")]
+const SCOPE_PICK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
 fn owner(
     backends: &NativeBackends,
     kernel: &KernelContext,
@@ -80,8 +87,30 @@ pub(crate) async fn native_select_scope(
     }
     #[cfg(not(windows))]
     {
-        let _ = (module, grants);
-        Err(NativeError::new("unsupported_platform", "Native module file selection requires Windows"))
+        #[cfg(target_os = "android")]
+        {
+            // Android grants a scoped URI, never a filesystem path. Phase 1 copies
+            // one picked file into the module's own data directory and hands back
+            // that real path; directories and persistent workspaces would need a
+            // persisted SAF grant, which this host does not acquire.
+            if kind != ScopeKind::File || lifetime != ScopeLifetime::Once {
+                let _ = (module, grants);
+                return Err(NativeError::new(
+                    "unsupported_platform",
+                    "Android supports one-time file selection only",
+                ));
+            }
+            let _prompt = grants.begin_prompt()?;
+            let path = pick_android_file(&window, &kernel, &module).await?;
+            grant_operation(window, module, activation, FILESYSTEM_SELECT, move |grants, owner, authorize| {
+                grants.issue_scope(owner, path, ScopeKind::File, ScopeLifetime::Once, authorize)
+            }).await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (module, grants);
+            Err(NativeError::new("unsupported_platform", "Native module file selection requires Windows"))
+        }
     }
 }
 
@@ -122,7 +151,13 @@ pub(crate) async fn native_open_browser(
 ) -> Result<(), NativeError> {
     owner(&backends, &kernel, &window, &activation, BROWSER_OPEN)?;
     let url = validated_https(&url)?;
-    window.opener().open_url(url.as_str(), None::<&str>)
+    // Android has no window opener: the system browser must be started through
+    // the application handle, which is the only variant the platform accepts.
+    #[cfg(target_os = "android")]
+    let opener = window.app_handle().opener();
+    #[cfg(not(target_os = "android"))]
+    let opener = window.opener();
+    opener.open_url(url.as_str(), None::<&str>)
         .map_err(|_| NativeError::new("browser_open_failed", "Could not open the system browser"))
 }
 
@@ -190,6 +225,93 @@ pub(crate) async fn native_delete_credential(
         credentials::delete(&target)?;
         Ok(CredentialStatus { configured: false })
     }).await
+}
+
+/// Ask the Android system picker for one file and wait for the host inbox copy.
+///
+/// The SAF grant only lives as long as the picker, so Kotlin copies the picked
+/// document into an inbox directory; this function drains leftovers from an
+/// earlier request, opens the picker and then waits for exactly one result.
+#[cfg(target_os = "android")]
+async fn pick_android_file(
+    window: &WebviewWindow,
+    kernel: &KernelContext,
+    module: &str,
+) -> Result<std::path::PathBuf, NativeError> {
+    use tauri::Manager;
+
+    let app = window.app_handle();
+    let mut dirs = Vec::new();
+    if let Ok(dir) = app.path().app_cache_dir() {
+        dirs.push(dir.join("native-scope"));
+    }
+    let kernel_inbox = kernel.paths().cache_dir().join("native-scope");
+    if !dirs.contains(&kernel_inbox) {
+        dirs.push(kernel_inbox);
+    }
+    // A stale result from a previous request must never be granted to this one.
+    for dir in &dirs {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    app.opener().open_url("coppergolem://native-select-scope", None::<&str>)
+        .map_err(|_| NativeError::new("dialog_failed", "The Android file picker could not be opened"))?;
+    let deadline = std::time::Instant::now() + SCOPE_PICK_TIMEOUT;
+    loop {
+        for dir in &dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
+                if name.ends_with(".cancelled") {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(NativeError::new("cancelled", "File selection was cancelled"));
+                }
+                if name.ends_with(".error") {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(NativeError::new("dialog_failed", "The selected file could not be read"));
+                }
+                if name.ends_with(".partial") {
+                    continue;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                if !meta.is_file() || meta.len() > MAX_SCOPE_BYTES {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(NativeError::new("scope_unavailable", "The selected file cannot be granted"));
+                }
+                return publish_scope_file(&path, kernel, module);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(NativeError::new("dialog_failed", "The Android file picker did not return a file"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+/// Copy the picked file into the module's own data directory and return its real
+/// path: the module may only read files it owns, and the URI grant is gone once
+/// the picker closes.
+#[cfg(target_os = "android")]
+fn publish_scope_file(
+    source: &std::path::Path,
+    kernel: &KernelContext,
+    module: &str,
+) -> Result<std::path::PathBuf, NativeError> {
+    let inbox = kernel.paths().data_dir().join("module_data").join(module).join("inbox");
+    std::fs::create_dir_all(&inbox)
+        .map_err(|_| NativeError::new("scope_unavailable", "The module data directory is unavailable"))?;
+    let name = source.file_name().and_then(|value| value.to_str()).unwrap_or("file");
+    // Inbox names are `<uuid>--<display name>`; keep the part the user saw.
+    let display = name.split_once("--").map(|(_, rest)| rest).filter(|rest| !rest.is_empty()).unwrap_or(name);
+    let target = inbox.join(format!("{}-{}", uuid::Uuid::new_v4(), display));
+    std::fs::copy(source, &target)
+        .map_err(|_| NativeError::new("scope_unavailable", "The selected file could not be copied"))?;
+    let _ = std::fs::remove_file(source);
+    Ok(target)
 }
 
 async fn grant_operation<T: Send + 'static>(

@@ -52,7 +52,7 @@ const zh: Record<keyof typeof en, string> = {
 /** 失败码 → 用户可读原因。后端只返回稳定码，文案集中在这里。 */
 const failures = {
   en: {
-    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod or levipack.',
+    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod, levipack or cglm.',
     wrong_page: 'This file does not belong to the current page. Open the matching resource, native module or mod page.',
     invalid_archive: 'The file is not a valid archive and may be damaged.',
     missing_manifest: 'The archive has no manifest.json, so it cannot be recognized as game content.',
@@ -78,9 +78,10 @@ const failures = {
     expired: 'The import ticket expired. Please select the file again.',
     acknowledge_required: 'You must confirm that you trust this source before continuing.',
     android_only: 'This file type can only be imported on Android.',
+    restart_required: 'This module already ran its native backend in this launcher session. Restart the launcher before replacing, re-enabling or removing it.',
   },
   zh: {
-    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack。',
+    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack、cglm。',
     wrong_page: '该文件与当前页面不匹配，请在对应的资源、原生模块或模组页导入。',
     invalid_archive: '文件不是有效的压缩包，可能已损坏。',
     missing_manifest: '压缩包内缺少 manifest.json，无法识别为游戏资源。',
@@ -106,6 +107,7 @@ const failures = {
     expired: '导入票据已过期，请重新选择文件。',
     acknowledge_required: '需要确认信任该来源后才能继续。',
     android_only: '该文件类型只能在安卓端导入。',
+    restart_required: '该模块的原生后端已在本次启动中装载，需重启启动器后才能替换、重新启用或卸载。',
   },
 };
 

@@ -134,6 +134,15 @@ impl CommandError {
         }
     }
 
+    /// 模块失败：稳定错误码 + 已翻译的安全短句，供前端按码决定是否提示重启。
+    pub fn module_failure(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind: "module".into(),
+            message: message.into(),
+            context: errtips::ErrorContext::coded(code, "module"),
+        }
+    }
+
     pub fn from_kernel(e: &KernelError) -> Self {
         Self {
             kind: match e {
