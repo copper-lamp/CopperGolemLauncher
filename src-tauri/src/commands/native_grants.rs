@@ -153,8 +153,14 @@ pub(crate) async fn native_open_browser(
     let url = validated_https(&url)?;
     // Android has no window opener: the system browser must be started through
     // the application handle, which is the only variant the platform accepts.
+    // `app_handle` comes from the `Manager` trait, and this file deliberately does
+    // not import `Manager` at module scope (it would be unused on Windows), so
+    // bring it in here.
     #[cfg(target_os = "android")]
-    let opener = window.app_handle().opener();
+    let opener = {
+        use tauri::Manager as _;
+        window.app_handle().opener()
+    };
     #[cfg(not(target_os = "android"))]
     let opener = window.opener();
     opener.open_url(url.as_str(), None::<&str>)
