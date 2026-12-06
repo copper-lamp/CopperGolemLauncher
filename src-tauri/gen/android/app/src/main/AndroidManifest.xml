@@ -168,7 +168,8 @@
             android:screenOrientation="landscape"
             android:resizeableActivity="false"
             android:launchMode="singleTop"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation"
+            android:alwaysRetainTaskState="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation|layoutDirection|colorMode|grammaticalGender"
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.copper_core" />
 

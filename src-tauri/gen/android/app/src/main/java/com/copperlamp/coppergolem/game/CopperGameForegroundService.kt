@@ -35,13 +35,16 @@ class CopperGameForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        runCatching { createNotificationChannel() }
+        CopperGameLifecycleLog.record(this, "fgs-create")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        acquireBackgroundLocks()
-        val notification = createNotification()
+        // 这个服务与游戏同处 :game 进程：任何逃逸出去的异常都会连带杀死正在运行的游戏，
+        // 所以整段都必须在 catch 里收口，只记录不抛出。
         try {
+            acquireBackgroundLocks()
+            val notification = createNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -51,10 +54,12 @@ class CopperGameForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            CopperGameLifecycleLog.record(this, "fgs-foreground")
         } catch (error: Throwable) {
             // 前台服务起不来时不能让游戏跟着崩：释放锁并退出服务即可。
             Log.w(TAG, "无法进入前台服务状态", error)
-            releaseBackgroundLocks()
+            CopperGameLifecycleLog.record(this, "fgs-foreground-failed", error.javaClass.simpleName)
+            runCatching { releaseBackgroundLocks() }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -64,7 +69,8 @@ class CopperGameForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        releaseBackgroundLocks()
+        CopperGameLifecycleLog.record(this, "fgs-destroy")
+        runCatching { releaseBackgroundLocks() }
         super.onDestroy()
     }
 
@@ -122,13 +128,14 @@ class CopperGameForegroundService : Service() {
 
     private fun createNotification(): Notification {
         // 游戏 Activity 存在时，REORDER_TO_FRONT + SINGLE_TOP 会复用实例并触发
-        // onNewIntent，不会走 onCreate 的 handoff 校验，也就不会误退出进程。
+        // onNewIntent；实例已被系统销毁时，必须带上交接令牌，否则 onCreate 认领失败。
         val gameIntent = Intent(this, CopperGameActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,
             )
+            CopperGameSession.activeToken()?.let { putExtra(CopperGameSession.EXTRA_HANDOFF, it) }
         }
         val contentIntent = PendingIntent.getActivity(
             this,

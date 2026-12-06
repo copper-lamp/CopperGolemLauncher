@@ -2,6 +2,7 @@ package com.copperlamp.coppergolem
 
 import android.app.Application
 import android.content.Context
+import com.copperlamp.coppergolem.game.CopperGameLifecycleLog
 import com.copperlamp.coppergolem.game.CopperGameProcess
 import android.util.Log
 import com.copperlamp.coppergolem.play.CopperPlayBridge
@@ -33,7 +34,15 @@ class CopperCoreApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (CopperGameProcess.isCurrent(this)) return
+        val gameProcess = CopperGameProcess.isCurrent(this)
+        // 进程级证据：`:game` 进程每次冷启动都会留下一条，用来区分「进程被回收后重启」
+        // 与「进程一直存活」。没有 adb 时这是唯一能确认游戏是否被杀的记录。
+        CopperGameLifecycleLog.record(
+            this,
+            "process-start",
+            if (gameProcess) "process=game" else "process=launcher",
+        )
+        if (gameProcess) return
 
         // 顺序是硬约束，不能调换。
         //

@@ -41,12 +41,18 @@ class CopperGameActivity : MainActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val trace = trace()
         trace.mark("游戏 Activity onCreate 进入")
+        CopperGameLifecycleLog.record(this, "game-activity-create", "savedState=${savedInstanceState != null}")
         val prepared = CopperGameSession.claim(intent.getStringExtra(CopperGameSession.EXTRA_HANDOFF))
         if (prepared == null) {
-            trace.warning("游戏交接已失效，关闭旧 Activity，不恢复原生运行时")
+            // 绝不能在这里退出进程：同一个 :game 进程里可能已经有另一个游戏 Activity
+            // 持有会话（重复启动），也可能正有 XAL 授权回调在等待。旧实现直接
+            // exitProcess(0)，用户看到的就是「游戏退出、回到启动器」。
+            trace.warning("游戏交接不可认领，仅关闭本 Activity，保留 :game 进程")
+            CopperGameLifecycleLog.record(this, "game-activity-claim-failed")
             finish()
-            CopperGameProcess.retire(this)
+            return
         }
+        CopperGameLifecycleLog.record(this, "game-activity-claim-ok", "instance=${prepared.instance.name}")
         runtime = prepared
         // 注册早于父类初始化：授权回调可能在本界面刚可见时就到达。
         GameRedirectBridge.register(redirectHandler)
@@ -119,35 +125,55 @@ class CopperGameActivity : MainActivity() {
     override fun onResume() {
         super.onResume()
         trace().mark("游戏 Activity onResume")
+        CopperGameLifecycleLog.record(this, "game-activity-resume")
+    }
+
+    override fun onPause() {
+        CopperGameLifecycleLog.record(this, "game-activity-pause")
+        super.onPause()
+    }
+
+    override fun onStop() {
+        CopperGameLifecycleLog.record(this, "game-activity-stop")
+        super.onStop()
     }
 
     override fun onDestroy() {
-        // 游戏 Activity 结束即会话结束：撤掉回前台钩子。前台服务在原生收尾之后、
-        // 释放进程之前停止，避免收尾过程中失去优先级被 LMK 打断。
+        // 撤掉回前台钩子：本次 Activity 结束，但会话可能还要被重建的实例继续使用。
         GameRedirectBridge.unregister(redirectHandler)
-        val reason = if (isFinishing && !isChangingConfigurations) {
-            CopperGameExitRecord.Reason.NORMAL
-        } else {
-            CopperGameExitRecord.Reason.DESTROYED
-        }
+        val finishing = isFinishing && !isChangingConfigurations
+        CopperGameSession.activityDestroyed()
+        CopperGameLifecycleLog.record(
+            this,
+            "game-activity-destroy",
+            "finishing=$isFinishing changingConfigurations=$isChangingConfigurations",
+        )
         try {
             // Keep assets and storage mappings available until native teardown completes.
             super.onDestroy()
         } finally {
-            CopperGameForegroundService.stop(this)
-            val instanceName = if (::runtime.isInitialized) runtime.instance.name else "unknown"
-            CopperGameExitRecord.report(applicationContext, instanceName, reason)
-            trace().milestone("游戏 Activity onDestroy，释放独立宿主进程")
-            CopperGameProcess.retire(this)
+            if (finishing) {
+                CopperGameForegroundService.stop(this)
+                val instanceName = if (::runtime.isInitialized) runtime.instance.name else "unknown"
+                CopperGameExitRecord.report(applicationContext, instanceName, CopperGameExitRecord.Reason.NORMAL)
+                trace().milestone("游戏 Activity 结束，释放独立宿主进程")
+                CopperGameLifecycleLog.record(this, "game-process-retire", "instance=$instanceName")
+                CopperGameProcess.retire(this)
+            } else {
+                // 系统销毁（内存回收 / 配置变化）：进程与前台服务必须保留。否则授权回调
+                // 会落到没有原生运行时的冷进程，重建的 Activity 也拿不到会话。
+                trace().milestone("游戏 Activity 被系统销毁，保留 :game 进程与前台服务等待重建")
+                CopperGameLifecycleLog.record(this, "game-process-kept")
+            }
         }
     }
 
     /**
      * 把游戏任务带回前台。
      *
-     * 用 `moveTaskToFront` 而不是再次 `startActivity`：后者在 Activity 已销毁时会
-     * 重新走 `onCreate` 的 handoff 校验，拿到空 token 后直接 `finish()` 并退出进程。
-     * 任务按 baseIntent 的组件精确匹配，避免误把启动器任务拉到前台。
+     * 优先用 `moveTaskToFront`：不会重建 Activity，也就不会触发 `onCreate` 的交接认领。
+     * 任务不存在时（Activity 已被系统销毁）用当前令牌重新启动，交接认领负责判断
+     * 是否允许复用同一会话。
      */
     private fun bringToFront() {
         try {
@@ -163,12 +189,31 @@ class CopperGameActivity : MainActivity() {
                 val component = task.taskInfo?.baseIntent?.component ?: continue
                 if (component in gameComponents) {
                     task.moveToFront()
+                    CopperGameLifecycleLog.record(this, "game-task-front")
                     return
                 }
             }
-            trace().warning("回到游戏任务失败：未找到游戏任务")
+            val token = CopperGameSession.activeToken()
+            if (token == null) {
+                trace().warning("回到游戏任务失败：未找到游戏任务且没有可用交接令牌")
+                CopperGameLifecycleLog.record(this, "game-task-front-failed", "no-task-no-token")
+                return
+            }
+            CopperGameLifecycleLog.record(this, "game-task-relaunch", "token-present")
+            // 用 applicationContext：回调可能发生在 Activity 已销毁之后，绑定已失效的
+            // Activity 上下文去 startActivity 不可靠。
+            startActivity(
+                Intent(applicationContext, CopperGameActivity::class.java)
+                    .putExtra(CopperGameSession.EXTRA_HANDOFF, token)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    ),
+            )
         } catch (error: Throwable) {
             trace().warning("回到游戏任务失败: ${error.message}")
+            CopperGameLifecycleLog.record(this, "game-task-front-error", error.javaClass.simpleName)
         }
     }
 }

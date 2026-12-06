@@ -25,6 +25,7 @@ class CopperXalRedirectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val data = intent?.data
+        CopperGameLifecycleLog.record(this, "xal-redirect-received", "data=${data != null}")
         if (data == null) {
             Log.w(TAG, "授权回调缺少 data，忽略")
             finish()
@@ -36,8 +37,10 @@ class CopperXalRedirectActivity : Activity() {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             startActivity(forward)
             Log.i(TAG, "已转交 XAL 授权回调")
+            CopperGameLifecycleLog.record(this, "xal-redirect-forwarded")
         } catch (error: Throwable) {
             Log.e(TAG, "无法转交 XAL 授权回调", error)
+            CopperGameLifecycleLog.record(this, "xal-redirect-forward-failed", error.javaClass.simpleName)
         } finally {
             finish()
         }
