@@ -236,6 +236,7 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
                 // onCreate 里 UnsatisfiedLinkError 秒退，事后无从定位。
                 verifyHostContract()
                 ensureManagedDeviceKey()
+                logXalDiagnostics()
                 val game = CopperGameInstance.fromIntent(applicationContext, intent)
                 trace?.milestone("实例已解析，APK 已验证: ${game.name} (${game.versionCode})")
 
@@ -321,6 +322,80 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
         val ecdsa = Ecdsa()
         ecdsa.generateKey(expected)
         check(ecdsa.storeKeyPairAndId(this, expected)) { "无法保存游戏设备密钥" }
+    }
+
+    /**
+     * 把游戏将要读到的 XAL 凭证状态打进启动日志。
+     *
+     * 登录失败在游戏里只有一个「无法登录」或网络错误，没有任何可读原因；
+     * 而 adb 在现场往往不可用。这里在进入游戏前把「游戏实际会读到什么」
+     * 落成可复制的文本：目录清单、每张票据的 RelyingParty 与 NotAfter、
+     * MSA 令牌有效期、设备密钥 id 是否对齐。用户把启动日志发回来即可定位，
+     * 不需要抓包或连调试桥。
+     */
+    private fun logXalDiagnostics() {
+        // 纯诊断路径：任何异常都不得影响启动。
+        try {
+            logXalDiagnosticsOrThrow()
+        } catch (error: Throwable) {
+            onLog("XAL 诊断失败：${error.message}")
+        }
+    }
+
+    private fun logXalDiagnosticsOrThrow() {
+        val xalRoot = File(filesDir, "xal")
+        if (!xalRoot.isDirectory) {
+            onLog("XAL 诊断：目录不存在，游戏将使用自身登录")
+            return
+        }
+        val managed = File(xalRoot, ".copper-managed.json").isFile
+        onLog("XAL 诊断：接管=$managed 目录=${xalRoot.absolutePath}")
+        xalRoot.walk().maxDepth(2).filter { it.isFile }.forEach { file ->
+            onLog("XAL 文件：${file.relativeTo(xalRoot).path}（${file.length()} 字节）")
+        }
+        val prefs = getSharedPreferences("org.levimc.xal.crypto", MODE_PRIVATE)
+        val keyId = prefs.getString("id", "") ?: ""
+        onLog(
+            "XAL 设备密钥：id=${keyId.ifEmpty { "缺失" }} " +
+                "public=${!prefs.getString("public", "").isNullOrEmpty()} " +
+                "private=${!prefs.getString("private", "").isNullOrEmpty()}"
+        )
+        val now = System.currentTimeMillis()
+        xalRoot.walk().maxDepth(2).filter { it.isFile }.forEach { file ->
+            if (!file.name.contains(".User.") && !file.name.contains(".Msa.")) return@forEach
+            val json = try {
+                JSONObject(file.readText())
+            } catch (error: Exception) {
+                onLog("XAL 解析失败：${file.name} ${error.message}")
+                return@forEach
+            }
+            if (file.name.contains(".Msa.")) {
+                val tokens = json.optJSONArray("access_tokens")
+                val expires = tokens?.optJSONObject(0)?.optString("xal_expires", "?") ?: "?"
+                onLog("XAL MSA：user_id=${json.optString("user_id", "?")} xal_expires=$expires")
+                return@forEach
+            }
+            val tokens = json.optJSONArray("tokens")
+            if (tokens == null) {
+                onLog("XAL User：缺少 tokens 数组")
+                return@forEach
+            }
+            onLog("XAL User：deviceId=${json.optString("deviceId", "?")} 票据数=${tokens.length()}")
+            for (index in 0 until tokens.length()) {
+                val envelope = tokens.optJSONObject(index) ?: continue
+                val notAfter = envelope.optJSONObject("TokenData")?.optString("NotAfter", "?") ?: "?"
+                val expired = runCatching {
+                    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                        timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    }.parse(notAfter)?.time?.let { it <= now } ?: false
+                }.getOrDefault(false)
+                onLog(
+                    "XAL 票据：rp=${envelope.optString("RelyingParty", "?")} " +
+                        "type=${envelope.optString("IdentityType", "?")} " +
+                        "NotAfter=$notAfter${if (expired) "（已过期）" else ""}"
+                )
+            }
+        }
     }
 
     /** 读取 Manifest 中 `<application>` 上的 `android.app.lib_name`。 */

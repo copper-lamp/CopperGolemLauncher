@@ -111,6 +111,15 @@ pub fn remove_account(root: &Path, msa_user_id: &str) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 票据在导出时是否仍然可用。
+///
+/// XAL 读到过期票据不会「忽略这一条」，而是把整份 User 文件判为不可用：
+/// 游戏表现为静默登录失败，且 26.60 起会超时后直接抛网络错误，而不是像旧版本
+/// 那样一直重试。因此过期的票据必须**不写进文件**，而不是照写。
+fn ticket_is_valid(ticket: &XboxTicket, now: i64) -> bool {
+    !ticket.token.trim().is_empty() && ticket.expires_at_ms > now
+}
+
 /// 导出活动账户凭证，并刷新 `Xal.Accounts.json`。
 pub fn export(
     root: &Path,
@@ -124,6 +133,21 @@ pub fn export(
     if active.msa_user_id.trim().is_empty() {
         return Err(KernelError::Account(
             "当前账户缺少 Microsoft 账户标识，无法导出凭证".into(),
+        ));
+    }
+
+    // 导出前校验：MSA 与 Xbox Live 票据是游戏登录的最低要求，缺一不可。
+    // 过期时宁可让启动失败并给出可读原因，也不要把坏凭证写进游戏目录——
+    // 后者只会让游戏在登录阶段无声失败，用户拿不到任何线索。
+    let now = now_ms();
+    if auth.msa.access_token.trim().is_empty() || auth.msa.expires_at_ms <= now {
+        return Err(KernelError::Account(
+            "Microsoft 凭证已过期，无法导出；请重新登录账户".into(),
+        ));
+    }
+    if !ticket_is_valid(&auth.xsts_live, now) {
+        return Err(KernelError::Account(
+            "Xbox Live 票据已过期，无法导出；请重新登录账户".into(),
         ));
     }
 
@@ -141,9 +165,21 @@ pub fn export(
         &user_dir.join(format!("Xal.{XAL_TITLE_ID}.Production.Msa.{b64}.json")),
         &msa_document(auth),
     )?;
+    let user_document = user_document(auth, &active.msa_user_id, &device_id, now);
+    let written = user_document
+        .get("tokens")
+        .and_then(Value::as_array)
+        .map(|tokens| tokens.len())
+        .unwrap_or(0);
+    log::info!(
+        "[xal] 导出凭证完成：root={} msa_exp={} tokens={}",
+        root.display(),
+        auth.msa.expires_at_ms,
+        written
+    );
     write_json(
         &user_dir.join(format!("Xal.{XAL_TITLE_ID}.Production.RETAIL.User.{b64}.json")),
-        &user_document(auth, &active.msa_user_id, &device_id),
+        &user_document,
     )?;
     write_json(
         &user_dir.join("Xal.Production.RETAIL.DeviceIdentity.json"),
@@ -196,34 +232,33 @@ fn msa_document(auth: &BedrockAuth) -> Value {
     })
 }
 
-fn user_document(auth: &BedrockAuth, msa_user_id: &str, device_id: &str) -> Value {
-    let mut tokens = vec![
-        token_envelope(
-            "Xtoken",
-            "http://xboxlive.com",
-            msa_user_id,
-            &auth.xsts_live,
-        ),
-        token_envelope(
+fn user_document(auth: &BedrockAuth, msa_user_id: &str, device_id: &str, now: i64) -> Value {
+    // 只写仍然有效的票据：过期的条目会让 XAL 判定整份凭证不可用。
+    // PlayFab / Realms / 用户票据过期时直接省略，游戏会用自己的 MSA 令牌重取。
+    let mut tokens = Vec::new();
+    for (identity_type, relying_party, ticket) in [
+        ("Xtoken", "http://xboxlive.com", &auth.xsts_live),
+        (
             "Xtoken",
             "https://b980a380.minecraft.playfabapi.com/",
-            msa_user_id,
             &auth.xsts_playfab,
         ),
-        token_envelope(
+        (
             "Xtoken",
             "https://pocket.realms.minecraft.net/",
-            msa_user_id,
             &auth.xsts_realms,
         ),
-        token_envelope(
-            "Utoken",
-            "http://auth.xboxlive.com",
-            msa_user_id,
-            &auth.xbl_user,
-        ),
-    ];
-    tokens.retain(|token| token.is_object());
+        ("Utoken", "http://auth.xboxlive.com", &auth.xbl_user),
+    ] {
+        if ticket_is_valid(ticket, now) {
+            tokens.push(token_envelope(identity_type, relying_party, msa_user_id, ticket));
+        } else {
+            log::warn!(
+                "[xal] 跳过已过期票据：rp={relying_party} expires_at={}",
+                ticket.expires_at_ms
+            );
+        }
+    }
     json!({
         "deviceId": format!("{{{device_id}}}"),
         "tokens": tokens,
@@ -356,13 +391,13 @@ mod tests {
             uhs: "uhs".into(),
             xuid: Some("2535".into()),
             gamertag: Some("Steve".into()),
-            expires_at_ms: 1_700_000_000_000,
+            expires_at_ms: now_ms() + 3_600_000,
         };
         BedrockAuth {
             msa: crate::services::bedrock_auth::MsaCredentials {
                 access_token: "access".into(),
                 refresh_token: "refresh".into(),
-                expires_at_ms: 1_700_000_000_000,
+                expires_at_ms: now_ms() + 3_600_000,
                 user_id: "msa-user".into(),
             },
             xbl_user: ticket.clone(),
@@ -437,6 +472,56 @@ mod tests {
         assert!(!is_managed(&root));
         remove_account(&root, "msa-user");
         assert!(!user_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 回归：过期的 PlayFab / Realms / 用户票据不得写进 User 文件。
+    ///
+    /// XAL 读到过期条目会把整份凭证判为不可用，游戏表现为静默登录失败；
+    /// 26.60 起还会超时后直接抛网络错误。
+    #[test]
+    fn expired_optional_tickets_are_omitted() {
+        let root = std::env::temp_dir().join(format!("copper_xal_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut auth = sample_auth();
+        let expired = now_ms() - 1_000;
+        auth.xsts_playfab.expires_at_ms = expired;
+        auth.xsts_realms.expires_at_ms = expired;
+        auth.xbl_user.expires_at_ms = expired;
+        export(&root, &auth, &sample_accounts()).unwrap();
+
+        let b64 = encode_user_id("msa-user");
+        let user: Value = serde_json::from_slice(
+            &std::fs::read(
+                root.join(&b64).join(format!(
+                    "Xal.{XAL_TITLE_ID}.Production.RETAIL.User.{b64}.json"
+                )),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let tokens = user["tokens"].as_array().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0]["RelyingParty"], "http://xboxlive.com");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 回归：MSA 或 Xbox Live 票据过期时必须拒绝导出，而不是写坏凭证。
+    #[test]
+    fn expired_required_credentials_abort_export() {
+        let root = std::env::temp_dir().join(format!("copper_xal_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut auth = sample_auth();
+        auth.msa.expires_at_ms = now_ms() - 1_000;
+        assert!(export(&root, &auth, &sample_accounts()).is_err());
+
+        let mut auth = sample_auth();
+        auth.xsts_live.expires_at_ms = now_ms() - 1_000;
+        assert!(export(&root, &auth, &sample_accounts()).is_err());
+
+        // 拒绝导出时不得留下「标记为受管但凭证缺失」的组合。
+        assert!(!is_managed(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

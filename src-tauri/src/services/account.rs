@@ -750,9 +750,14 @@ impl AccountService {
 
         // 游戏启动后会用自己的 XAL 刷新并改写 Msa 文件；不先回读就会用旧令牌
         // 覆盖掉新令牌，下一次刷新必然失败。
+        //
+        // 回读到新 refresh_token 时必须连带作废本地 access_token：游戏轮换令牌
+        // 说明它已经换过一张 access_token，我们手里这张随时可能被吊销。留着它
+        // 会让 `needs_refresh` 判定为「无需刷新」，把一张坏令牌写进 XAL 文件。
         if let Some(rotated) = xal_export::read_back_refresh_token(&root, &msa_user_id) {
             if rotated != auth.msa.refresh_token {
                 auth.msa.refresh_token = rotated.clone();
+                auth.msa.expires_at_ms = 0;
                 self.store_auth(&account.id, &auth)?;
                 self.persist_msa_tokens(&account.id, &auth)?;
             }
