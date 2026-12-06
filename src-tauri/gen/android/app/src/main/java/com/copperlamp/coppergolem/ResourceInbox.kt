@@ -12,6 +12,9 @@ import java.util.concurrent.Executors
 /** 只接受这五种资源；其它类型明确报 unsupported_type。 */
 private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mcmod", "levipack")
 
+/** 文件名里不允许出现在磁盘上的字符（路径分隔符、控制字符等）。 */
+private val UNSAFE_NAME = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
+
 /** 收件箱失败：code 是稳定错误码，detail 只能是无路径的短句。 */
 private class InboxFailure(val code: String, val detail: String) : Exception(detail)
 
@@ -52,6 +55,7 @@ object ResourceInbox {
         val app = activity.applicationContext
         // Copy while the Activity's temporary read grant is live; no persisted grant is acquired.
         executor.execute {
+            // 目录与 Rust 侧 `app.path().app_cache_dir()`（即 getCacheDir()）保持一致。
             val inbox = File(app.cacheDir, "global-import").apply { mkdirs() }
             val deadline = System.currentTimeMillis() - 1_800_000L
             // 过期清理同时覆盖 .partial / .error / .cancelled，避免失败标记堆积。
@@ -60,13 +64,19 @@ object ResourceInbox {
                 var partial: File? = null
                 var filename: String? = null
                 try {
-                    if (uri.scheme != "content") throw InboxFailure("unsupported_type", "只支持从系统文件选择器选择文件")
-                    filename = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (uri.scheme != "content" && uri.scheme != "file") {
+                        throw InboxFailure("unsupported_type", "只支持从系统文件选择器或文件管理器打开文件")
+                    }
+                    val queried = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
                     }
-                    val displayName = filename
+                    val displayName = queried ?: uri.lastPathSegment
+                    filename = displayName
                     if (displayName.isNullOrBlank()) throw InboxFailure("missing_filename", "无法读取文件名")
-                    val extension = displayName.substringAfterLast('.', "").lowercase()
+                    // 落盘名 = `<uuid>--<原始文件名>`：既避免同名覆盖，又让 Rust 能还原用户看到的名字。
+                    val safeName = UNSAFE_NAME.replace(displayName, "_").trim()
+                    if (safeName.isEmpty()) throw InboxFailure("missing_filename", "无法读取文件名")
+                    val extension = safeName.substringAfterLast('.', "").lowercase()
                     if (extension !in ACCEPTED_EXTENSIONS) {
                         throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mcmod / levipack")
                     }
@@ -74,7 +84,7 @@ object ResourceInbox {
                         throw InboxFailure("queue_full", "待导入文件过多，请先完成或取消现有导入")
                     }
                     val id = UUID.randomUUID().toString()
-                    val target = File(inbox, "$id.$extension")
+                    val target = File(inbox, "$id--$safeName")
                     val staging = File(inbox, "$id.partial")
                     partial = staging
                     app.contentResolver.openInputStream(uri).use { input ->

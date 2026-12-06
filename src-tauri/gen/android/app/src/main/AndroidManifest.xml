@@ -111,6 +111,8 @@
                 <data android:pathPattern=".*\\.cglm" />
                 <data android:pathPattern=".*\\.cgl" />
                 <data android:pathPattern=".*\\.bepack" />
+                <data android:pathPattern=".*\\.mcmod" />
+                <data android:pathPattern=".*\\.levipack" />
             </intent-filter>
             
             <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->

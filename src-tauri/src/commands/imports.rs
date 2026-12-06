@@ -205,14 +205,33 @@ fn inspect(path: &Path, cache: &Path) -> Result<Ticket, InspectError> {
     if !metadata.is_file() { return Err(InspectError::code("read_failed")); }
     if metadata.len() > MAX_IMPORT_BYTES { return Err(InspectError::code("size_exceeded")); }
     let extension = extension_of(path);
+    let filename = display_name(path);
     let work = cache.join(format!("import-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&work).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
-    let result = inspect_into(path, &work, &extension);
+    let result = inspect_into(path, &work, &extension, &filename);
     if result.is_err() { let _ = std::fs::remove_dir_all(&work); } result
 }
 
-fn inspect_into(path: &Path, work: &Path, extension: &str) -> Result<Ticket, InspectError> {
+/// 安卓收件箱用 `<uuid>--<原始文件名>` 落盘，避免同名覆盖同时保留用户可见的名字。
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.chars().enumerate().all(|(index, ch)| match index {
+            8 | 13 | 18 | 23 => ch == '-',
+            _ => ch.is_ascii_hexdigit(),
+        })
+}
+
+/// 展示用文件名：剥离收件箱的 UUID 前缀，其余平台原样返回。
+fn display_name(path: &Path) -> String {
+    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("resource");
+    if let Some((prefix, rest)) = name.split_once("--") {
+        if is_uuid(prefix) && !rest.is_empty() { return rest.to_string(); }
+    }
+    name.to_string()
+}
+
+fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Result<Ticket, InspectError> {
     use std::io::{Read, Write};
-    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("resource").to_owned();
+    let filename = filename.to_owned();
     let snapshot = work.join(format!("snapshot.{extension}"));
     let mut input = std::fs::File::open(path).map_err(|e| InspectError::kernel(e.into(), "read_failed"))?;
     let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&snapshot).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
@@ -232,7 +251,7 @@ fn inspect_into(path: &Path, work: &Path, extension: &str) -> Result<Ticket, Ins
     }
     if extension == "levipack" {
         // `.levipack` 只作为安卓原生模块导入入口；桌面没有对应的加载器。
-        if !cfg!(target_os = "android") { return Err(InspectError::code("unsupported_type")); }
+        if !cfg!(target_os = "android") { return Err(InspectError::code("android_only")); }
         return inspect_android_module(&snapshot, work, &filename, sha256, ticket, true);
     }
     let fallback = match extension {
@@ -313,6 +332,15 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn inbox_names_restore_the_original_filename() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let inbox = Path::new("cache").join(format!("{id}--My Pack.mcpack"));
+        assert_eq!(display_name(&inbox), "My Pack.mcpack");
+        assert_eq!(display_name(Path::new("plain.mcpack")), "plain.mcpack");
+        // 普通文件名里的 `--` 不能被当成收件箱前缀剥离。
+        assert_eq!(display_name(Path::new("a--b.mcpack")), "a--b.mcpack");
+    }
+    #[test]
     fn inspected_snapshot_survives_source_change_and_unknown_zip_is_rejected() {
         let root = std::env::temp_dir().join(format!("import-ticket-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -344,7 +372,7 @@ fn enqueue(app: &tauri::AppHandle, kernel: &KernelContext, paths: Vec<PathBuf>) 
         MAX_TICKETS.saturating_sub(tickets.len())
     };
     for path in paths {
-        let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_owned();
+        let filename = display_name(&path);
         if capacity == 0 {
             scan.failures.push(ImportFailure::new(filename, "queue_full", None));
             continue;
@@ -393,13 +421,32 @@ pub fn imports_drop(app: tauri::AppHandle, kernel: State<'_, KernelContext>, pat
     Ok(enqueue(&app, kernel.inner(), paths.into_iter().map(PathBuf::from).collect()))
 }
 
+/// 安卓收件箱目录。
+///
+/// Kotlin 写入 `Context.getCacheDir()/global-import`，对应 Tauri 的
+/// `app_cache_dir()`；内核自己的 `cache_dir` 在安卓下是 `<dataDir>/files/cache`，
+/// **两者不是同一个目录**。只扫内核缓存会让两端永远看不到同一批文件，
+/// 用户侧表现为「一直读取中 / 外部打开毫无反应」。这里同时扫描两个目录，
+/// 兼容历史落盘位置。
+#[cfg(target_os = "android")]
+fn android_inbox_dirs(app: &tauri::AppHandle, kernel: &KernelContext) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(dir) = app.path().app_cache_dir() {
+        dirs.push(dir.join("global-import"));
+    }
+    let kernel_inbox = kernel.paths().cache_dir().join("global-import");
+    if !dirs.contains(&kernel_inbox) { dirs.push(kernel_inbox); }
+    dirs
+}
+
 /// 读取安卓 SAF 收件箱：成功文件、结构化失败项与取消标记都在这里汇合。
 #[cfg(target_os = "android")]
-fn take_android_inbox(kernel: &KernelContext, paths: &mut Vec<PathBuf>) -> (Vec<ImportFailure>, bool) {
-    let inbox = kernel.paths().cache_dir().join("global-import");
+fn take_android_inbox(app: &tauri::AppHandle, kernel: &KernelContext) -> (Vec<PathBuf>, Vec<ImportFailure>, bool) {
+    let mut accepted_paths = Vec::new();
     let mut failures = Vec::new();
     let mut cancelled = false;
-    if let Ok(entries) = std::fs::read_dir(&inbox) {
+    for inbox in android_inbox_dirs(app, kernel) {
+        let Ok(entries) = std::fs::read_dir(&inbox) else { continue };
         for entry in entries.flatten().take(96) {
             let path = entry.path();
             match extension_of(&path).as_str() {
@@ -407,12 +454,12 @@ fn take_android_inbox(kernel: &KernelContext, paths: &mut Vec<PathBuf>) -> (Vec<
                 "cancelled" => { cancelled = true; let _ = std::fs::remove_file(&path); }
                 // 复制中的文件：等 Kotlin 完成后重命名，下一轮再处理。
                 "partial" => {}
-                _ if accepted(&path) => paths.push(path),
+                _ if accepted(&path) => accepted_paths.push(path),
                 _ => {}
             }
         }
     }
-    (failures, cancelled)
+    (accepted_paths, failures, cancelled)
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -442,16 +489,16 @@ fn read_failure_file(path: &Path) -> ImportFailure {
 pub fn imports_pending(app: tauri::AppHandle, kernel: State<'_, KernelContext>) -> CommandResult<ImportScan> {
     let paths = std::mem::take(&mut *app.state::<ImportCoordinator>().pending.lock());
     #[cfg(target_os = "android")]
-    let mut paths = paths;
-    #[cfg(target_os = "android")]
     {
-        let inbox = kernel.paths().cache_dir().join("global-import");
-        let (mut failures, cancelled) = take_android_inbox(kernel.inner(), &mut paths);
-        let mut scan = enqueue(&app, kernel.inner(), paths.clone());
+        let (inbox_paths, mut failures, cancelled) = take_android_inbox(&app, kernel.inner());
+        let mut pending = paths;
+        pending.extend(inbox_paths.iter().cloned());
+        let mut scan = enqueue(&app, kernel.inner(), pending);
         scan.cancelled = cancelled;
         failures.append(&mut scan.failures);
         scan.failures = failures;
-        for path in paths { if path.starts_with(&inbox) { let _ = std::fs::remove_file(path); } }
+        // 收件箱文件已复制进票据工作目录，原件必须清掉，否则会被重复预检。
+        for path in inbox_paths { let _ = std::fs::remove_file(path); }
         return Ok(scan);
     }
     #[cfg(not(target_os = "android"))]

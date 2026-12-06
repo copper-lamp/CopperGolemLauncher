@@ -77,6 +77,7 @@ const failures = {
     missing_filename: 'The file name cannot be read.',
     expired: 'The import ticket expired. Please select the file again.',
     acknowledge_required: 'You must confirm that you trust this source before continuing.',
+    android_only: 'This file type can only be imported on Android.',
   },
   zh: {
     unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack。',
@@ -104,6 +105,7 @@ const failures = {
     missing_filename: '无法读取文件名。',
     expired: '导入票据已过期，请重新选择文件。',
     acknowledge_required: '需要确认信任该来源后才能继续。',
+    android_only: '该文件类型只能在安卓端导入。',
   },
 };
 
