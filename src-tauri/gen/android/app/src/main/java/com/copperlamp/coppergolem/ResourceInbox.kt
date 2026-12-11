@@ -51,6 +51,7 @@ object ResourceInbox {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(uris::addAll)
         }
         intent.clipData?.let { clip -> for (i in 0 until minOf(clip.itemCount, 32)) clip.getItemAt(i).uri?.let(uris::add) }
+        uris.removeAll { it.scheme.equals("coppergolem", ignoreCase = true) }
         if (uris.isEmpty()) return
         val app = activity.applicationContext
         // Copy while the Activity's temporary read grant is live; no persisted grant is acquired.

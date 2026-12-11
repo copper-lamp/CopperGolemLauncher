@@ -41,23 +41,29 @@ class MainActivity : TauriActivity() {
         CopperGameHostBridge.attach(this)
         // 原生库此时已由 TauriActivity 加载；把系统/Wi-Fi 代理推给内核。
         CopperNetworkBridge.publishSystemProxy()
-        if (savedInstanceState == null) handleGameIntent(intent)
-        handleResourceIntent(intent)
+        if (savedInstanceState == null) dispatchLauncherIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleGameIntent(intent)
-        handleResourceIntent(intent)
+        dispatchLauncherIntent(intent)
     }
 
-    private fun handleResourceIntent(intent: Intent?) {
-        val data = intent?.data
-        if (data?.scheme == "coppergolem" && data.host == "import-resource") {
-            ResourceInbox.pick(this)
-        } else if (data?.scheme == "coppergolem" && data.host == DEEP_LINK_HOST_NATIVE_SCOPE) {
-            NativeScopeInbox.pick(this)
-        } else ResourceInbox.receive(this, intent)
+    /** Internal commands are not file imports, even when delivered with ACTION_VIEW. */
+    private fun dispatchLauncherIntent(intent: Intent?) {
+        if (intent == null) return
+        val data = intent.data
+        if (data?.scheme.equals("coppergolem", ignoreCase = true)) {
+            when (data?.host) {
+                "import-resource" -> ResourceInbox.pick(this)
+                DEEP_LINK_HOST_NATIVE_SCOPE -> NativeScopeInbox.pick(this)
+                DEEP_LINK_HOST, DEEP_LINK_HOST_IMPORT -> handleGameIntent(intent)
+            }
+        } else if (intent.action == ACTION_PREPARE_GAME) {
+            handleGameIntent(intent)
+        } else {
+            ResourceInbox.receive(this, intent)
+        }
     }
 
     @Deprecated("Activity result bridge retained for native SAF picker")
@@ -91,7 +97,7 @@ class MainActivity : TauriActivity() {
     private fun handleGameIntent(intent: Intent?) {
         if (intent == null) return
         val data = intent.data
-        if (data?.scheme == "coppergolem" && data.host == DEEP_LINK_HOST_IMPORT) {
+        if (data?.scheme.equals("coppergolem", ignoreCase = true) && data?.host == DEEP_LINK_HOST_IMPORT) {
             startActivity(
                 Intent(this, CopperApkPickerActivity::class.java).putExtra(
                     CopperApkPickerActivity.EXTRA_REQUEST_ID,
@@ -104,7 +110,7 @@ class MainActivity : TauriActivity() {
         val instance = when {
             intent.action == ACTION_PREPARE_GAME ->
                 intent.getStringExtra(CopperGameInstance.EXTRA_INSTANCE)
-            data?.scheme == "coppergolem" && data.host == DEEP_LINK_HOST ->
+            data?.scheme.equals("coppergolem", ignoreCase = true) && data?.host == DEEP_LINK_HOST ->
                 data.getQueryParameter("instance_name")
             else -> null
         } ?: return

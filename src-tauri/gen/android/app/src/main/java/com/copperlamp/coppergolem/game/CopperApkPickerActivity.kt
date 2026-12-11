@@ -16,7 +16,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.UUID
+import java.util.zip.ZipFile
 import java.util.concurrent.Executors
 
 /**
@@ -57,12 +57,9 @@ class CopperApkPickerActivity : Activity() {
         }
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            // MCBE 官方包是单个 APK；.apks 打包在部分文件管理器里报 zip。
+            // SAF providers can label APKs as ZIP, generic binary, or a vendor MIME.
+            // Validate the selected archive ourselves instead of filtering on metadata.
             type = "*/*"
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
-                arrayOf(MIME_APK, MIME_APKS, "application/zip", "application/octet-stream")
-            )
         }
         try {
             pruneTransactions()
@@ -97,13 +94,13 @@ class CopperApkPickerActivity : Activity() {
      */
     private fun writeOffMainThread(uri: Uri) {
         if (!writing.compareAndSet(false, true)) return
-        val displayName = queryDisplayName(uri)
         executor.execute {
             val outcome = runCatching {
-                val target = writeToTransaction(uri, displayName)
+                val displayName = queryDisplayName(uri)
+                val target = writeToTransaction(uri)
                 // 解包与读图标是纯计算（.apks 还要先解出 base.apk），必须留在后台线程：
                 // 放到 UI 线程会让大包在「复制完成」之后再卡住界面好几秒。
-                val base = baseApkFor(target.absolutePath, displayName)
+                val base = baseApkFor(target)
                 importSummary(target.absolutePath, displayName, base)
             }
             runOnUiThread {
@@ -182,14 +179,11 @@ class CopperApkPickerActivity : Activity() {
      * 每块（1MB）检查一次取消标记，并按固定间隔把进度写进快照文件：
      * 前端轮询 `android_apk_pick_progress` 就能在不改动 SAF 流程的前提下看到复制进度。
      */
-    private fun writeToTransaction(uri: Uri, displayName: String): File {
+    private fun writeToTransaction(uri: Uri): File {
         val transaction = transactionRoot() ?: throw IOException("导入事务目标无效")
         if (!transaction.isDirectory) throw IOException("导入事务目录不存在: $transaction")
         if (transaction.list()?.isNotEmpty() == true) throw IOException("导入事务目录非空")
-        val extension = displayName.substringAfterLast('.', "apk").lowercase()
-            .takeIf { it.length in 2..8 && it.all(Char::isLetterOrDigit) }
-            ?: "apk"
-        val target = File(transaction, "source.$extension")
+        val staging = File(transaction, "source.partial")
         val total = queryDisplaySize(uri)
         val progress = progressFile()
 
@@ -197,7 +191,7 @@ class CopperApkPickerActivity : Activity() {
             ?: throw IOException("无法读取所选文件（可能缺少授权）")
         try {
             input.use { source ->
-                FileOutputStream(target).use { output ->
+                FileOutputStream(staging).use { output ->
                     val buffer = ByteArray(1024 * 1024)
                     var written = 0L
                     var lastReport = 0L
@@ -220,11 +214,15 @@ class CopperApkPickerActivity : Activity() {
                     writeProgress(progress, written, if (total > 0L) total else written)
                 }
             }
+            if (isCancelled()) throw CancelledException(CANCELLED)
+            val extension = CopperApkArchive.extension(staging)
+            val target = File(transaction, "source.$extension")
+            if (!staging.renameTo(target)) throw IOException("无法完成导入暂存")
+            return target
         } catch (error: Throwable) {
             transaction.deleteRecursively()
             throw error
         }
-        return target
     }
 
     /** 后台线程算好的导入摘要；主线程拿到后只负责投递结果文件。 */
@@ -240,22 +238,17 @@ class CopperApkPickerActivity : Activity() {
      *
      * 每次导入只解一次，图标与版本号共用同一份，避免重复解大包。
      */
-    private fun baseApkFor(path: String, displayName: String): File? {
-        if (!displayName.endsWith(".apks", ignoreCase = true)) return File(path)
+    private fun baseApkFor(archive: File): File {
+        if (archive.extension == "apk") return archive
         val temp = File(cacheDir, "apk-base-$requestId.apk")
-        if (temp.isFile && temp.length() > 0L) return temp
-        val zip = java.util.zip.ZipFile(path)
-        try {
-            val entry = zip.getEntry("base.apk") ?: return null
+        ZipFile(archive).use { zip ->
+            val entry = CopperApkArchive.baseEntry(zip) ?: throw IOException("APKS 缺少 base.apk")
             zip.getInputStream(entry).use { input -> temp.outputStream().use(input::copyTo) }
-        } finally {
-            zip.close()
         }
         return temp
     }
 
-    private fun importSummary(path: String, displayName: String, base: File?): ImportSummary {
-        if (base == null) return ImportSummary(path, displayName, null, null)
+    private fun importSummary(path: String, displayName: String, base: File): ImportSummary {
         val versionName = runCatching {
             @Suppress("DEPRECATION")
             packageManager.getPackageArchiveInfo(base.absolutePath, 0)?.versionName
@@ -400,7 +393,5 @@ class CopperApkPickerActivity : Activity() {
         /** 与 Rust `platform::android::APK_PICK_CANCEL_FILE` 对应。 */
         const val CANCEL_FILE = "apk_pick_cancel.json"
         const val CANCELLED = "用户取消了选择"
-        const val MIME_APK = "application/vnd.android.package-archive"
-        const val MIME_APKS = "application/vnd.android.package-archive-multiple"
     }
 }
