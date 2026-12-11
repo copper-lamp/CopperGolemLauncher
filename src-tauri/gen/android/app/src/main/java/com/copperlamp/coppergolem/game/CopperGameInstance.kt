@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -62,20 +63,40 @@ data class CopperGameInstance(
             listener.onLog("原生模组加载已关闭，跳过 ${nativeModules.size} 个模组")
             return
         }
+
+        // A module may target a specific Minecraft build range. Incompatible
+        // entries are skipped (never loaded) and reported in the prepare log so
+        // the user can see why a mod did not appear in the panel.
+        val (compatible, incompatible) = nativeModules.partition { module ->
+            module.minecraftVersions.isBlank() || MinecraftVersionSpec.matches(versionCode, module.minecraftVersions)
+        }
+        for (module in incompatible) {
+            listener.onLog(
+                "跳过不兼容模组 ${module.dir.name}: 需要 Minecraft ${module.minecraftVersions}，当前 $versionCode"
+            )
+        }
+        if (compatible.isEmpty()) {
+            listener.onLog("没有与 Minecraft $versionCode 兼容的原生模组")
+            return
+        }
         check(CopperPreloaderBridge.ensureLoaded()) {
             "缺少原生模组加载器（Preloader），无法加载已启用的原生模组。请重新安装包含该组件的启动器，或在设置中关闭原生模组。"
         }
         val rulesPath = signatureRules(versionCode)
         CopperPreloaderBridge.configureSignatureRules(rulesPath, versionCode)
-        listener.onLog("Preloader 已就绪，开始加载 ${nativeModules.size} 个原生模组")
+        listener.onLog("Preloader 已就绪，开始加载 ${compatible.size} 个原生模组")
 
         val cacheRoot = File(root, "cache/native-mods")
-        for (module in nativeModules) {
+        for (module in compatible) {
             val cachedLibrary = stageModuleLibrary(module, cacheRoot)
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
-            System.load(cachedLibrary.absolutePath)
-            check(CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, module.dir.absolutePath)) {
-                "原生模组 ${module.dir.name} 加载失败"
+            try {
+                System.load(cachedLibrary.absolutePath)
+                if (!CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, module.dir.absolutePath)) {
+                    listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
+                }
+            } catch (error: Throwable) {
+                listener.onLog("模组 ${module.dir.name} 加载异常，已跳过: ${error.message}")
             }
         }
         CopperPreloaderBridge.enableLoadedMods()
@@ -84,7 +105,9 @@ data class CopperGameInstance(
 
     private data class NativeModule(
         val dir: File,
-        val entry: String
+        val entry: String,
+        /** Raw `minecraft_versions` declaration, empty when the mod is universal. */
+        val minecraftVersions: String
     )
 
     private fun readNativeModule(moduleDir: File): NativeModule? {
@@ -104,6 +127,7 @@ data class CopperGameInstance(
         require(entry.isNotEmpty() && entry.endsWith(".so", ignoreCase = true)) {
             "模组 ${moduleDir.name} 的 entry 必须是 .so 文件"
         }
+        val minecraftVersions = readMinecraftVersions(manifest)
         val canonicalModule = moduleDir.canonicalFile
         var cursor = canonicalModule
         for (part in entry.replace('\\', '/').split('/')) {
@@ -115,7 +139,24 @@ data class CopperGameInstance(
         require(canonicalEntry.path.startsWith(modulePath) && canonicalEntry.isFile) {
             "模组 ${moduleDir.name} 的 entry 非法或不在模组目录内: $entry"
         }
-        return NativeModule(canonicalModule, entry)
+        return NativeModule(canonicalModule, entry, minecraftVersions)
+    }
+
+    /**
+     * Reads `minecraft_versions`, accepting either a single string or an array.
+     * Array entries are joined with commas, which [MinecraftVersionSpec] treats
+     * as alternatives.
+     */
+    private fun readMinecraftVersions(manifest: JSONObject): String {
+        val value = manifest.opt("minecraft_versions") ?: return ""
+        return when (value) {
+            is JSONArray -> (0 until value.length())
+                .mapNotNull { index -> value.optString(index, "").trim().takeIf { it.isNotEmpty() } }
+                .joinToString(",")
+            is String -> value.trim()
+            JSONObject.NULL -> ""
+            else -> value.toString().trim()
+        }
     }
 
     /**
@@ -311,3 +352,77 @@ data class VersionFileMeta(
     val packageDir: String,
     val libCacheDir: String
 )
+
+/**
+ * Minecraft version matcher for `minecraft_versions` in a preload-native mod
+ * manifest.
+ *
+ * Supported syntax:
+ * - comparators: `>=1.21.0`, `>`, `<=`, `<`, `=`, `==`;
+ * - wildcards: `1.21.x`, `1.21.*` (prefix match);
+ * - alternatives separated by `,` or `;`;
+ * - conjunctions separated by whitespace, e.g. `>=1.21.0 <1.22.0`.
+ *
+ * A blank spec means "universal". Missing components count as zero, so
+ * `1.21` equals `1.21.0`.
+ */
+private object MinecraftVersionSpec {
+    fun matches(current: String, spec: String): Boolean {
+        if (spec.isBlank()) return true
+        val alternatives = spec.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        if (alternatives.isEmpty()) return true
+        return alternatives.any { alternative ->
+            alternative.split(Regex("\\s+")).filter { it.isNotEmpty() }.all { term -> matchesTerm(current, term) }
+        }
+    }
+
+    private fun matchesTerm(current: String, term: String): Boolean {
+        val match = Regex("^(>=|<=|>|<|==|=)?\\s*(.+)$").find(term.trim()) ?: return false
+        val operator = match.groupValues[1]
+        val raw = match.groupValues[2].trim()
+        if (raw.isEmpty()) return false
+        if (raw.contains('*') || raw.contains('x', ignoreCase = true)) {
+            return matchesWildcard(current, raw)
+        }
+        val target = parseVersion(raw) ?: return false
+        val actual = parseVersion(current) ?: return false
+        val comparison = compare(actual, target)
+        return when (operator) {
+            ">=" -> comparison >= 0
+            "<=" -> comparison <= 0
+            ">" -> comparison > 0
+            "<" -> comparison < 0
+            else -> comparison == 0
+        }
+    }
+
+    private fun matchesWildcard(current: String, raw: String): Boolean {
+        val expected = raw.split('.')
+        val actual = current.split('.')
+        for (index in expected.indices) {
+            val part = expected[index].trim()
+            if (part == "*" || part.equals("x", ignoreCase = true)) return true
+            if (index >= actual.size) return false
+            val expectedValue = part.toIntOrNull() ?: return false
+            val actualValue = actual[index].trim().toIntOrNull() ?: return false
+            if (expectedValue != actualValue) return false
+        }
+        return true
+    }
+
+    private fun parseVersion(value: String): List<Int>? {
+        val core = value.trim().substringBefore('-').substringBefore('+')
+        if (core.isEmpty()) return null
+        return core.split('.').map { part -> part.trim().toIntOrNull() ?: return null }
+    }
+
+    private fun compare(left: List<Int>, right: List<Int>): Int {
+        val size = maxOf(left.size, right.size)
+        for (index in 0 until size) {
+            val a = left.getOrElse(index) { 0 }
+            val b = right.getOrElse(index) { 0 }
+            if (a != b) return a.compareTo(b)
+        }
+        return 0
+    }
+}

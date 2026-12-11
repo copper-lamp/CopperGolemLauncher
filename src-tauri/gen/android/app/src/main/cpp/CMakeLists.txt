@@ -41,3 +41,32 @@ add_subdirectory(
 # shares the same visibility settings and static dependencies.
 target_sources(preloader PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/preloader_jni.cpp")
+
+# In-game mod panel. Appended to the same target so it links against EGL,
+# GLESv3, GlossHook, lunasvg and the public runtime headers without rebuilding
+# any of them.
+set(COPPER_PANEL_SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelAtlas.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelBatch.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelConfigView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelGl.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelGlass.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelHudEditorView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelHudLayer.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelInput.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelJni.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelJson.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelLog.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelModulesView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelPrefs.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelRegistry.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelSettingsView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelShell.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelTheme.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelTypes.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelUi.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/OverlayHost.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/panel/panel_jni.cpp")
+
+target_sources(preloader PRIVATE ${COPPER_PANEL_SOURCES})
+target_include_directories(preloader PRIVATE "${CMAKE_CURRENT_LIST_DIR}/panel")

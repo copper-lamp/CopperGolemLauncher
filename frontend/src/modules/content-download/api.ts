@@ -366,6 +366,7 @@ export interface PackInstallReport {
   version: string;
   installed: number;
   failed: PackFailedItem[];
+  warnings: PackFailedItem[];
 }
 
 /** 安装弹窗的预览请求。 */
@@ -431,6 +432,7 @@ export interface InstancePackSummary {
   loader?: string | null;
   resources: BepackResourceState[];
   failed: BepackFailure[];
+  warnings: BepackFailure[];
   disabled: BepackDisabled[];
 }
 

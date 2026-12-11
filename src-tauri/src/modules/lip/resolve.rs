@@ -11,7 +11,7 @@ use super::manifest::Entry;
 use super::range::VersionRange;
 use super::remote::{RemoteClient, RemotePackage};
 use super::source::{GitRef, PackageSource, Source};
-use super::{Cancel, Environment, InstalledPackage, LipError, State};
+use super::{Cancel, ClientVariantReplacement, Environment, InstalledPackage, LipError, State};
 
 /// 一个待安装的包（已带解析结果）。
 pub struct InstallItem {
@@ -64,7 +64,7 @@ impl Plan {
 /// dependencies=false 时只安装请求里点名的包：不展开依赖闭包、不把状态里其它
 /// 显式包当成根重新求解、也不卸载它们。内容下载「装这个模组」走这条路径——
 /// 用户点一个模组就只该拿到该模组的文件，而不是顺带重装 LeviLamina 的运行时依赖。
-pub async fn plan_install(
+pub(super) async fn plan_install(
     client: &RemoteClient,
     environment: &Environment,
     state: &State,
@@ -73,32 +73,49 @@ pub async fn plan_install(
     dependencies: bool,
     cancel: &Cancel,
     sink: &super::Sink,
+    replacement: Option<&ClientVariantReplacement<'_>>,
 ) -> Result<Plan, LipError> {
     let installed: HashMap<String, InstalledPackage> =
         state.packages.iter().map(|package| (identity(&package.manifest.id, &package.variant).to_ascii_lowercase(), package.clone())).collect();
 
     // 请求集：本次显式请求 + 状态里其它显式包（install 不应顺手删掉它们）。
-    let mut roots: Vec<PackageSource> = requests.to_vec();
+    let mut roots: Vec<_> = requests.iter().map(|source| {
+        let key = match replacement {
+            Some(target) => identity(target.id, &source.variant).to_ascii_lowercase(),
+            None => request_key(source),
+        };
+        (key, source.clone())
+    }).collect();
+    let explicit_requests: HashSet<_> = roots.iter().map(|(key, _)| key.clone()).collect();
+    let installed_alias = installed_client_alias(state, environment);
+    let client_alias = match replacement {
+        Some(target) if target.variant.is_empty() => Some(target.id),
+        Some(_) => None,
+        None if !explicit_requests.contains(&identity(super::CLIENT_LOADER_ID, "client").to_ascii_lowercase()) => installed_alias,
+        None => None,
+    };
     for package in state.packages.iter().filter(|_| dependencies) {
         if !package.explicit {
             continue;
         }
-        let Ok(source) = PackageSource::parse(&package.source_ref) else { continue };
-        if requests.iter().any(|request| request.identity() == source.identity()) {
+        let key = identity(&package.manifest.id, &package.variant).to_ascii_lowercase();
+        if explicit_requests.contains(&key) || replacement.is_some_and(|target| target.replaces(package)) {
             continue;
         }
-        roots.push(source);
+        let Ok(source) = PackageSource::parse(&package.source_ref) else { continue };
+        roots.push((key, source));
     }
     if roots.is_empty() {
         return Ok(Plan { installs: Vec::new(), removals: Vec::new(), kept: Vec::new() });
     }
 
     let mut requirements: BTreeMap<String, Requirement> = BTreeMap::new();
-    for source in &roots {
-        let key = source.identity();
-        let entry = requirements.entry(key).or_insert_with(|| Requirement { source: source.clone(), explicit: true, ranges: BTreeSet::new() });
+    for (key, source) in &roots {
+        let entry = requirements.entry(key.clone()).or_insert_with(|| Requirement { source: source.clone(), explicit: true, ranges: BTreeSet::new() });
         entry.explicit = true;
-        if let Some(GitRef::Version(version)) = &source.reference {
+        if let Some(target) = replacement.filter(|_| explicit_requests.contains(key)) {
+            entry.ranges.insert(("(requested)".into(), format!("={}", target.version)));
+        } else if let Some(GitRef::Version(version)) = &source.reference {
             entry.ranges.insert(("(requested)".into(), version.to_string()));
         }
     }
@@ -117,9 +134,9 @@ pub async fn plan_install(
             for (dependant, deps) in snapshot {
                 for (key, range) in deps {
                     let (id, variant) = super::manifest::split_dependency(&key);
-                    let dep_identity = identity(id, variant);
-                    let dep_key = dep_identity.to_ascii_lowercase();
-                    let source = source_for(id, variant, &dep_key, &requirements, &installed)?;
+                    let dep_key = dependency_key(id, variant, client_alias);
+                    let (_, effective_variant) = super::manifest::split_dependency(&dep_key);
+                    let source = source_for(id, effective_variant, &dep_key, &requirements, &installed)?;
                     let entry = requirements.entry(dep_key).or_insert_with(|| Requirement {
                         source: source.clone(),
                         explicit: false,
@@ -176,13 +193,25 @@ pub async fn plan_install(
         if let Some(selection) = selections.get(&key) {
             for dep in selection.entry.deps.keys() {
                 let (id, variant) = super::manifest::split_dependency(dep);
-                queue.push(identity(id, variant).to_ascii_lowercase());
+                queue.push(dependency_key(id, variant, client_alias));
             }
         }
     }
 
     let mut final_selections: Vec<&Selection> = selections.iter().filter(|(key, _)| reachable.contains(*key)).map(|(_, selection)| selection).collect();
-    sort_installs(&mut final_selections);
+    if let Some(target) = replacement {
+        let target_key = identity(target.id, target.variant).to_ascii_lowercase();
+        if !selections.get(&target_key).is_some_and(|item| {
+            item.identity.eq_ignore_ascii_case(&target_key)
+                && item.package.file.entry_with_variant(target.variant, environment).is_some_and(|(variant, _)| variant == target.variant)
+        }) {
+            return Err(LipError::Conflict(format!("expected package {target_key} from selected manifest")));
+        }
+        if final_selections.iter().any(|item| target.is_other_variant(&item.package.file.id, &item.variant)) {
+            return Err(LipError::Conflict(format!("dependencies still require the other client variant of {}", target.id)));
+        }
+    }
+    sort_installs(&mut final_selections, client_alias);
 
     let mut installs = Vec::new();
     let mut kept = Vec::new();
@@ -245,7 +274,7 @@ pub async fn plan_install(
         })
         .cloned()
         .collect();
-    sort_removals(&mut removals);
+    sort_removals(&mut removals, installed_alias);
 
     Ok(Plan { installs, removals, kept })
 }
@@ -270,15 +299,29 @@ async fn select(
 
     // 已安装版本优先：满足所有范围就不再联网。
     if let Some(package) = installed.get(key) {
-        if !refresh {
+        if !refresh && !matches!(&source.source, Source::Local { .. }) {
             if let Ok(version) = Version::parse(&package.manifest.version) {
-                if ranges.iter().all(|range| range.matches(&version)) && pinned.as_ref().map(|pin| pin == &version).unwrap_or(true) {
+                let reference_matches = match &source.reference {
+                    Some(GitRef::Commit(commit)) => package.commit.as_ref() == Some(commit),
+                    None | Some(GitRef::Version(_)) => pinned.as_ref().is_none_or(|pin| pin == &version),
+                    _ => false,
+                };
+                if ranges.iter().all(|range| range.matches(&version)) && reference_matches {
                     let (result, entry) = selection_from_installed(package, environment, source)?;
                     sink.log(format!("保留已安装的 {key} {}", package.manifest.version));
                     return Ok(Selection { identity: identity(&result.file.id, &package.variant), variant: package.variant.clone(), source: source.clone(), package: result, entry, explicit });
                 }
             }
         }
+    }
+
+    if !matches!(&source.reference, None | Some(GitRef::Version(_))) || matches!(&source.source, Source::Local { .. }) {
+        let package = client.fetch_package(source, environment, cancel, None).await?;
+        let version = package.file.version()?;
+        if !ranges.iter().all(|range| range.matches(&version)) {
+            return Err(conflict(key, ranges));
+        }
+        return selection_for_source(key, source.clone(), package, environment, explicit);
     }
 
     let chosen = match &pinned {
@@ -317,7 +360,11 @@ async fn select(
         sink.progress(&text, None);
     };
     let package = client.fetch_package(&request, environment, cancel, Some(&reporter)).await?;
-    let variant = if request.variant.is_empty() { String::new() } else { request.variant.clone() };
+    selection_for_source(key, request, package, environment, explicit)
+}
+
+fn selection_for_source(key: &str, request: PackageSource, package: RemotePackage, environment: &Environment, explicit: bool) -> Result<Selection, LipError> {
+    let variant = request.variant.clone();
     let entry = package.file.entry(&variant, environment).cloned().ok_or_else(|| {
         LipError::PackageNotFound(format!("{key} {} has no {} entry for {}", package.file.version, environment.side, environment.platform))
     })?;
@@ -378,6 +425,30 @@ fn source_for(id: &str, variant: &str, key: &str, requirements: &BTreeMap<String
     })
 }
 
+/// 默认客户端变体接替旧 #client：依赖继续带原版本范围，但不再创建第二个包。
+fn dependency_key(id: &str, variant: &str, client_alias: Option<&str>) -> String {
+    if variant == "client" && client_alias.is_some_and(|target| id.eq_ignore_ascii_case(target)) {
+        return id.to_ascii_lowercase();
+    }
+    identity(id, variant).to_ascii_lowercase()
+}
+
+fn installed_client_alias<'a>(state: &'a State, environment: &Environment) -> Option<&'a str> {
+    if environment.side != "client" || state.find(super::CLIENT_LOADER_ID, "client").is_some() {
+        return None;
+    }
+    let package = state.find(super::CLIENT_LOADER_ID, "")?;
+    let (variant, _) = package.manifest.entry_with_variant("client", environment)?;
+    (variant.is_empty()).then_some(package.manifest.id.as_str())
+}
+
+fn request_key(source: &PackageSource) -> String {
+    match &source.source {
+        Source::Github { owner, repo } => identity(&format!("github.com/{owner}/{repo}"), &source.variant).to_ascii_lowercase(),
+        _ => identity(&source.identity(), &source.variant).to_ascii_lowercase(),
+    }
+}
+
 pub fn identity(id: &str, variant: &str) -> String {
     if variant.is_empty() {
         id.to_string()
@@ -387,7 +458,7 @@ pub fn identity(id: &str, variant: &str) -> String {
 }
 
 /// 依赖在前；同层按 identity 排序；环按 identity 升序追加。
-fn sort_installs(items: &mut [&Selection]) {
+fn sort_installs(items: &mut [&Selection], client_alias: Option<&str>) {
     let keys: HashSet<String> = items.iter().map(|item| item.identity.to_ascii_lowercase()).collect();
     let mut edges: HashMap<String, BTreeSet<String>> = HashMap::new(); // dep -> dependants
     let mut indegree: HashMap<String, usize> = HashMap::new();
@@ -396,7 +467,7 @@ fn sort_installs(items: &mut [&Selection]) {
         indegree.entry(key.clone()).or_insert(0);
         for dep in item.entry.deps.keys() {
             let (id, variant) = super::manifest::split_dependency(dep);
-            let dep_key = identity(id, variant).to_ascii_lowercase();
+            let dep_key = dependency_key(id, variant, client_alias);
             if dep_key == key || !keys.contains(&dep_key) {
                 continue;
             }
@@ -435,12 +506,16 @@ fn sort_installs(items: &mut [&Selection]) {
     items.sort_by_key(|item| ordered.iter().position(|key| key == &item.identity.to_ascii_lowercase()).unwrap_or(usize::MAX));
 }
 
-pub fn sort_removals(packages: &mut Vec<InstalledPackage>) {
+fn sort_removals(packages: &mut [InstalledPackage], client_alias: Option<&str>) {
+    let dependency = |key: &str| {
+        let (id, variant) = super::manifest::split_dependency(key);
+        dependency_key(id, variant, client_alias)
+    };
     packages.sort_by(|a, b| {
         let a_key = identity(&a.manifest.id, &a.variant).to_ascii_lowercase();
         let b_key = identity(&b.manifest.id, &b.variant).to_ascii_lowercase();
-        let a_depends_on_b = a.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|key| identity_of_key(key) == b_key));
-        let b_depends_on_a = b.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|key| identity_of_key(key) == a_key));
+        let a_depends_on_b = a.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|key| dependency(key) == b_key));
+        let b_depends_on_a = b.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|key| dependency(key) == a_key));
         match (a_depends_on_b, b_depends_on_a) {
             (true, false) => std::cmp::Ordering::Less,
             (false, true) => std::cmp::Ordering::Greater,
@@ -449,13 +524,14 @@ pub fn sort_removals(packages: &mut Vec<InstalledPackage>) {
     });
 }
 
-fn identity_of_key(key: &str) -> String {
-    let (id, variant) = super::manifest::split_dependency(key);
-    identity(id, variant).to_ascii_lowercase()
-}
-
 /// 卸载计划：默认同时移除因此不再被需要的隐式依赖。
 pub fn plan_uninstall(state: &State, targets: &[String], no_dependencies: bool) -> Result<Plan, LipError> {
+    let environment = Environment { side: state.side.clone(), platform: state.platform.clone() };
+    let client_alias = installed_client_alias(state, &environment);
+    let dependency = |key: &str| {
+        let (id, variant) = super::manifest::split_dependency(key);
+        dependency_key(id, variant, client_alias)
+    };
     let mut wanted: HashSet<String> = targets.iter().map(|target| target.to_ascii_lowercase()).collect();
     // 允许只写 id：展开到具体 variant。
     let mut exact: HashSet<String> = HashSet::new();
@@ -479,7 +555,7 @@ pub fn plan_uninstall(state: &State, targets: &[String], no_dependencies: bool) 
                 if wanted.contains(&key) {
                     continue;
                 }
-                let depends = package.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|dep| wanted.contains(&identity_of_key(dep))));
+                let depends = package.manifest.variants.values().flatten().any(|entry| entry.deps.keys().any(|dep| wanted.contains(&dependency(dep))));
                 if depends {
                     wanted.insert(key);
                     added = true;
@@ -491,7 +567,7 @@ pub fn plan_uninstall(state: &State, targets: &[String], no_dependencies: bool) 
         }
     }
 
-    let removals: Vec<InstalledPackage> = state
+    let mut removals: Vec<InstalledPackage> = state
         .packages
         .iter()
         .filter(|package| wanted.contains(&identity(&package.manifest.id, &package.variant).to_ascii_lowercase()))
@@ -516,13 +592,14 @@ pub fn plan_uninstall(state: &State, targets: &[String], no_dependencies: bool) 
             }
             if let Some(item) = kept.iter().find(|item| item.identity.to_ascii_lowercase() == key) {
                 for dep in item.package.manifest.variants.values().flatten().flat_map(|entry| entry.deps.keys()) {
-                    queue.push(identity_of_key(dep));
+                    queue.push(dependency(dep));
                 }
             }
         }
         kept.retain(|item| reachable.contains(&item.identity.to_ascii_lowercase()));
     }
 
+    sort_removals(&mut removals, client_alias);
     Ok(Plan { installs: Vec::new(), removals, kept })
 }
 
@@ -549,6 +626,49 @@ mod tests {
             commit: None,
             files: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn loader_variant_migration_keeps_legacy_mod_and_respects_its_range() {
+        let loader_id = super::super::CLIENT_LOADER_ID;
+        let temp = tempfile::tempdir().unwrap();
+        let source_dir = temp.path().join("loader");
+        std::fs::create_dir(&source_dir).unwrap();
+        std::fs::write(source_dir.join("lip.toml"), format!(
+            "format = 4\nid = {loader_id:?}\nversion = \"26.60.14\"\n[[variants.\"\"]]\nside = \"client\"\nplatform = \"win-x64\"\n"
+        )).unwrap();
+        let mut old = package(loader_id, "26.60.7", &[]);
+        old.variant = "client".into();
+        old.source_ref = format!("{loader_id}#client");
+        let entry = old.manifest.variants.remove("").unwrap();
+        old.manifest.variants.insert(old.variant.clone(), entry);
+        let legacy = format!("{loader_id}#client");
+        let mod_id = "github.com/LiteLDev/Arke";
+        let mut state = State {
+            format: 4,
+            side: "client".into(),
+            platform: "win-x64".into(),
+            packages: vec![old, package(mod_id, "0.1.3", &[(&legacy, "26.60.*")])],
+        };
+        let environment = Environment { side: state.side.clone(), platform: state.platform.clone() };
+        let requests = [PackageSource::parse(&source_dir.to_string_lossy()).unwrap()];
+        let replacement = ClientVariantReplacement { id: loader_id, variant: "", version: "26.60.14" };
+        let client = RemoteClient::new(temp.path().join("cache"), None).unwrap();
+        let sink = super::super::Sink::default();
+        let cancel = Cancel::new();
+        let plan = plan_install(&client, &environment, &state, &requests, false, true, &cancel, &sink, Some(&replacement)).await.unwrap();
+        assert_eq!(plan.installs.len(), 1);
+        assert_eq!(plan.installs[0].identity, loader_id);
+        assert!(plan.installs[0].explicit);
+        assert_eq!(plan.removals.len(), 1);
+        assert_eq!(plan.removals[0].variant, "client");
+        assert_eq!(plan.kept.len(), 1);
+        assert_eq!(plan.kept[0].identity, mod_id);
+        assert!(plan.kept[0].explicit);
+
+        state.packages[1] = package(mod_id, "0.1.3", &[(&legacy, "<26.60.14")]);
+        let result = plan_install(&client, &environment, &state, &requests, false, true, &cancel, &sink, Some(&replacement)).await;
+        assert!(matches!(result, Err(LipError::Conflict(_))));
     }
 
     #[test]

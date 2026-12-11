@@ -331,7 +331,7 @@ pub async fn install_with_sink(
     let engine = engine(kernel)?;
     let source = PackageSource::parse(LEVILAMINA_PACKAGE_REF).map_err(map_lip)?;
 
-    let request = match package_path.map(str::trim).filter(|path| !path.is_empty()) {
+    let (mut request, unsupported) = match package_path.map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => {
             let path = PathBuf::from(path);
             if !path.is_absolute() || !path.exists() {
@@ -349,63 +349,35 @@ pub async fn install_with_sink(
                     ));
                 }
             }
-            let mut local = PackageSource::parse(&path.to_string_lossy()).map_err(map_lip)?;
-            local.variant = source.variant.clone();
-            // Local packages must carry the same platform entry as remote ones.
-            let package = engine
-                .remote
-                .fetch_package(&local, &env, cancel, None)
-                .await
-                .map_err(map_lip)?;
-            if package.file.entry(&local.variant, &env).is_none() {
-                return Err(KernelError::InvalidArgument(format!(
-                    "loader_package_platform_unsupported: 包内没有 {} 条目",
-                    env.platform
-                )));
-            }
-            format!("{}#{}", path.to_string_lossy(), local.variant)
+            (PackageSource::parse(&path.to_string_lossy()).map_err(map_lip)?, "loader_package_platform_unsupported")
         }
         None => {
+            let mut probe = source;
             let selected = version.map(str::trim).filter(|value| !value.is_empty());
-            if let Some(selected) = selected {
-                let mut probe = source.clone();
-                probe.reference = Some(GitRef::Version(
+            probe.reference = Some(match selected {
+                Some(selected) => GitRef::Version(
                     semver::Version::parse(selected.trim_start_matches('v')).map_err(|_| {
                         KernelError::InvalidArgument("loader_version_invalid".into())
                     })?,
-                ));
-                let package = engine
-                    .remote
-                    .fetch_package(&probe, &env, cancel, None)
-                    .await
-                    .map_err(map_lip)?;
-                if package.file.entry(&probe.variant, &env).is_none() {
-                    return Err(KernelError::InvalidArgument(format!(
-                        "loader_platform_unsupported: 版本 {selected} 没有 {} 构建",
-                        env.platform
-                    )));
-                }
-                format!("{LEVILAMINA_PACKAGE_REF}@{selected}")
-            } else {
-                let mut probe = source.clone();
-                probe.reference = Some(GitRef::Latest);
-                let package = engine
-                    .remote
-                    .fetch_package(&probe, &env, cancel, None)
-                    .await
-                    .map_err(map_lip)?;
-                if package.file.entry(&probe.variant, &env).is_none() {
-                    return Err(KernelError::InvalidArgument(
-                        "no_android_build: 上游没有适用于当前平台的构建".into(),
-                    ));
-                }
-                LEVILAMINA_PACKAGE_REF.to_string()
-            }
+                ),
+                None => GitRef::Latest,
+            });
+            (probe, if selected.is_some() { "loader_platform_unsupported" } else { "no_android_build" })
         }
     };
-
+    let package = engine.remote.fetch_package(&request, &env, cancel, None).await.map_err(map_lip)?;
+    if !package.file.id.eq_ignore_ascii_case(lip::CLIENT_LOADER_ID) {
+        return Err(KernelError::InvalidArgument("loader_package_invalid: 不是 LeviLamina 包".into()));
+    }
+    request.variant = package.file.entry_with_variant("client", &env)
+        .map(|(name, _)| name.to_owned())
+        .ok_or_else(|| KernelError::InvalidArgument(format!("{unsupported}: 包内没有 {} 客户端条目", env.platform)))?;
+    // 版本范围用清单版本做约束，实际读取固定到已验证的提交。
+    if let Some(commit) = package.git_ref {
+        request.reference = Some(GitRef::Commit(commit));
+    }
     let state = engine
-        .install(&dir, &[request], force, true, sink, cancel)
+        .install_client_loader(&dir, &request, &package.file, force, sink, cancel)
         .await
         .map_err(map_lip)?;
     let installed = current_version(&state);

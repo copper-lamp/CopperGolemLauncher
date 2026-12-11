@@ -38,10 +38,10 @@ const contentError = ref<string | null>(null);
 /** 内容未完成（中断或崩溃留下的 installing 状态）。 */
 const contentPending = computed(() => summary.value !== null && summary.value.contentState !== "installed");
 /** 本地导入的整合包没有目录来源，不提供更新检查。 */
+const canRetryContent = computed(() => contentPending.value || Boolean(summary.value?.failed.length));
 const canUpdate = computed(() => Boolean(summary.value?.packId));
 
 async function load() {
-  report.value = null;
   upgradeError.value = null;
   update.value = null;
   try {
@@ -112,6 +112,7 @@ onMounted(async () => {
 watch(
   () => props.instance,
   async () => {
+    report.value = null;
     await load();
     if (summary.value) void check();
   },
@@ -131,9 +132,9 @@ watch(
       <div><dt>{{ t(`${KB}.pack.resourcesOk`) }}</dt><dd>{{ okCount }}</dd></div>
     </dl>
 
-    <div v-if="contentPending" class="pack__block pack__block--pending">
-      <span class="pack__label">{{ t(`${KB}.pack.contentPendingTitle`) }}</span>
-      <p class="pack__hint">{{ t(`${KB}.pack.contentPendingNote`) }}</p>
+    <div v-if="canRetryContent" class="pack__block pack__block--pending">
+      <span v-if="contentPending" class="pack__label">{{ t(`${KB}.pack.contentPendingTitle`) }}</span>
+      <p v-if="contentPending" class="pack__hint">{{ t(`${KB}.pack.contentPendingNote`) }}</p>
       <CoButton variant="primary" :disabled="contentBusy" @click="runContentRetry">
         {{ contentBusy ? t(`${KB}.pack.contentRetrying`) : t(`${KB}.pack.contentRetry`) }}
       </CoButton>
@@ -166,13 +167,21 @@ watch(
     </p>
 
     <ul v-if="report?.failed.length" class="pack__list">
-      <li v-for="item in report.failed" :key="item.field"><code>{{ item.field }}</code><span>{{ item.reason }}</span></li>
+      <li v-for="(item, index) in report.failed" :key="index"><code>{{ item.field }}</code><span>{{ item.reason }}</span></li>
     </ul>
 
     <div v-if="summary.failed.length" class="pack__block">
       <span class="pack__label">{{ t(`${KB}.pack.failedTitle`) }}</span>
       <ul class="pack__list">
-        <li v-for="item in summary.failed" :key="item.field"><code>{{ item.field }}</code><span>{{ item.reason }}</span></li>
+        <li v-for="(item, index) in summary.failed" :key="index"><code>{{ item.field }}</code><span>{{ item.reason }}</span></li>
+      </ul>
+    </div>
+
+    <div v-if="summary.warnings?.length" class="pack__block">
+      <span class="pack__label">{{ t(`${KB}.pack.warningsTitle`) }}</span>
+      <p class="pack__hint">{{ t(`${KB}.pack.warningsNote`) }}</p>
+      <ul class="pack__list">
+        <li v-for="(item, index) in summary.warnings" :key="index"><code>{{ item.field }}</code><span>{{ item.reason }}</span></li>
       </ul>
     </div>
 

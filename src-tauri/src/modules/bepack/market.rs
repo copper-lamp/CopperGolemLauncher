@@ -73,6 +73,8 @@ pub struct InstallReport {
     pub installed: u32,
     /// 未成功的项；为空表示完全成功。
     pub failed: Vec<FailedItem>,
+    #[serde(default)]
+    pub warnings: Vec<FailedItem>,
 }
 
 /// 安装弹窗需要的预览：只用目录数据，不下载包。
@@ -438,6 +440,7 @@ async fn run_job_inner(
         pack_id: pack_id.to_owned(),
         version: resolved.version,
         installed: outcome.installed,
+        warnings: outcome.warnings.into_iter().map(|warning| FailedItem { field: warning.field, reason: warning.reason }).collect(),
         failed: outcome
             .failures
             .into_iter()
@@ -521,6 +524,7 @@ async fn upgrade_job(
         pack_id: current.pack_id,
         version: resolved.version,
         installed: outcome.installed,
+        warnings: outcome.warnings.into_iter().map(|warning| FailedItem { field: warning.field, reason: warning.reason }).collect(),
         failed: outcome
             .failures
             .into_iter()
@@ -617,6 +621,7 @@ pub(crate) struct ContentIdentity<'a> {
 pub(crate) struct ContentOutcome {
     pub installed: u32,
     pub failures: Vec<resources::ResourceFailure>,
+    pub warnings: Vec<resources::ResourceFailure>,
 }
 
 /// 内容阶段的产物：实例元数据先标「未完成」，装完再标「已完成」。
@@ -632,6 +637,7 @@ pub(crate) fn write_pending(dir: &Path, identity: ContentIdentity<'_>) -> Result
         content_state: "installing".into(),
         resources: Vec::new(),
         failed: Vec::new(),
+        warnings: Vec::new(),
         disabled: Vec::new(),
     });
     meta::VersionMeta::write(dir, &document)
@@ -672,7 +678,7 @@ pub(crate) async fn apply_content(
             ));
         }
     };
-    let (prepared, mut failures) = resources::prepare_tolerant(manifest, archive, &payload, &on_item).await;
+    let (prepared, mut failures, mut warnings) = resources::prepare_tolerant(manifest, archive, &payload, &on_item).await;
     reporter.percent(60);
 
     let document = meta::VersionMeta::read(dir).ok_or_else(|| invalid("instance", "instance metadata missing"))?;
@@ -706,7 +712,12 @@ pub(crate) async fn apply_content(
         }
     }
 
-    failures.extend(resources::place_tolerant(dir, &roots, xuid, &prepared));
+    let retained = previous.filter(|_| !disable_undeclared).into_iter()
+        .flat_map(|pack| &pack.resources).filter(|item| item.state == "ok")
+        .map(|item| item.path.clone()).collect();
+    let (installed, placement_failures, placement_warnings) = resources::place_tolerant(dir, &roots, xuid, &prepared, &retained);
+    failures.extend(placement_failures);
+    warnings.extend(placement_warnings);
     reporter.percent(95);
 
     reporter.phase("overrides");
@@ -726,12 +737,12 @@ pub(crate) async fn apply_content(
         content_state: "installed".into(),
         resources: prepared
             .iter()
-            .enumerate()
-            .map(|(index, resource)| meta::BepackResourceState {
-                index: index as u32,
+            .filter(|resource| installed.contains(&resource.index))
+            .map(|resource| meta::BepackResourceState {
+                index: resource.index as u32,
                 path: resources::target_relative(dir, &roots, xuid, resource).unwrap_or_default(),
                 kind: format!("{:?}", resource.kind).to_lowercase(),
-                name: resource.name.clone(),
+                name: resource.display_name.clone(),
                 state: "ok".into(),
             })
             .collect(),
@@ -739,13 +750,14 @@ pub(crate) async fn apply_content(
             .iter()
             .map(|failure| meta::BepackResourceFailure { field: failure.field.clone(), reason: failure.reason.clone() })
             .collect(),
+        warnings: warnings.iter().map(|warning| meta::BepackResourceFailure { field: warning.field.clone(), reason: warning.reason.clone() }).collect(),
         disabled,
     });
     meta::VersionMeta::write(dir, &document)?;
     let _ = std::fs::remove_dir_all(&payload);
     reporter.percent(100);
 
-    Ok(ContentOutcome { installed: prepared.len() as u32, failures })
+    Ok(ContentOutcome { installed: installed.len() as u32, failures, warnings })
 }
 
 /// 游戏装好但内容没装完时的补装入口。
@@ -808,6 +820,7 @@ pub async fn retry_content(kernel: &KernelContext, instance: &str) -> Result<Ins
         pack_id: current.pack_id,
         version: resolved.version,
         installed: outcome.installed,
+        warnings: outcome.warnings.into_iter().map(|warning| FailedItem { field: warning.field, reason: warning.reason }).collect(),
         failed: outcome.failures.into_iter().map(|failure| FailedItem { field: failure.field, reason: failure.reason }).collect(),
     })
 }
@@ -933,6 +946,7 @@ pub struct InstancePackSummary {
     pub content_state: String,
     pub resources: Vec<meta::BepackResourceState>,
     pub failed: Vec<meta::BepackResourceFailure>,
+    pub warnings: Vec<meta::BepackResourceFailure>,
     pub disabled: Vec<meta::BepackDisabledResource>,
 }
 
@@ -957,6 +971,7 @@ pub fn instance_status(kernel: &KernelContext, instance: &str) -> Result<Option<
         content_state: pack.content_state,
         resources: pack.resources,
         failed: pack.failed,
+        warnings: pack.warnings,
         disabled: pack.disabled,
     }))
 }

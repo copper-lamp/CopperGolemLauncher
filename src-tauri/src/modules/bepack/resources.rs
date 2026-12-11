@@ -10,7 +10,15 @@ use super::{archive::{Archive, MAX_BYTES}, checked_path, invalid, manifest::{sel
 
 type Identity = (Uuid, [u64; 3]);
 
+struct PackMetadata {
+    identity: Identity,
+    dependencies: Vec<Identity>,
+    warning: Option<String>,
+}
+
 pub struct Resource {
+    pub index: usize,
+    pub display_name: String,
     pub kind: Kind,
     pub name: String,
     pub source: PathBuf,
@@ -95,14 +103,17 @@ fn identity(value: &Value, key: &str) -> Option<Identity> {
     (!id.is_nil()).then_some((id, version(value.get("version")?)?))
 }
 
-fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<(Identity, Vec<Identity>), KernelError> {
+fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<PackMetadata, KernelError> {
     let pack = json(&source.join("manifest.json"))?;
     let header = pack.get("header").ok_or_else(|| invalid("manifest.json", "missing header"))?;
     let pack_id = identity(header, "uuid").ok_or_else(|| invalid("manifest.json", "invalid pack UUID or version"))?;
+    let mut warning = None;
     if let Some(minimum) = header.get("min_engine_version") {
         let minimum = version(minimum).ok_or_else(|| invalid("manifest.json", "invalid minimum game version"))?;
         let game = isolate::parse_version(game).ok_or_else(|| invalid("/game_version", "invalid version"))?;
-        if [game[0], game[1], game[2]] < minimum { return Err(invalid("manifest.json", "minimum game version is not met")); }
+        if [game[0], game[1], game[2]] < minimum {
+            warning = Some(format!("Minimum engine version {minimum:?} exceeds the target engine version {:?}", &game[..3]));
+        }
     }
     let modules = pack.get("modules").and_then(Value::as_array).filter(|items| !items.is_empty())
         .ok_or_else(|| invalid("manifest.json", "missing modules"))?;
@@ -133,7 +144,7 @@ fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<(Identity, Vec
             dependencies.push(identity(dependency, "uuid").ok_or_else(|| invalid("manifest.json", "invalid pack dependency"))?);
         }
     }
-    Ok((pack_id, dependencies))
+    Ok(PackMetadata { identity: pack_id, dependencies, warning })
 }
 
 fn verify_world(source: &Path, template: bool) -> Result<(), KernelError> {
@@ -206,7 +217,7 @@ pub struct ResourceFailure {
 /// 严格模式：任一项失败即整体失败（本地导入沿用此语义）。
 pub async fn prepare(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> Result<Vec<Resource>, KernelError> {
     let noop = |_: usize, _: usize, _: u64, _: Option<u64>| {};
-    let (resources, failures) = prepare_tolerant(manifest, bundle, dir, &noop).await;
+    let (resources, failures, _) = prepare_tolerant(manifest, bundle, dir, &noop).await;
     match failures.into_iter().next() {
         Some(failure) => Err(invalid(&failure.field, failure.reason)),
         None => Ok(resources),
@@ -216,16 +227,17 @@ pub async fn prepare(manifest: &Manifest, bundle: &mut Archive, dir: &Path) -> R
 /// 容错模式：逐项准备，失败项单独返回，成功项照常落地。
 ///
 /// 整合包安装必须容忍单个外链资源失效：整包安装不应因为一个第三方站点
-/// 挂掉而全部失败。依赖校验也按"逐项"处理——依赖缺失只让该项失败。
+/// 挂掉而全部失败。最低引擎版本和依赖检查只提供提醒。
 pub async fn prepare_tolerant(
     manifest: &Manifest,
     bundle: &mut Archive,
     dir: &Path,
     on_item: &(dyn Fn(usize, usize, u64, Option<u64>) + Sync),
-) -> (Vec<Resource>, Vec<ResourceFailure>) {
+) -> (Vec<Resource>, Vec<ResourceFailure>, Vec<ResourceFailure>) {
     let mut output: Vec<(usize, Resource)> = Vec::new();
     let mut failures = Vec::new();
     let mut packages = HashMap::new();
+    let mut warnings = Vec::new();
     let mut dependencies = Vec::new();
     let mut budget = 2 * 1024 * 1024 * 1024;
     let mut expanded_budget = super::archive::MAX_EXPANDED.saturating_sub(bundle.expanded_size());
@@ -267,11 +279,16 @@ pub async fn prepare_tolerant(
             match item.kind {
                 Kind::ResourcePack | Kind::BehaviorPack | Kind::WorldTemplate => {
                     if item.kind == Kind::WorldTemplate { verify_world(&source, true)?; }
-                    let (identity, needs) = pack_metadata(&source, item.kind, &manifest.game_version)?;
-                    if packages.insert(identity.0, (identity.1, item.kind)).is_some() {
+                    let pack = pack_metadata(&source, item.kind, &manifest.game_version)?;
+                    let identity = pack.identity;
+                    if packages.contains_key(&identity.0) {
                         return Err(invalid("manifest.json", "duplicate pack identity"));
                     }
-                    required = needs;
+                    packages.insert(identity.0, (identity.1, item.kind));
+                    required = pack.dependencies;
+                    if let Some(reason) = pack.warning {
+                        warnings.push(ResourceFailure { field: field.clone(), reason });
+                    }
                     if name.is_empty() { name = identity.0.to_string(); }
                 }
                 Kind::World => verify_world(&source, false)?,
@@ -282,7 +299,9 @@ pub async fn prepare_tolerant(
                 }
                 Kind::ShaderPack => {}
             }
-            Ok((Resource { kind: item.kind, name, source, native_machine }, required))
+            let display_name = crate::modules::home::content::metadata_name(&source, item.kind == Kind::World)
+                .unwrap_or_else(|| name.clone());
+            Ok((Resource { index, display_name, kind: item.kind, name, source, native_machine }, required))
         }.await;
         let result: Result<(Resource, _), KernelError> = result;
         match result {
@@ -293,72 +312,69 @@ pub async fn prepare_tolerant(
             Err(error) => failures.push(ResourceFailure { field, reason: error.to_string() }),
         }
     }
-    let mut dropped = Vec::new();
     for (index, required) in dependencies {
         for (id, version) in required {
             if !packages.get(&id).is_some_and(|(present, _)| *present == version) {
-                failures.push(ResourceFailure {
+                warnings.push(ResourceFailure {
                     field: format!("/resources/{index}"),
-                    reason: format!("missing pack dependency {id} version {version:?}"),
+                    reason: format!("Required pack {id} version {version:?}; found {:?}", packages.get(&id).map(|(present, _)| present)),
                 });
-                dropped.push(index);
             }
         }
     }
-    output.retain(|(index, _)| !dropped.contains(index));
-    let mut worlds = Vec::new();
     for (index, item) in output.iter().filter(|(_, item)| matches!(item.kind, Kind::World | Kind::WorldTemplate)) {
         for (filename, local, kind) in [("world_resource_packs.json", "resource_packs", Kind::ResourcePack), ("world_behavior_packs.json", "behavior_packs", Kind::BehaviorPack)] {
             let path = item.source.join(filename);
             if !path.exists() { continue; }
             let mut available = packages.clone();
+            let field = format!("/resources/{index}");
             let local_root = item.source.join(local);
-            let mut error = None;
             if local_root.is_dir() {
                 match fs::read_dir(local_root) {
                     Ok(entries) => {
                         for entry in entries.flatten() {
-                            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) { continue; }
+                            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
                             match pack_metadata(&entry.path(), kind, &manifest.game_version) {
-                                Ok((id, _)) => { available.insert(id.0, (id.1, kind)); }
-                                Err(e) => error = Some(e.to_string()),
+                                Ok(pack) => {
+                                    let (id, version) = pack.identity;
+                                    available.insert(id, (version, kind));
+                                    if let Some(reason) = pack.warning {
+                                        warnings.push(ResourceFailure { field: field.clone(), reason: format!("{}: {reason}", item.display_name) });
+                                    }
+                                }
+                                Err(error) => warnings.push(ResourceFailure { field: field.clone(), reason: format!("Embedded pack: {error}") }),
                             }
                         }
                     }
-                    Err(e) => error = Some(e.to_string()),
+                    Err(error) => warnings.push(ResourceFailure { field: field.clone(), reason: format!("Embedded packs: {error}") }),
                 }
             }
-            if let Some(reason) = error {
-                failures.push(ResourceFailure { field: format!("/resources/{index}"), reason });
-                worlds.push(*index);
-                continue;
-            }
-            let refs = match json(&path) { Ok(value) => value, Err(e) => { failures.push(ResourceFailure { field: format!("/resources/{index}"), reason: e.to_string() }); worlds.push(*index); continue; } };
+            let refs = match json(&path) {
+                Ok(value) => value,
+                Err(error) => { warnings.push(ResourceFailure { field, reason: format!("{filename}: {error}") }); continue; }
+            };
             let Some(refs) = refs.as_array() else {
-                failures.push(ResourceFailure { field: format!("/resources/{index}"), reason: format!("{filename}: expected array of pack references") });
-                worlds.push(*index);
+                warnings.push(ResourceFailure { field, reason: format!("{filename}: expected array of pack references") });
                 continue;
             };
             for reference in refs {
-                let (id, version) = match identity(reference, "pack_id") {
-                    Some(value) => value,
-                    None => { failures.push(ResourceFailure { field: format!("/resources/{index}"), reason: format!("{filename}: invalid pack reference") }); worlds.push(*index); break; }
+                let Some((id, version)) = identity(reference, "pack_id") else {
+                    warnings.push(ResourceFailure { field: field.clone(), reason: format!("{filename}: invalid pack reference") });
+                    continue;
                 };
-                if available.get(&id) != Some(&(version, kind)) {
-                    failures.push(ResourceFailure { field: format!("/resources/{index}"), reason: format!("world {:?} requires {id} version {version:?}", item.name) });
-                    worlds.push(*index);
-                    break;
+                let present = available.get(&id).filter(|(_, present_kind)| *present_kind == kind).map(|(present, _)| *present);
+                if present != Some(version) {
+                    warnings.push(ResourceFailure { field: field.clone(), reason: format!("World {:?} requires {id} version {version:?}; found {present:?}", item.display_name) });
                 }
             }
         }
     }
-    output.retain(|(index, _)| !worlds.contains(index));
-    (output.into_iter().map(|(_, resource)| resource).collect(), failures)
+    (output.into_iter().map(|(_, resource)| resource).collect(), failures, warnings)
 }
 
 /// 严格模式：任一项落位失败即整体失败。
 pub fn place(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, items: &[Resource]) -> Result<(), KernelError> {
-    let failures = place_tolerant(stage, roots, xuid, items);
+    let (_, failures, _) = place_tolerant(stage, roots, xuid, items, &HashSet::new());
     match failures.into_iter().next() {
         Some(failure) => Err(invalid(&failure.field, failure.reason)),
         None => Ok(()),
@@ -391,15 +407,15 @@ pub fn target_relative(stage: &Path, roots: &isolate::ContentRoots, xuid: Option
 /// 容错模式：逐项落位，失败项单独返回。
 ///
 /// 与 [`prepare_tolerant`] 配套：整合包安装把失败项汇总给用户，实例照常提交。
-pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, items: &[Resource]) -> Vec<ResourceFailure> {
+pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, items: &[Resource], retained: &HashSet<String>) -> (HashSet<usize>, Vec<ResourceFailure>, Vec<ResourceFailure>) {
     let mut failures = Vec::new();
     let mut targets = HashSet::new();
-    let mut shader_seen = false;
-    for (index, item) in items.iter().enumerate().filter(|(_, item)| item.kind != Kind::ShaderPack)
-        .chain(items.iter().enumerate().filter(|(_, item)| item.kind == Kind::ShaderPack))
+    let mut installed = HashSet::new();
+    let mut warnings = Vec::new();
+    for item in items.iter().filter(|item| item.kind != Kind::ShaderPack)
+        .chain(items.iter().filter(|item| item.kind == Kind::ShaderPack))
     {
-        let field = format!("/resources/{index}");
-        if item.kind == Kind::ShaderPack { shader_seen = true; }
+        let field = format!("/resources/{}", item.index);
         let result = (|| -> Result<(), KernelError> {
             let target = target_path(stage, roots, xuid, item);
             let relative = target.strip_prefix(stage).map_err(|_| invalid(&field, "destination is outside the instance"))?;
@@ -408,26 +424,31 @@ pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<
             }
             if let Some(machine) = item.native_machine {
                 if Some(machine) != pe_machine(&launch::game_exe_path(stage)) {
-                    return Err(invalid(&field, "native mod architecture differs from the runtime"));
+                    warnings.push(ResourceFailure { field: field.clone(), reason: "Native mod architecture differs from the runtime".into() });
                 }
             }
             let parent = relative.parent().ok_or_else(|| invalid(&field, "missing parent directory"))?;
             let parent = checked_path(stage, parent, false)?;
             fs::create_dir_all(&parent)?;
             let target = checked_path(stage, relative, item.kind == Kind::ShaderPack)?;
-            if target.exists() { return Err(invalid(&field, "resource placement conflicts with an existing path")); }
+            if target.exists() {
+                let recorded = relative.to_string_lossy().replace(char::from(92), "/");
+                if retained.contains(&recorded) && fs::symlink_metadata(&target)?.file_type().is_dir() == item.source.is_dir() { return Ok(()); }
+                return Err(invalid(&field, "resource placement conflicts with an existing path"));
+            }
             fs::rename(&item.source, &target).map_err(|e| invalid(&field, e))?;
             Ok(())
         })();
-        if let Err(error) = result {
-            failures.push(ResourceFailure { field, reason: error.to_string() });
+        match result {
+            Ok(()) => { installed.insert(item.index); }
+            Err(error) => failures.push(ResourceFailure { field, reason: error.to_string() }),
         }
     }
-    if shader_seen {
+    if items.iter().any(|item| item.kind == Kind::ShaderPack && installed.contains(&item.index)) {
         let arke = mods::mods_dir_at(stage).join("arke");
         if !(arke.join("arke.dll").is_file() || arke.join("manifest.json").is_file()) {
-            failures.push(ResourceFailure { field: "shader-pack".into(), reason: "Arke must be installed by the declared resources".into() });
+            warnings.push(ResourceFailure { field: "shader-pack".into(), reason: "Shader files were installed, but Arke is missing".into() });
         }
     }
-    failures
+    (installed, failures, warnings)
 }

@@ -73,6 +73,18 @@ Upstream catalog updates must be carried over with the upstream notice above
 kept intact; the corresponding source distribution requirement of GPL-3.0-only
 already applies to this repository.
 
+== Panel icon set ==
+
+Component: Lucide icons (subset, embedded as SVG path data)
+Package: @lucide/vue v1.41.0
+Source repository: https://github.com/lucide-icons/lucide
+License: ISC
+Generated file:
+  gen/android/app/src/main/cpp/panel/panel_icon_data.h
+The file contains stroke-based SVG strings generated from the package's
+`__iconNode` export. Only the icons used by the in-game panel are included.
+No fonts or PNG assets are bundled; the panel rasterizes these SVGs at runtime.
+
 == Android native mod preloader ==
 
 Component: preloader-android

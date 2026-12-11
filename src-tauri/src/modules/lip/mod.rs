@@ -404,6 +404,25 @@ fn validate_workspace_path(raw: &str) -> Result<(), LipError> {
     Ok(())
 }
 
+pub(crate) const CLIENT_LOADER_ID: &str = "github.com/LiteLDev/LeviLamina";
+
+/// 仅对显式指定的客户端加载器开放默认变体与 #client 的原位迁移。
+struct ClientVariantReplacement<'a> {
+    id: &'a str,
+    variant: &'a str,
+    version: &'a str,
+}
+
+impl ClientVariantReplacement<'_> {
+    fn is_other_variant(&self, id: &str, variant: &str) -> bool {
+        id.eq_ignore_ascii_case(self.id) && matches!(variant, "" | "client") && variant != self.variant
+    }
+
+    fn replaces(&self, package: &InstalledPackage) -> bool {
+        self.is_other_variant(&package.manifest.id, &package.variant)
+    }
+}
+
 /// 面向调用方的引擎：解析清单、求解、下载、事务安装。
 pub struct Engine {
     pub environment: Environment,
@@ -450,8 +469,39 @@ impl Engine {
         cancel: &Cancel,
     ) -> Result<State, LipError> {
         let requests = parse_sources(packages)?;
+        self.install_sources(workspace, &requests, refresh, dependencies, sink, cancel, None).await
+    }
+
+    /// 加载器调用方已按当前环境从清单确认实际变体；保留旧状态直到安装事务提交。
+    pub(crate) async fn install_client_loader(
+        &self,
+        workspace: &Path,
+        request: &source::PackageSource,
+        manifest: &manifest::PackageFile,
+        refresh: bool,
+        sink: &Sink,
+        cancel: &Cancel,
+    ) -> Result<State, LipError> {
+        if self.environment.side != "client" || !manifest.id.eq_ignore_ascii_case(CLIENT_LOADER_ID)
+            || !matches!(request.variant.as_str(), "" | "client") {
+            return Err(LipError::InvalidReference(request.spec()));
+        }
+        let replacement = ClientVariantReplacement { id: &manifest.id, variant: &request.variant, version: &manifest.version };
+        self.install_sources(workspace, std::slice::from_ref(request), refresh, true, sink, cancel, Some(&replacement)).await
+    }
+
+    async fn install_sources(
+        &self,
+        workspace: &Path,
+        requests: &[source::PackageSource],
+        refresh: bool,
+        dependencies: bool,
+        sink: &Sink,
+        cancel: &Cancel,
+        replacement: Option<&ClientVariantReplacement<'_>>,
+    ) -> Result<State, LipError> {
         let state = read_state(workspace)?;
-        let plan = resolve::plan_install(&self.remote, &self.environment, &state, &requests, refresh, dependencies, cancel, sink).await?;
+        let plan = resolve::plan_install(&self.remote, &self.environment, &state, requests, refresh, dependencies, cancel, sink, replacement).await?;
         if plan.installs.is_empty() && plan.removals.is_empty() {
             sink.log("所有请求的包都已是最新");
             return Ok(state);

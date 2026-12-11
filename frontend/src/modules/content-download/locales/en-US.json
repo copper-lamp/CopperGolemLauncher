@@ -347,6 +347,8 @@
     "upgrade": "Update integration",
     "upgrading": "Updating…",
     "failedTitle": "Resources that failed to install",
+    "warningsTitle": "Compatibility warnings",
+    "warningsNote": "The files are still installed, but may not work in the game.",
     "disabledTitle": "Disabled resources",
     "disabledNote": "Files stay under .bepack/disabled in the instance and can be deleted manually.",
     "readonlyNote": "A pack instance takes its mode and resources from the integration pack.",

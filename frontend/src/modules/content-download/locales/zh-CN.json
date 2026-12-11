@@ -347,6 +347,8 @@
     "upgrade": "更新整合包",
     "upgrading": "更新中…",
     "failedTitle": "安装时未完成的资源",
+    "warningsTitle": "兼容性提醒",
+    "warningsNote": "相关文件仍会安装，但可能无法在游戏中正常使用。",
     "disabledTitle": "已禁用资源",
     "disabledNote": "文件保留在实例目录的 .bepack/disabled 下，可手动删除。",
     "readonlyNote": "整合包实例的模式与资源由整合包决定，不能单独修改。",

@@ -5,9 +5,25 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import com.microsoft.xal.browser.GameRedirectBridge
 import com.mojang.minecraftpe.MainActivity
 import java.io.File
@@ -38,6 +54,9 @@ class CopperGameActivity : MainActivity() {
     /** XAL 授权结束后由 [GameRedirectBridge] 调用，把游戏任务带回前台。 */
     private val redirectHandler = GameRedirectBridge.Handler { bringToFront() }
 
+    private var panelAvailable = false
+    private var panelInput: EditText? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val trace = trace()
         trace.mark("游戏 Activity onCreate 进入")
@@ -61,6 +80,7 @@ class CopperGameActivity : MainActivity() {
             trace.mark("开始游戏父类初始化")
             super.onCreate(null)
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
+            initializePanel()
         } catch (error: Exception) {
             failLaunch(error)
         } catch (error: LinkageError) {
@@ -83,6 +103,251 @@ class CopperGameActivity : MainActivity() {
         val dir = if (!path.isNullOrBlank()) File(path) else fallback ?: super.getFilesDir()
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    // ------------------------------------------------------------ 游戏内模组面板
+
+    /**
+     * 面板与游戏共用同一个 EGL 表面，初始化只安装呈现钩子，不创建 View。
+     * 失败时游戏照常运行，只是没有面板。
+     */
+    private fun initializePanel() {
+        if (!CopperPanelBridge.initialize(this)) {
+            CopperGameLifecycleLog.record(this, "panel-unavailable")
+            return
+        }
+        panelAvailable = true
+        CopperPanelBridge.attachActivity(this)
+        CopperPanelBridge.setDensity(resources.displayMetrics.density)
+        reportPanelTheme()
+        val decor = window.decorView
+        decor.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                reportPanelMetrics()
+            }
+        }
+        decor.post { reportPanelMetrics() }
+        CopperGameLifecycleLog.record(this, "panel-ready")
+    }
+
+    private fun reportPanelMetrics() {
+        if (!panelAvailable) return
+        val decor = window.decorView
+        val width = decor.width
+        val height = decor.height
+        if (width > 0 && height > 0) {
+            CopperPanelBridge.setViewSize(width, height)
+        }
+        CopperPanelBridge.setDensity(resources.displayMetrics.density)
+        val insets = decor.rootWindowInsets ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            CopperPanelBridge.setInsets(
+                bars.left.toFloat(),
+                bars.top.toFloat(),
+                bars.right.toFloat(),
+                bars.bottom.toFloat(),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            CopperPanelBridge.setInsets(
+                insets.systemWindowInsetLeft.toFloat(),
+                insets.systemWindowInsetTop.toFloat(),
+                insets.systemWindowInsetRight.toFloat(),
+                insets.systemWindowInsetBottom.toFloat(),
+            )
+        }
+    }
+
+    private fun reportPanelTheme() {
+        val mode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        CopperPanelBridge.setSystemDark(mode == Configuration.UI_MODE_NIGHT_YES)
+    }
+
+    private fun isImeVisible(): Boolean {
+        val insets = window.decorView.rootWindowInsets ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.isVisible(WindowInsets.Type.ime())
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom > 0
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        reportPanelTheme()
+        window.decorView.post { reportPanelMetrics() }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            reportPanelMetrics()
+        }
+    }
+
+    // ---- 输入转发：面板 -> 模组 -> 游戏
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!panelAvailable) {
+            return super.dispatchTouchEvent(event)
+        }
+        val action = event.actionMasked
+        val pointerIndex = event.actionIndex
+        val pointerId = event.getPointerId(pointerIndex)
+        val x = event.getX(pointerIndex)
+        val y = event.getY(pointerIndex)
+        if (CopperPanelBridge.shouldConsumeTouch(action, pointerId, x, y)) {
+            CopperPanelBridge.touch(action, pointerId, x, y)
+            return true
+        }
+        if (CopperPanelBridge.dispatchTouchToMods(action, pointerId, x, y)) {
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!panelAvailable) {
+            return super.dispatchKeyEvent(event)
+        }
+        // The menu key is a bare letter by default. While the game itself is
+        // showing a keyboard (chat, sign editing, ...) the panel must not steal
+        // it, or the player could never type that letter.
+        if (!CopperPanelBridge.isOpen() && !CopperPanelBridge.shouldConsumeText() && isImeVisible()) {
+            return super.dispatchKeyEvent(event)
+        }
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (CopperPanelBridge.shouldConsumeText() && down && event.unicodeChar != 0 &&
+            !event.isCtrlPressed && !event.isAltPressed
+        ) {
+            CopperPanelBridge.text(String(Character.toChars(event.unicodeChar)))
+            return true
+        }
+        if (CopperPanelBridge.shouldConsumeKey(event.keyCode, down)) {
+            CopperPanelBridge.key(event.keyCode, event.unicodeChar, down)
+            return true
+        }
+        if (CopperPanelBridge.dispatchKeyToMods(event.keyCode, event.unicodeChar, down)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (panelAvailable && (event.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_BUTTON_PRESS -> {
+                    if (CopperPanelBridge.dispatchMouseToMods(event.actionButton, true)) return true
+                }
+                MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    if (CopperPanelBridge.dispatchMouseToMods(event.actionButton, false)) return true
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onBackPressed() {
+        if (panelAvailable && CopperPanelBridge.isOpen()) {
+            CopperPanelBridge.requestClose()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    // ---- 软键盘与文档选择器（由面板通过反射调用）
+
+    /** 面板文本框聚焦时弹出软键盘。必须切回主线程，View API 不能在渲染线程调用。 */
+    fun showSoftKeyboard() {
+        runOnUiThread {
+            val edit = ensurePanelInput()
+            edit.requestFocus()
+            val manager = getSystemService(InputMethodManager::class.java)
+            manager?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    fun hideSoftKeyboard() {
+        runOnUiThread {
+            val edit = panelInput ?: return@runOnUiThread
+            val manager = getSystemService(InputMethodManager::class.java)
+            manager?.hideSoftInputFromWindow(edit.windowToken, 0)
+            edit.clearFocus()
+        }
+    }
+
+    private fun ensurePanelInput(): EditText {
+        panelInput?.let { return it }
+        val edit = PanelEditText(this).apply {
+            alpha = 0f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isCursorVisible = false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(false)
+        }
+        (window.decorView as? ViewGroup)?.addView(edit, ViewGroup.LayoutParams(1, 1))
+        panelInput = edit
+        return edit
+    }
+
+    /** 模组请求打开文档时由 `pl::input` 通过反射调用。 */
+    fun openPreloaderDocumentPicker(mimeType: String) {
+        runOnUiThread {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = if (mimeType.isBlank()) "*/*" else mimeType
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            try {
+                startActivityForResult(Intent.createChooser(intent, "选择文件"), REQUEST_PANEL_DOCUMENT)
+            } catch (error: Throwable) {
+                CopperPanelBridge.dispatchDocumentResult(false, "", "", error.message ?: "无法打开文件选择器")
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_PANEL_DOCUMENT) {
+            handlePanelDocumentResult(resultCode, data)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun handlePanelDocumentResult(resultCode: Int, data: Intent?) {
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            CopperPanelBridge.dispatchDocumentResult(false, "", "", "已取消")
+            return
+        }
+        Thread {
+            try {
+                val displayName = queryDisplayName(uri) ?: "document"
+                val directory = File(cacheDir, "panel-documents").apply { mkdirs() }
+                val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}._-]"), "_").ifBlank { "document" }
+                val target = File(directory, System.currentTimeMillis().toString() + "-" + safeName)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("无法读取所选文件")
+                CopperPanelBridge.dispatchDocumentResult(true, target.absolutePath, displayName, "")
+            } catch (error: Throwable) {
+                CopperPanelBridge.dispatchDocumentResult(false, "", "", error.message ?: "读取文件失败")
+            }
+        }.start()
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                return cursor.getString(0)
+            }
+        }
+        return null
     }
 
     // ------------------------------------------------------------ Mojang 契约
@@ -141,6 +406,10 @@ class CopperGameActivity : MainActivity() {
     override fun onDestroy() {
         // 撤掉回前台钩子：本次 Activity 结束，但会话可能还要被重建的实例继续使用。
         GameRedirectBridge.unregister(redirectHandler)
+        if (panelAvailable) {
+            CopperPanelBridge.clearDocumentRequest()
+            CopperPanelBridge.detachActivity()
+        }
         val finishing = isFinishing && !isChangingConfigurations
         CopperGameSession.activityDestroyed()
         CopperGameLifecycleLog.record(
@@ -153,6 +422,9 @@ class CopperGameActivity : MainActivity() {
             super.onDestroy()
         } finally {
             if (finishing) {
+                if (panelAvailable) {
+                    CopperPanelBridge.shutdown()
+                }
                 CopperGameForegroundService.stop(this)
                 val instanceName = if (::runtime.isInitialized) runtime.instance.name else "unknown"
                 CopperGameExitRecord.report(applicationContext, instanceName, CopperGameExitRecord.Reason.NORMAL)
@@ -215,5 +487,56 @@ class CopperGameActivity : MainActivity() {
             trace().warning("回到游戏任务失败: ${error.message}")
             CopperGameLifecycleLog.record(this, "game-task-front-error", error.javaClass.simpleName)
         }
+    }
+
+    private companion object {
+        const val REQUEST_PANEL_DOCUMENT = 0x50C0
+    }
+}
+
+/**
+ * 隐藏的输入代理：面板文本框聚焦时由它接收 IME 文本，View 本身不可见且不参与布局。
+ */
+private class PanelEditText(context: Context) : EditText(context) {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        outAttrs.imeOptions = outAttrs.imeOptions or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        return PanelInputConnection(base)
+    }
+}
+
+private class PanelInputConnection(base: InputConnection) : InputConnectionWrapper(base, false) {
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        val value = text?.toString().orEmpty()
+        if (value.isNotEmpty()) {
+            if (CopperPanelBridge.shouldConsumeText()) {
+                CopperPanelBridge.text(value)
+            } else {
+                CopperPanelBridge.dispatchTextToMods(value)
+            }
+        }
+        return true
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean = true
+
+    override fun finishComposingText(): Boolean = true
+
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        repeat(beforeLength) { CopperPanelBridge.keyTap(KeyEvent.KEYCODE_DEL) }
+        repeat(afterLength) { CopperPanelBridge.keyTap(KeyEvent.KEYCODE_FORWARD_DEL) }
+        return true
+    }
+
+    override fun sendKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null) return true
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (CopperPanelBridge.shouldConsumeKey(event.keyCode, down)) {
+            CopperPanelBridge.key(event.keyCode, event.unicodeChar, down)
+            return true
+        }
+        return CopperPanelBridge.dispatchKeyToMods(event.keyCode, event.unicodeChar, down)
     }
 }

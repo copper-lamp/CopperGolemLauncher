@@ -185,13 +185,39 @@ fn collect_image_items(dir: &Path, out: &mut Vec<ContentItem>) {
     }
 }
 
+/// 元数据名称只用于显示；路径、条目 ID 和安全校验仍使用文件名。
+pub(crate) fn metadata_name(path: &Path, world: bool) -> Option<String> {
+    use std::io::Read;
+    if !path.is_dir() { return None; }
+    let file = path.join(if world { "levelname.txt" } else { "manifest.json" });
+    const LIMIT: u64 = 1024 * 1024;
+    let metadata = std::fs::symlink_metadata(&file).ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT { return None; }
+    let mut text = String::new();
+    std::fs::File::open(&file).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > LIMIT { return None; }
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let name = if world {
+        text.to_owned()
+    } else {
+        let manifest: serde_json::Value = serde_json::from_str(text).ok()?;
+        manifest.pointer("/header/name").or_else(|| manifest.get("name"))?.as_str()?.trim().to_owned()
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// 由路径构造条目，并读一次元数据（大小 / 修改时间）。
 fn item_from_path(kind: ContentKind, name: String, path: PathBuf) -> ContentItem {
     let (is_dir, size, modified) = inspect(&path);
+    let display = match kind {
+        ContentKind::Worlds => metadata_name(&path, true),
+        ContentKind::Resources | ContentKind::Behavior | ContentKind::Templates => metadata_name(&path, false),
+        ContentKind::Screenshots => None,
+    };
     ContentItem {
         id: format!("{}:{name}", kind.as_str()),
         kind,
-        name,
+        name: display.unwrap_or(name),
         path: path.to_string_lossy().into_owned(),
         is_dir,
         size,

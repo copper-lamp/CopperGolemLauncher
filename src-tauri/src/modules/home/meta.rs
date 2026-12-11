@@ -186,6 +186,8 @@ pub struct BepackInstanceMeta {
     #[serde(default)]
     pub failed: Vec<BepackResourceFailure>,
     #[serde(default)]
+    pub warnings: Vec<BepackResourceFailure>,
+    #[serde(default)]
     pub disabled: Vec<BepackDisabledResource>,
 }
 

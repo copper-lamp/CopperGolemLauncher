@@ -81,13 +81,18 @@ impl PackageFile {
     /// 只回退到空 label 这一个变体，绝不回退到「任意一个条目」——tooth 里客户端与服务端
     /// 是并列变体，乱选会把服务端依赖/落点带进客户端实例。
     pub fn entry(&self, variant: &str, environment: &Environment) -> Option<&Entry> {
+        self.entry_with_variant(variant, environment).map(|(_, entry)| entry)
+    }
+
+    /// 返回实际命中的变体名，而不只是条目；调用方可据此保存正确的包身份。
+    pub(crate) fn entry_with_variant(&self, variant: &str, environment: &Environment) -> Option<(&str, &Entry)> {
         let matches = |entry: &&Entry| entry.side == environment.side && entry.platform == environment.platform;
-        if let Some(entries) = self.variants.get(variant) {
+        if let Some((name, entries)) = self.variants.get_key_value(variant) {
             if let Some(entry) = entries.iter().find(matches) {
-                return Some(entry);
+                return Some((name.as_str(), entry));
             }
         }
-        self.variants.get("")?.iter().find(matches)
+        self.variants.get("")?.iter().find(matches).map(|entry| ("", entry))
     }
 
     pub fn has_mod_asset(&self) -> bool {
