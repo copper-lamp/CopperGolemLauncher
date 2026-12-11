@@ -204,3 +204,25 @@ fn android_system_proxy() -> Option<String> {
 fn android_system_proxy() -> Option<String> {
     None
 }
+/// 公开元数据的两条传输路线；不改系统设置，也不复用带账号凭据的客户端。
+pub(crate) fn public_transports() -> Vec<(bool, Client)> {
+    use std::sync::{Mutex, OnceLock};
+    const TIMEOUT: Duration = Duration::from_secs(30);
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static PROXY: OnceLock<Mutex<Option<(String, Client)>>> = OnceLock::new();
+    let direct = DIRECT.get_or_init(|| Client::builder().no_proxy()
+        .connect_timeout(Duration::from_secs(3)).timeout(TIMEOUT).build()
+        .expect("public direct HTTP client"));
+    let mut routes = Vec::with_capacity(2);
+    if let Some(url) = resolved_proxy() {
+        let mut cached = PROXY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if cached.as_ref().is_none_or(|(old, _)| old != &url) {
+            *cached = reqwest::Proxy::all(&url).ok().and_then(|proxy| Client::builder()
+                .no_proxy().proxy(proxy).connect_timeout(Duration::from_secs(3)).timeout(TIMEOUT)
+                .build().ok()).map(|client| (url, client));
+        }
+        if let Some((_, client)) = &*cached { routes.push((true, client.clone())); }
+    }
+    routes.push((false, direct.clone()));
+    routes
+}

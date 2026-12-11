@@ -55,6 +55,7 @@ pub struct TreeEntry {
 
 struct RemoteInfo {
     endpoint: String,
+    http: reqwest::Client,
     supports_filter: bool,
     supports_shallow: bool,
 }
@@ -66,10 +67,19 @@ pub struct TreeCache {
 /// Git smart-HTTP v2 客户端。tree 与 remote 信息按仓库缓存，blob 不做缓存（安装只读一次）。
 pub struct GitClient {
     http: reqwest::Client,
-    remotes: Mutex<HashMap<String, RemoteInfo>>,
+    remotes: Mutex<HashMap<String, (String, bool, std::time::Instant)>>,
     trees: Mutex<HashMap<String, std::sync::Arc<TreeCache>>>,
     /// GitHub 候选地址解析器；`None` 表示直连（测试与离线场景）。
     proxy: Option<UrlResolver>,
+}
+
+async fn read_response(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, LipError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > limit { return Err(LipError::Network("git: 响应超过大小上限".into())); }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 pub fn repo_key(owner: &str, repo: &str) -> String {
@@ -95,7 +105,6 @@ impl GitClient {
     /// 列出仓库里以给定前缀开头的引用。前缀为空表示全部引用。
     pub async fn list_refs(&self, owner: &str, repo: &str, prefixes: &[String], cancel: &Cancel) -> Result<Vec<GitRefEntry>, LipError> {
         cancel.check()?;
-        let remote = self.discover(owner, repo, cancel).await?;
         let mut body = PktLineWriter::new();
         body.line("command=ls-refs");
         body.delimiter();
@@ -105,28 +114,32 @@ impl GitClient {
         }
         body.flush();
 
-        let payload = self.post_command(&remote, &body.into_bytes(), REFS_TIMEOUT, cancel).await?;
-        let mut reader = PktLineReader::new(&payload);
-        let mut refs = Vec::new();
-        loop {
-            match reader.read()? {
-                PktLine::Data(line) => {
-                    let text = String::from_utf8_lossy(line);
-                    let text = text.trim_end_matches('\n');
-                    ensure_not_error(text)?;
-                    refs.push(parse_ref(text)?);
-                }
-                PktLine::Flush | PktLine::End => break,
-                PktLine::Delimiter => {
-                    return Err(LipError::Network("git ls-refs: unexpected delimiter".into()));
+        let body = body.into_bytes();
+        let body = &body;
+        self.with_remote(owner, repo, cancel, |remote| async move {
+            let payload = self.post_command(&remote, body, REFS_TIMEOUT, cancel).await?;
+            let mut reader = PktLineReader::new(&payload);
+            let mut refs = Vec::new();
+            loop {
+                match reader.read()? {
+                    PktLine::Data(line) => {
+                        let text = String::from_utf8_lossy(line);
+                        let text = text.trim_end_matches('\n');
+                        ensure_not_error(text)?;
+                        refs.push(parse_ref(text)?);
+                    }
+                    PktLine::Flush | PktLine::End => break,
+                    PktLine::Delimiter => {
+                        return Err(LipError::Network("git ls-refs: unexpected delimiter".into()));
+                    }
                 }
             }
-        }
-        if prefixes.is_empty() {
-            return Ok(refs);
-        }
-        refs.retain(|entry| prefixes.iter().any(|prefix| entry.name.starts_with(prefix.as_str())));
-        Ok(refs)
+            if prefixes.is_empty() {
+                return Ok(refs);
+            }
+            refs.retain(|entry| prefixes.iter().any(|prefix| entry.name.starts_with(prefix.as_str())));
+            Ok(refs)
+        }).await
     }
 
     /// 列出某个提交的完整文件树。只请求 commit 与 tree，不传文件内容。
@@ -138,12 +151,14 @@ impl GitClient {
                 return Ok(entries.clone());
             }
         }
-        let remote = self.discover(owner, repo, cancel).await?;
-        if !remote.supports_filter || !remote.supports_shallow {
-            return Err(LipError::Network(format!("{owner}/{repo}: 服务端不支持 shallow / filter，无法按原版方式获取文件树")));
-        }
-        let pack = self.fetch_pack(&remote, &[oid.clone()], true, true, TREE_TIMEOUT, cancel).await?;
-        let entries = walk_tree(&pack, &oid)?;
+        let oid_ref = &oid;
+        let entries = self.with_remote(owner, repo, cancel, |remote| async move {
+            if !remote.supports_filter || !remote.supports_shallow {
+                return Err(LipError::Network(format!("{owner}/{repo}: 服务端不支持 shallow / filter，无法按原版方式获取文件树")));
+            }
+            let pack = self.fetch_pack(&remote, std::slice::from_ref(oid_ref), true, true, TREE_TIMEOUT, cancel).await?;
+            walk_tree(&pack, oid_ref)
+        }).await?;
         let cache = std::sync::Arc::new(TreeCache { entries });
         if let Ok(mut guard) = self.trees.lock() {
             guard.insert(key, cache.clone());
@@ -164,88 +179,86 @@ impl GitClient {
         if remaining.is_empty() {
             return Ok(result);
         }
-        let remote = self.discover(owner, repo, cancel).await?;
         for batch in remaining.chunks(MAX_WANTS_PER_REQUEST) {
-            cancel.check()?;
-            let pack = self.fetch_pack(&remote, batch, false, false, BLOB_BATCH_TIMEOUT, cancel).await?;
-            for (oid, content) in &pack.objects {
-                if batch.contains(oid) {
-                    result.insert(oid.clone(), content.clone());
+            let pack = self.with_remote(owner, repo, cancel, |remote| async move {
+                let pack = self.fetch_pack(&remote, batch, false, false, BLOB_BATCH_TIMEOUT, cancel).await?;
+                if batch.iter().any(|oid| !pack.objects.contains_key(oid)) {
+                    return Err(LipError::Network(format!("{owner}/{repo}: 服务端未返回全部请求的文件")));
                 }
-            }
-            let missing: Vec<&String> = batch.iter().filter(|oid| !result.contains_key(*oid)).collect();
-            if !missing.is_empty() {
-                return Err(LipError::Network(format!("{owner}/{repo}: 服务端没有返回 {} 个文件，例如 {}", missing.len(), missing[0])));
+                Ok(pack)
+            }).await?;
+            for (oid, content) in pack.objects {
+                if batch.contains(&oid) { result.insert(oid, content); }
             }
         }
         Ok(result)
     }
 
-    async fn discover(&self, owner: &str, repo: &str, cancel: &Cancel) -> Result<RemoteInfo, LipError> {
+    async fn with_remote<T, F, Fut>(&self, owner: &str, repo: &str, cancel: &Cancel, request: F) -> Result<T, LipError>
+    where F: Fn(RemoteInfo) -> Fut, Fut: std::future::Future<Output = Result<T, LipError>> {
         let key = repo_key(owner, repo);
-        if let Ok(cache) = self.remotes.lock() {
-            if let Some(info) = cache.get(&key) {
-                return Ok(RemoteInfo { endpoint: info.endpoint.clone(), supports_filter: info.supports_filter, supports_shallow: info.supports_shallow });
-            }
+        let bases = self.proxy.as_ref().map(|resolve| resolve(&key)).filter(|urls| !urls.is_empty())
+            .unwrap_or_else(|| vec![key.clone()]);
+        let transports = if self.proxy.is_some() {
+            crate::services::http_client::public_transports()
+        } else { vec![(false, self.http.clone())] };
+        let mut routes = Vec::new();
+        // 公开原站优先尝试当前系统代理；镜像保留内核候选策略，并允许直连。
+        if let Some((_, client)) = transports.iter().find(|(proxied, _)| *proxied) {
+            if bases.contains(&key) { routes.push((key.clone(), true, client.clone())); }
         }
-        cancel.check()?;
-        // 候选顺序完全由内核代理策略决定（代理在前、原始地址最后兜底）。
-        // 只有未注入策略的离线/测试场景才直接使用原始地址。
-        let mut bases: Vec<String> = Vec::new();
-        if let Some(resolver) = &self.proxy {
-            for candidate in resolver(&key) {
-                if !candidate.is_empty() && !bases.contains(&candidate) {
-                    bases.push(candidate);
+        let mut alternate = Vec::new();
+        for (index, base) in bases.iter().enumerate() {
+            for (proxied, client) in transports.iter().rev() {
+                if !routes.iter().any(|(url, proxy, _)| url == base && proxy == proxied) {
+                    // 先给不同 GitHub 节点机会，再试同一节点的另一种传输。
+                    let route = (base.clone(), *proxied, client.clone());
+                    if *proxied && index + 1 != bases.len() { alternate.push(route); } else { routes.push(route); }
                 }
             }
         }
-        if bases.is_empty() {
-            bases.push(key.clone());
-        }
-        let mut discovered: Option<(String, Vec<u8>)> = None;
-        let mut last_error: Option<LipError> = None;
-        for base in bases {
-            let base = base.trim_end_matches('/').to_string();
-            let url = format!("{base}/info/refs?service=git-upload-pack");
-            let response = match tokio::time::timeout(
-                DISCOVER_TIMEOUT,
-                self.http
-                    .get(&url)
-                    .header("Git-Protocol", GIT_PROTOCOL)
-                    .header("User-Agent", USER_AGENT)
-                    .send(),
-            )
-            .await
-            {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    last_error = Some(LipError::Network(format!("{owner}/{repo}: {error}")));
-                    continue;
-                }
-                Err(_) => {
-                    last_error = Some(LipError::Network(format!("{owner}/{repo}: 连接 git 服务端超时")));
-                    continue;
-                }
-            };
-            if !response.status().is_success() {
-                last_error = Some(LipError::Network(format!(
-                    "{owner}/{repo}: HTTP {}",
-                    response.status()
-                )));
-                continue;
-            }
-            match response.bytes().await {
-                Ok(payload) => {
-                    discovered = Some((base, payload.to_vec()));
-                    break;
-                }
-                Err(error) => last_error = Some(LipError::Network(error.to_string())),
+        routes.extend(alternate);
+        if let Some((url, proxy, _)) = self.remotes.lock().ok().and_then(|cache| cache.get(&key).cloned())
+            .filter(|(_, _, time)| time.elapsed().as_secs() < 300) {
+            if let Some(index) = routes.iter().position(|(base, mode, _)| *base == url && *mode == proxy) {
+                let preferred = routes.remove(index);
+                routes.insert(0, preferred);
             }
         }
-        let Some((endpoint, payload)) = discovered else {
-            return Err(last_error
-                .unwrap_or_else(|| LipError::Network(format!("{owner}/{repo}: 无法连接 git 服务端"))));
-        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+        let mut errors = Vec::new();
+        for (base, proxied, client) in routes {
+            cancel.check()?;
+            let attempt_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(22));
+            if tokio::time::Instant::now() >= deadline { break; }
+            let attempt = tokio::time::timeout_at(attempt_deadline, async {
+                let remote = self.discover(&base, client, owner, repo).await?;
+                request(remote).await
+            }).await;
+            match attempt {
+                Ok(Ok(value)) => {
+                    if let Ok(mut cache) = self.remotes.lock() { cache.insert(key, (base, proxied, std::time::Instant::now())); }
+                    return Ok(value);
+                }
+                Ok(Err(LipError::Cancelled)) => return Err(LipError::Cancelled),
+                Ok(Err(error)) => errors.push(error.to_string()),
+                Err(_) => errors.push("请求超时".into()),
+            }
+            if let Ok(mut cache) = self.remotes.lock() {
+                if cache.get(&key).is_some_and(|(url, mode, _)| url == &base && *mode == proxied) { cache.remove(&key); }
+            }
+        }
+        Err(LipError::Network(format!("{owner}/{repo}: Git 清单线路均失败：{}", errors.join("；"))))
+    }
+
+    async fn discover(&self, base: &str, http: reqwest::Client, owner: &str, repo: &str) -> Result<RemoteInfo, LipError> {
+        let endpoint = base.trim_end_matches('/').to_string();
+        let url = format!("{endpoint}/info/refs?service=git-upload-pack");
+        let payload = tokio::time::timeout(DISCOVER_TIMEOUT, async {
+            let response = http.get(&url).header("Git-Protocol", GIT_PROTOCOL).header("User-Agent", USER_AGENT)
+                .send().await?.error_for_status()?;
+            read_response(response, 1024 * 1024).await
+        }).await.map_err(|_| LipError::Network("连接 git 服务端超时".into()))??;
         let mut reader = PktLineReader::new(&payload);
         let mut line = reader.read()?;
         if let PktLine::Data(text) = line {
@@ -297,43 +310,24 @@ impl GitClient {
         }
         let info = RemoteInfo {
             endpoint,
+            http,
             supports_filter: fetch_features.iter().any(|feature| feature == "filter"),
             supports_shallow: fetch_features.iter().any(|feature| feature == "shallow"),
         };
-        if let Ok(mut guard) = self.remotes.lock() {
-            guard.insert(
-                repo_key(owner, repo),
-                RemoteInfo { endpoint: info.endpoint.clone(), supports_filter: info.supports_filter, supports_shallow: info.supports_shallow },
-            );
-        }
         Ok(info)
     }
 
     async fn post_command(&self, remote: &RemoteInfo, body: &[u8], timeout: Duration, cancel: &Cancel) -> Result<Vec<u8>, LipError> {
         cancel.check()?;
         let url = format!("{}/git-upload-pack", remote.endpoint);
-        let response = tokio::time::timeout(
-            timeout,
-            self.http
-                .post(&url)
-                .header("Git-Protocol", GIT_PROTOCOL)
-                .header("User-Agent", USER_AGENT)
+        tokio::time::timeout(timeout, async {
+            let response = remote.http.post(&url)
+                .header("Git-Protocol", GIT_PROTOCOL).header("User-Agent", USER_AGENT)
                 .header("Accept", "application/x-git-upload-pack-result")
                 .header("Content-Type", "application/x-git-upload-pack-request")
-                .body(body.to_vec())
-                .send(),
-        )
-        .await
-        .map_err(|_| LipError::Network(format!("git {url}: 请求超时")))?
-        .map_err(|error| LipError::Network(format!("git {url}: {error}")))?;
-        if !response.status().is_success() {
-            return Err(LipError::Network(format!("git {url}: HTTP {}", response.status())));
-        }
-        let payload = response.bytes().await.map_err(|error| LipError::Network(error.to_string()))?;
-        if payload.len() > MAX_RESPONSE_BYTES {
-            return Err(LipError::Network("git: 响应超过大小上限".into()));
-        }
-        Ok(payload.to_vec())
+                .body(body.to_vec()).send().await?.error_for_status()?;
+            read_response(response, MAX_RESPONSE_BYTES).await
+        }).await.map_err(|_| LipError::Network(format!("git {url}: 请求超时")))?
     }
 
     async fn fetch_pack(&self, remote: &RemoteInfo, wants: &[String], deepen: bool, filter_blobs: bool, timeout: Duration, cancel: &Cancel) -> Result<Pack, LipError> {

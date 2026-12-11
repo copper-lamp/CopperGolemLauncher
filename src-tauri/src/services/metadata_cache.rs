@@ -59,6 +59,50 @@ where T: Serialize + DeserializeOwned, F: FnOnce() -> Fut, Fut: Future<Output=Re
         Err(error) => match with_file_access(|| read::<T>(root,key)) { Some((_,value)) => { log::warn!("[metadata-cache] refresh failed; using valid old metadata: {error}"); Ok(value) }, None => Err(error) }
     }
 }
+/// Return a validated cached catalog immediately and refresh it in the background.
+/// Cold callers share one attempt, including a short failure cooldown, per cache identity.
+pub async fn load_background<T, F, Fut>(root: &Path, key: &str, refresh_after: u64, fetch: F) -> Result<T, KernelError>
+where T: Serialize + DeserializeOwned + Send + 'static,
+      F: FnOnce() -> Fut + Send + 'static, Fut: Future<Output = Result<T, KernelError>> + Send {
+    type Failures = HashMap<(PathBuf, String), (std::time::Instant, String)>;
+    static FAILURES: OnceLock<parking_lot::Mutex<Failures>> = OnceLock::new();
+    let failures = FAILURES.get_or_init(Default::default);
+    let lock = flight(root, key);
+    let identity = (root.to_owned(), key.to_owned());
+    let refresh = move |_guard: tokio::sync::OwnedMutexGuard<()>| async move {
+        let (root, key) = (&identity.0, identity.1.as_str());
+        if let Some((time, value)) = with_file_access(|| read::<T>(root, key)) {
+            if now().saturating_sub(time) < refresh_after { return Ok(value); }
+        }
+        {
+            let mut failed = failures.lock();
+            failed.retain(|_, (time, _)| time.elapsed().as_secs() < 30);
+            if let Some((_, error)) = failed.get(&identity) { return Err(KernelError::Config(error.clone())); }
+        }
+        match fetch().await {
+            Ok(value) => {
+                if let Err(error) = with_file_access(|| store(root, key, &value)) {
+                    log::warn!("[metadata-cache] catalog write failed: {error}");
+                }
+                failures.lock().remove(&identity);
+                Ok(value)
+            }
+            Err(error) => {
+                log::warn!("[metadata-cache] catalog refresh failed: {error}");
+                failures.lock().insert(identity, (std::time::Instant::now(), error.to_string()));
+                Err(error)
+            }
+        }
+    };
+    if let Some((time, value)) = with_file_access(|| read::<T>(root, key)) {
+        if now().saturating_sub(time) >= refresh_after {
+            if let Ok(guard) = lock.try_lock_owned() { tokio::spawn(refresh(guard)); }
+        }
+        return Ok(value);
+    }
+    refresh(lock.lock_owned().await).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

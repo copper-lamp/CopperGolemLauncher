@@ -229,7 +229,17 @@ impl ContentDownloadModule {
             query
         };
         let key = metadata_key(kernel,"list-project-class-v2",&serde_json::to_string(query)?);
-        let mut page: ContentListPage = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await?;
+        let desktop_lip_list = !android_ll_source() && (
+            query.source.as_deref() == Some(SOURCE_LIP)
+                || ((!query.source.as_deref().is_some_and(|s| !s.is_empty()))
+                    && !query.content_type.as_deref().is_some_and(|t| !t.is_empty()))
+                || ll_mod_requested(query.source.as_deref(), query.content_type.as_deref())
+        );
+        let mut page: ContentListPage = if desktop_lip_list {
+            Self::list_uncached(kernel, query).await?
+        } else {
+            crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::list_uncached(kernel,query)).await?
+        };
         // 旧缓存可能在过滤上线前就收录了加载器，读缓存后再兜底剔除一次。
         let before = page.items.len();
         page.items.retain(|item| {
@@ -307,6 +317,10 @@ impl ContentDownloadModule {
         if content_type == Some(TYPE_SHADER) {
             return Ok(curseforge::shader_tags());
         }
+        // LL 标签与目录共用缓存；混合标签降级后不能缓存成完整标签集合。
+        if source.is_none_or(|s| s.is_empty() || s == SOURCE_LIP) {
+            return Self::tags_uncached(kernel, source, content_type).await;
+        }
         let scope = serde_json::to_string(&(source, content_type))?;
         let key = metadata_key(kernel, "tags-project-class-v1", &scope);
         crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::tags_uncached(kernel, source, content_type)).await
@@ -328,7 +342,10 @@ impl ContentDownloadModule {
             }
             _ => {
                 out.extend(curseforge::tags(kernel, content_type).await?);
-                out.extend(lip::tags(kernel).await?);
+                match lip::tags(kernel).await {
+                    Ok(tags) => out.extend(tags),
+                    Err(error) => log::warn!("[content-download] mixed tags skipped LIP: {error}"),
+                }
                 if android_ll_source() {
                     out.extend(ll_android::tags(kernel).await?);
                 }
@@ -965,6 +982,7 @@ async fn search_list(
     let mut all: Vec<ContentItem> = Vec::new();
     let mut cf_total = 0u64;
     let mut lip_total = 0u64;
+    let mut lip_available = true;
     for sub_page in 0..=page {
         let mut sub = query.clone();
         sub.page = sub_page as u32;
@@ -973,10 +991,17 @@ async fn search_list(
         let cf = curseforge::list(kernel, &sub).await?;
         cf_total = cf.total;
         all.extend(cf.items);
-        let lp = lip::list(kernel, &sub).await?;
-        lip_total = lp.total;
-        all.extend(lp.items);
-        if !cf.has_more && !lp.has_more {
+        let lip_more = if lip_available {
+            match lip::list(kernel, &sub).await {
+                Ok(lp) => { lip_total = lp.total; all.extend(lp.items); lp.has_more }
+                Err(error) => {
+                    log::warn!("[content-download] mixed search skipped LIP: {error}");
+                    lip_available = false;
+                    false
+                }
+            }
+        } else { false };
+        if !cf.has_more && !lip_more {
             break;
         }
     }
@@ -1132,7 +1157,7 @@ async fn mixed_list(kernel: &KernelContext, query: &ContentListQuery) -> Result<
 
     let mut total_pages: u64 = 1;
     for &(t, per_page) in TYPE_PER_PAGE {
-        let (items, more, type_total) = type_pick(
+        let result = type_pick(
             kernel,
             t,
             page * per_page,
@@ -1142,7 +1167,11 @@ async fn mixed_list(kernel: &KernelContext, query: &ContentListQuery) -> Result<
             query.tag.as_deref(),
             query.search.as_deref(),
         )
-        .await?;
+        .await;
+        let (items, more, type_total) = match result {
+            Err(error) if t == TYPE_LL_MOD => { log::warn!("[content-download] mixed list skipped LIP: {error}"); continue; }
+            other => other?,
+        };
         has_more = has_more || more;
         total += type_total;
         // 混合列表的总页数 = 各类型页数的最大值（每页各类型只消耗自己那份配额）。

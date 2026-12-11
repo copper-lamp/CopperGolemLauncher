@@ -10,7 +10,6 @@
 //! 索引整体拉取并缓存（TTL），列表在内存中按关键字 / 页码分页。
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -26,13 +25,6 @@ use super::model::{
 const INDEX_URL: &str = "https://lipr.levimc.org/levilauncher.json";
 /// 索引缓存 TTL（秒）。
 const INDEX_TTL_SECS: u64 = 3600;
-
-type SharedCache = tokio::sync::Mutex<Option<(std::time::Instant, IndexData)>>;
-
-fn cache() -> &'static SharedCache {
-    static CACHE: OnceLock<SharedCache> = OnceLock::new();
-    CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
-}
 
 // ---------------------------------------------------------------- 索引模型
 
@@ -63,45 +55,55 @@ struct Variant {
     versions: Vec<(String, HashMap<String, String>)>,
 }
 
-/// 拉取最新索引（带 TTL 缓存）。
-async fn index(_kernel:&KernelContext) -> Result<IndexData, KernelError> {
-    // Only the normalized operation result is persisted. Layered caches must not
-    // give a stale source a fresh validation timestamp.
-    let raw:Value=super::http::client().get(INDEX_URL).send().await?.error_for_status()?.json().await?;
-    if raw.get("packages").and_then(Value::as_object).is_none(){return Err(KernelError::Module("lipr_index_invalid".into()));}
-    Ok(parse_index(&raw))
+const INDEX_CACHE_KEY: &str = "content/lip/desktop-index-v1";
+const INDEX_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn parse_valid_index(raw: &Value) -> Result<IndexData, KernelError> {
+    let index = parse_index(raw);
+    if index.packages.is_empty() {
+        return Err(KernelError::Module("lipr_index_invalid".into()));
+    }
+    Ok(index)
 }
-#[allow(dead_code)]
-async fn memory_index() -> Result<IndexData, KernelError> {
-    {
-        let g = cache().lock().await;
-        if let Some((t, data)) = g.as_ref() {
-            if t.elapsed().as_secs() < INDEX_TTL_SECS {
-                return Ok(data.clone());
-            }
+
+/// 公共目录：代理与直连错峰竞速，只有完整、可解析的目录能获胜。
+async fn fetch_index() -> Result<Value, KernelError> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, (_, client)) in crate::services::http_client::public_transports().into_iter().enumerate() {
+        tasks.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(index as u64 * 400)).await;
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                let mut response = client.get(INDEX_URL).send().await?.error_for_status()?;
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    if body.len() + chunk.len() > INDEX_MAX_BYTES {
+                        return Err(KernelError::Module("lipr_index_too_large".into()));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                let raw: Value = serde_json::from_slice(&body)?;
+                parse_valid_index(&raw)?;
+                Ok::<_, KernelError>(raw)
+            }).await.map_err(|_| KernelError::Config("LIP 目录请求超时".into()))?
+        });
+    }
+    let mut errors = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok(Ok(raw)) => return Ok(raw),
+            Ok(Err(error)) => errors.push(error.to_string()),
+            Err(error) => errors.push(error.to_string()),
         }
     }
-
-    refresh_index().await?;
-    cache().lock().await.as_ref().map(|(_,data)|data.clone()).ok_or_else(||KernelError::Module("lipr_index_missing".into()))
+    Err(KernelError::Config(format!("LIP 目录不可达：{}", errors.join("；"))))
 }
-/// 后台只刷新元数据；失败保留此前成功解析的索引，不影响已安装工具。
-pub(crate) async fn refresh_index() -> Result<(),KernelError> {
-    let json: Value = super::http::client()
-        .get(INDEX_URL)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
 
-    replace_index(&mut *cache().lock().await,&json)
-}
-fn replace_index(slot:&mut Option<(std::time::Instant,IndexData)>,json:&Value)->Result<(),KernelError>{
-    if json.get("packages").and_then(Value::as_object).is_none(){return Err(KernelError::Module("lipr_index_invalid".into()));}
-    let data=parse_index(json);
-    *slot=Some((std::time::Instant::now(),data));
-    Ok(())
+async fn index(kernel: &KernelContext) -> Result<IndexData, KernelError> {
+    let root = kernel.paths().cache_dir();
+    let raw = crate::services::metadata_cache::load_background(
+        &root, INDEX_CACHE_KEY, INDEX_TTL_SECS, fetch_index,
+    ).await?;
+    parse_valid_index(&raw)
 }
 
 // ---------------------------------------------------------------- 解析（可单测）
@@ -770,10 +772,11 @@ mod tests {
 
     #[test]
     fn invalid_refresh_preserves_last_good_index() {
-        let mut slot=None;replace_index(&mut slot,&sample_json()).unwrap();
-        let before=slot.as_ref().unwrap().0;let count=slot.as_ref().unwrap().1.packages.len();assert!(count>0);
-        for invalid in [serde_json::json!(null),serde_json::json!({"packages":[]}),serde_json::json!({"error":"upstream changed"})]{assert!(replace_index(&mut slot,&invalid).is_err());assert_eq!(slot.as_ref().unwrap().0,before);assert_eq!(slot.as_ref().unwrap().1.packages.len(),count);}
-        replace_index(&mut slot,&serde_json::json!({"packages":{}})).unwrap();assert!(slot.unwrap().1.packages.is_empty());
+        assert!(parse_valid_index(&sample_json()).is_ok());
+        for invalid in [serde_json::json!(null), serde_json::json!({"packages":[]}),
+            serde_json::json!({"error":"upstream changed"}), serde_json::json!({"packages":{}})] {
+            assert!(parse_valid_index(&invalid).is_err());
+        }
     }
     #[test]
     fn parse_index_orders_versions_descending() {
