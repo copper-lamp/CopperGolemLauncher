@@ -37,10 +37,23 @@ object CopperPreloaderRules {
             return ""
         }
         val cache = File(dir, CACHE_FILE)
-        if (!cache.isFile && !copyAsset(context, cache)) {
-            onLog("内置 Preloader 兼容规则不可用")
-            return ""
+
+        // The embedded snapshot ships with the APK. A cache left by an older
+        // build must be replaced even when it "matches" the game version:
+        // stale rule tables match new versions through rules that only declare
+        // `min` (no `max`), and those signatures can resolve to wrong addresses
+        // on a rebuilt libminecraftpe.so — crashing the game mid-launch.
+        val assetRevision = readRevision { context.assets.open(ASSET_PATH).use { it.readBytes() } }
+        val cacheRevision = readRevision { cache.takeIf { it.isFile }?.readBytes() }
+        if (!cache.isFile || cacheRevision < assetRevision) {
+            if (!copyAsset(context, cache)) {
+                if (!cache.isFile) {
+                    onLog("内置 Preloader 兼容规则不可用")
+                    return ""
+                }
+            }
         }
+
         if (matches(cache, minecraftVersion)) {
             return cache.absolutePath
         }
@@ -52,6 +65,16 @@ object CopperPreloaderRules {
         }
         onLog("Preloader 兼容规则暂未覆盖 $minecraftVersion，部分界面钩子可能不可用（模组仍会加载）")
         return cache.absolutePath
+    }
+
+    /** Best-effort `revision` reader; unreadable rule sets count as revision 0. */
+    private inline fun readRevision(bytes: () -> ByteArray?): Int {
+        return try {
+            val raw = bytes() ?: return 0
+            JSONObject(String(raw, Charsets.UTF_8)).optInt("revision", 0)
+        } catch (error: Throwable) {
+            0
+        }
     }
 
     private fun copyAsset(context: Context, target: File): Boolean {
