@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::{error::KernelError, modules::{game_download::extractor::pe_machine, home::{isolate, launch, mods}}};
 use super::{archive::{Archive, MAX_BYTES}, checked_path, invalid, manifest::{self, Kind, Manifest, Source}, path_key, portable};
 
+const METADATA_LIMIT: u64 = 1024 * 1024;
+
 type Identity = (Uuid, [u64; 3]);
 
 struct PackMetadata {
@@ -81,12 +83,48 @@ fn external_root(archive: &Archive) -> Result<(&str, String), KernelError> {
     Ok((root, root.into()))
 }
 
+fn module_type_matches(module: &Value, kind: Kind) -> bool {
+    matches!((kind, module.get("type").and_then(Value::as_str)),
+        (Kind::ResourcePack, Some("resources" | "client_data")) |
+        (Kind::BehaviorPack, Some("data" | "script")) |
+        (Kind::WorldTemplate, Some("world_template")))
+}
+
+fn external_tree(archive: &mut Archive, kind: Kind, dest: &Path) -> Result<String, KernelError> {
+    let (prefix, name) = match external_root(archive) {
+        Ok((root, name)) => (if root.is_empty() { String::new() } else { format!("{root}/") }, name),
+        Err(_) if matches!(kind, Kind::BehaviorPack | Kind::ResourcePack) => {
+            // A combined add-on has sibling pack directories. Select only the requested
+            // pack; the other declaration is staged and reported independently.
+            let candidates: Vec<_> = archive.files().filter_map(|file| {
+                let (root, filename) = file.split_once('/')?;
+                (filename == "manifest.json").then(|| (root.to_owned(), file.to_owned()))
+            }).collect();
+            let mut matched = None;
+            for (root, filename) in candidates {
+                let bytes = archive.bytes(&filename, METADATA_LIMIT)?;
+                let Ok(pack) = serde_json::from_slice::<Value>(&bytes) else { continue; };
+                let matches_kind = pack.get("modules").and_then(Value::as_array).is_some_and(|modules| {
+                    !modules.is_empty() && modules.iter().all(|module| module_type_matches(module, kind))
+                });
+                if matches_kind && matched.replace(root).is_some() {
+                    return Err(invalid("ZIP", format!("multiple top-level {kind:?} pack roots")));
+                }
+            }
+            let root = matched.ok_or_else(|| invalid("ZIP", format!("missing top-level {kind:?} pack root")))?;
+            (format!("{root}/"), root)
+        }
+        Err(error) => return Err(error),
+    };
+    archive.tree(&prefix, dest)?;
+    Ok(name)
+}
+
 fn json(path: &Path) -> Result<Value, KernelError> {
     use std::io::Read;
     let file = fs::File::open(path)?;
-    const LIMIT: u64 = 1024 * 1024;
-    if file.metadata()?.len() > LIMIT { return Err(invalid("resource metadata", "size limit exceeded")); }
-    serde_json::from_reader(file.take(LIMIT + 1)).map_err(|e| invalid("resource metadata", e))
+    if file.metadata()?.len() > METADATA_LIMIT { return Err(invalid("resource metadata", "size limit exceeded")); }
+    serde_json::from_reader(file.take(METADATA_LIMIT + 1)).map_err(|e| invalid("resource metadata", e))
 }
 
 fn version(value: &Value) -> Option<[u64; 3]> {
@@ -119,14 +157,8 @@ fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<PackMetadata, 
         .ok_or_else(|| invalid("manifest.json", "missing modules"))?;
     let mut module_ids = HashSet::new();
     for module in modules {
-        let allowed = match (kind, module.get("type").and_then(Value::as_str)) {
-            (Kind::ResourcePack, Some("resources" | "client_data")) |
-            (Kind::BehaviorPack, Some("data" | "script")) |
-            (Kind::WorldTemplate, Some("world_template")) => true,
-            _ => false,
-        };
         let module_id = identity(module, "uuid").ok_or_else(|| invalid("manifest.json", "invalid module identity"))?.0;
-        if !allowed || pack_id.0 == module_id || !module_ids.insert(module_id) {
+        if !module_type_matches(module, kind) || pack_id.0 == module_id || !module_ids.insert(module_id) {
             return Err(invalid("manifest.json", "invalid, duplicate or mismatched module type"));
         }
     }
@@ -267,9 +299,7 @@ pub async fn prepare_tolerant(
                     } else {
                         let mut zip = Archive::open(&file)?;
                         debit_expanded_budget(&zip, &mut expanded_budget)?;
-                        let (root, name) = external_root(&zip)?;
-                        let prefix = if root.is_empty() { String::new() } else { format!("{root}/") };
-                        zip.tree(&prefix, &tree)?;
+                        let name = external_tree(&mut zip, item.kind, &tree)?;
                         (name, tree)
                     }
                 },
@@ -451,4 +481,81 @@ pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<
         }
     }
     (installed, failures, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for &(name, bytes) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn external_mcaddon_selects_the_unique_root_for_each_declared_kind() {
+        let workspace = tempfile::tempdir().unwrap();
+        let behavior = br#"{"header":{"uuid":"00000000-0000-4000-8000-000000000001","version":[1,0,0]},"modules":[{"type":"data","uuid":"00000000-0000-4000-8000-000000000002","version":[1,0,0]}]}"#;
+        let resource = br#"{"header":{"uuid":"00000000-0000-4000-8000-000000000003","version":[1,0,0]},"modules":[{"type":"resources","uuid":"00000000-0000-4000-8000-000000000004","version":[1,0,0]}]}"#;
+        let addon_path = workspace.path().join("combo.mcaddon");
+        write_zip(&addon_path, &[
+            ("First/manifest.json", resource),
+            ("First/textures/example.png", b"resource"),
+            ("Second/manifest.json", behavior),
+            ("Second/entities/example.json", b"behavior"),
+            ("nested/ignored/manifest.json", behavior),
+            ("README.txt", b"not part of either pack"),
+        ]);
+        let digest = format!("{:x}", Sha256::digest(fs::read(&addon_path).unwrap()));
+        let url = "https://example.com/combo.mcaddon";
+        let bundle = serde_json::json!({
+            "schema_version": 2, "id": "example.test", "name": "Example", "author": {"name": "Example"},
+            "description": "", "version": "1.0.0", "license": "MIT", "mode": "standard", "target": "windows",
+            "game_version": "1.26.51.01", "resources": [
+                {"type": "behavior-pack", "url": url, "sha256": &digest},
+                {"type": "resource-pack", "url": url, "sha256": &digest},
+            ],
+        });
+        let bundle_path = workspace.path().join("test.bepack");
+        write_zip(&bundle_path, &[("bepack.json", &serde_json::to_vec(&bundle).unwrap())]);
+        let (manifest, _) = manifest::read(&bundle_path).unwrap();
+        let mut addon = Archive::open(&addon_path).unwrap();
+        for (index, (item, (root, included, excluded, expected))) in manifest.resources.iter().zip([
+            ("Second", "entities/example.json", "textures", b"behavior".as_slice()),
+            ("First", "textures/example.png", "entities", b"resource".as_slice()),
+        ]).enumerate() {
+            assert!(matches!(item.source(), Source::External(u, d) if u == url && d == digest.as_str()));
+            let dest = workspace.path().join(format!("tree-{index}"));
+            assert_eq!(external_tree(&mut addon, item.kind, &dest).unwrap(), root);
+            assert_eq!(fs::read(dest.join(included)).unwrap().as_slice(), expected);
+            assert!(!dest.join(excluded).exists());
+            assert!(!dest.join("README.txt").exists());
+            assert!(pack_metadata(&dest, item.kind, &manifest.game_version).is_ok());
+        }
+
+        let ambiguous_path = workspace.path().join("ambiguous.mcaddon");
+        write_zip(&ambiguous_path, &[
+            ("One/manifest.json", behavior),
+            ("Two/manifest.json", behavior),
+            ("Three/manifest.json", resource),
+        ]);
+        let mut ambiguous = Archive::open(&ambiguous_path).unwrap();
+        let rejected = workspace.path().join("not-staged");
+        let error = external_tree(&mut ambiguous, Kind::BehaviorPack, &rejected).unwrap_err();
+        assert!(error.to_string().contains("multiple top-level BehaviorPack pack roots"));
+        assert!(!rejected.exists());
+        assert_eq!(external_tree(&mut ambiguous, Kind::ResourcePack, &workspace.path().join("staged")).unwrap(), "Three");
+
+        let nested_path = workspace.path().join("nested.mcaddon");
+        write_zip(&nested_path, &[("One/nested/manifest.json", behavior), ("Two/manifest.json", resource)]);
+        let mut nested = Archive::open(&nested_path).unwrap();
+        let error = external_tree(&mut nested, Kind::BehaviorPack, &rejected).unwrap_err();
+        assert!(error.to_string().contains("missing top-level BehaviorPack pack root"));
+        assert!(!rejected.exists());
+    }
 }

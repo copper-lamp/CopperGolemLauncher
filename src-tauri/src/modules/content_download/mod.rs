@@ -2134,7 +2134,7 @@ fn install_staged_content(
         return;
     }
     let outcome = match install_target::classify(&pending.filename) {
-        Some(ext) => install_target::install_staged_with_evidence(
+        Some(ext) => install_target::install_staged_with_receipts(
             &archive,
             ext,
             &pending.content_type,
@@ -2150,10 +2150,7 @@ fn install_staged_content(
         ))),
     };
     match outcome {
-        Ok((landed, evidence)) => {
-            if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
-                write_source_receipt(&landed, &tree, &RemoteSource { url: input.url.clone(), sha256 });
-            }
+        Ok(landed) => {
             mark_record_state_by_id(db, &pending.item_id, "installed", None);
             let _ = set_record_dest(db, &pending.item_id, &landed.to_string_lossy());
             events.publish(

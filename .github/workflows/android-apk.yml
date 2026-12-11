@@ -80,6 +80,11 @@ jobs:
           # = VERSION_21（jvmTarget 21），JDK 17 的 javac 会报 "invalid source release: 21"。
           java-version: 21
 
+      - name: 缓存 Gradle 依赖
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref_name != github.event.repository.default_branch && github.ref_type != 'tag' }}
+
       - name: 准备 Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -164,7 +169,25 @@ jobs:
 
       - name: 打包 Android APK
         # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
-        run: npx tauri android build --apk --debug --target aarch64 --features vendored-openssl
+        shell: bash
+        run: |
+          log=$(mktemp)
+          trap 'rm -f -- "$log"' EXIT
+          for delay in 0 30 90; do
+            if (( delay > 0 )); then
+              echo "::warning::Gradle 依赖仓库返回 HTTP 429，等待 $delay 秒后重试。"
+              sleep "$delay"
+            fi
+            if npx tauri android build --apk --debug --target aarch64 --features vendored-openssl 2>&1 | tee "$log"; then
+              exit 0
+            else
+              status=$?
+            fi
+            if ! grep -Eq 'Received status code 429 from server|HTTP (Error )?429' "$log"; then
+              exit "$status"
+            fi
+          done
+          exit "$status"
 
       - name: 检查 Android 打包产物
         if: always()

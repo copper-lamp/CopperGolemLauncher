@@ -439,17 +439,17 @@ pub fn install_staged(
     roots: &content::ContentRoots,
     dir_name_hint: &str,
 ) -> Result<PathBuf, KernelError> {
-    install_staged_with_evidence(archive, ext, content_type, roots, dir_name_hint, None).map(|(path, _)| path)
+    install_staged_with_receipts(archive, ext, content_type, roots, dir_name_hint, None)
 }
 
-pub(super) fn install_staged_with_evidence(
+pub(super) fn install_staged_with_receipts(
     archive: &Path,
     ext: ExtKind,
     content_type: &str,
     roots: &content::ContentRoots,
     dir_name_hint: &str,
     evidence: Option<&super::ReceiptInput>,
-) -> Result<(PathBuf, Option<(String, String)>), KernelError> {
+) -> Result<PathBuf, KernelError> {
     if !archive.is_file() {
         return Err(KernelError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -470,35 +470,48 @@ pub(super) fn install_staged_with_evidence(
     // 行为包常以 `.mcaddon` 分发；只对 Pack/Zip 采信证据会让它们永远没有回执。
     let verified = evidence.filter(|_| matches!(ext, ExtKind::Pack | ExtKind::Zip | ExtKind::Addon | ExtKind::Template | ExtKind::World))
         .and_then(|input| crate::registry::instance_source::snapshot_archive(archive, input.expected_sha256.as_deref()));
-    let archive_sha256 = verified.as_ref().map(|(_, sha256)| sha256.clone());
+    let remote = verified.as_ref().zip(evidence).map(|((_, sha256), input)| super::RemoteSource {
+        url: input.url.clone(),
+        sha256: sha256.clone(),
+    });
     let extracted = match verified {
         Some((file, _)) => extract_archive_file(file, &extract_root),
         None => extract_archive(archive, &extract_root),
     };
-    let mut tree_sha256 = None;
     let outcome = extracted.and_then(|extracted| {
         // A marketplace .zip/.mcpack/.mcaddon can contain a world, including its
         // own resource and behavior packs. Classify the world before scanning manifests.
-        if matches!(ext, ExtKind::Zip | ExtKind::Pack | ExtKind::Addon) {
-            if let Some(root) = find_world_root(&extracted)? {
-                let template = read_manifest(&root).as_ref().is_some_and(has_template_module);
-                return place_world_content(&root, template, roots, dir_name_hint, true);
-            }
+        let world = if matches!(ext, ExtKind::Zip | ExtKind::Pack | ExtKind::Addon) {
+            find_world_root(&extracted)?
+        } else {
+            None
+        };
+        let placed = if let Some(root) = world {
+            let template = read_manifest(&root).as_ref().is_some_and(has_template_module);
+            place_world_content(&root, template, roots, dir_name_hint, true)?
+        } else if ext == ExtKind::Addon {
+            return place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, true, remote.as_ref());
+        } else {
+            dispatch(extracted, ext, content_type, roots, dir_name_hint, true)?
+        };
+        if let Some(remote) = &remote {
+            record_landed_source(&placed, remote);
         }
-        if archive_sha256.is_some() && discover_addon_pack_roots(&extracted).len() == 1 {
-            tree_sha256 = resolve_pack_root(&extracted).and_then(|root| crate::registry::instance_source::installed_pack_digest(&root));
-        }
-        dispatch(extracted, ext, content_type, roots, dir_name_hint, true)
+        Ok(placed)
     });
     // 解包中间态无价值，无论成败都清掉。
     let _ = std::fs::remove_dir_all(&extract_root);
     let placed = outcome?;
-    // 多包 addon 无法用「解包根」算摘要，改由最终落位目录现算，保证回执可用。
-    let tree_sha256 = tree_sha256.or_else(|| crate::registry::instance_source::installed_pack_digest(&placed));
 
     // 归档已成功落位，暂存可以删了（失败时保留便于重试与排查）。
     let _ = std::fs::remove_file(archive);
-    Ok((placed, tree_sha256.zip(archive_sha256)))
+    Ok(placed)
+}
+
+fn record_landed_source(path: &Path, remote: &super::RemoteSource) {
+    if let Some(tree) = crate::registry::instance_source::installed_pack_digest(path) {
+        super::write_source_receipt(path, &tree, remote);
+    }
 }
 
 /// Import commit: explicit replacement, and worlds always receive a fresh directory.
@@ -546,7 +559,7 @@ fn dispatch(
             };
             place_transaction(&root, &target, roots, replace)
         }
-        ExtKind::Addon => place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, replace),
+        ExtKind::Addon => place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, replace, None),
         ExtKind::Llp => Err(KernelError::InvalidArgument(
             "安卓模组归档不由本路径安装".into(),
         )),
@@ -585,7 +598,7 @@ fn place_world_content(
 /// 3. 逐个原子落位，任一失败回滚本次已落位的包——只装一半比不装更糟。
 #[cfg(test)]
 fn place_addon(extracted: &Path, content_type: &str, roots: &content::ContentRoots, hint: &str) -> Result<PathBuf, KernelError> {
-    place_addon_confirmed(extracted, content_type, roots, hint, true)
+    place_addon_confirmed(extracted, content_type, roots, hint, true, None)
 }
 
 fn place_addon_confirmed(
@@ -594,8 +607,10 @@ fn place_addon_confirmed(
     roots: &content::ContentRoots,
     dir_name_hint: &str,
     replace: bool,
+    remote: Option<&super::RemoteSource>,
 ) -> Result<PathBuf, KernelError> {
     let pack_roots = discover_addon_pack_roots(extracted);
+    let receipt_roots = remote.and_then(|_| addon_receipt_roots(extracted));
     if pack_roots.is_empty() {
         // 布局对不上：宁可不装，也不猜一个目录硬塞。
         return Err(KernelError::InvalidArgument(
@@ -645,8 +660,76 @@ fn place_addon_confirmed(
             "插件包内未找到可安装的行为包或材质包".into(),
         ));
     }
+    // No receipt can escape a failed transaction. Keep the install locks held
+    // through hashing and writing so a later marketplace install cannot replace
+    // these paths or race this add-on's receipt updates.
+    if let (Some(remote), Some([behavior, resource])) = (remote, receipt_roots) {
+        let behavior_dir = roots.com_mojang.join(BEHAVIOR_PACKS);
+        for ((source, _), path) in targets.iter().zip(&placed) {
+            let selected = if path.parent() == Some(behavior_dir.as_path()) {
+                behavior.as_ref()
+            } else {
+                resource.as_ref()
+            };
+            if selected == Some(source) {
+                record_landed_source(path, remote);
+            }
+        }
+    }
     // 行为包优先作为主落点（`.mcaddon` 的主语义通常是行为层）。
     Ok(placed[0].clone())
+}
+
+/// CI gives an archive-root manifest precedence; otherwise a multi-pack archive is
+/// selected by exact module types in immediate child manifests. Marketplace routing
+/// also accepts deeper layouts and aliases, but those alone are not source evidence.
+fn addon_receipt_roots(extracted: &Path) -> Option<[Option<PathBuf>; 2]> {
+    fn entries(root: &Path) -> Option<Vec<std::fs::DirEntry>> {
+        std::fs::read_dir(root).ok()?.collect::<Result<_, _>>().ok()
+    }
+
+    let top_level = entries(extracted)?;
+    let has_manifest = |entries: &[std::fs::DirEntry]| {
+        entries.iter().any(|entry| entry.file_name() == MANIFEST_FILE && entry.path().is_file())
+    };
+    let candidates = if has_manifest(&top_level) {
+        vec![extracted.to_path_buf()]
+    } else {
+        let mut candidates = Vec::new();
+        for entry in top_level {
+            if entry.file_type().ok()?.is_dir() && has_manifest(&entries(&entry.path())?) {
+                candidates.push(entry.path());
+            }
+        }
+        candidates
+    };
+
+    // CI treats any matching module as a candidate (even in a mixed manifest).
+    // BePack runtime, however, requires a pack's modules to agree with its kind.
+    // Count all CI matches before excluding a mixed candidate from receipt output.
+    let mut matches = [Vec::new(), Vec::new()];
+    for candidate in candidates {
+        let path = candidate.join(MANIFEST_FILE);
+        if path.metadata().ok()?.len() > 1024 * 1024 { return None; }
+        let manifest = read_manifest(&candidate)?;
+        if let Some(modules) = manifest.get("modules").and_then(Value::as_array) {
+            let kind_of = |module: &Value| match module.get("type").and_then(Value::as_str) {
+                Some("data" | "script") => Some(0),
+                Some("resources") => Some(1),
+                _ => None,
+            };
+            for (kind, roots) in matches.iter_mut().enumerate() {
+                if modules.iter().any(|module| kind_of(module) == Some(kind)) {
+                    let homogeneous = modules.iter().all(|module| kind_of(module) == Some(kind));
+                    roots.push((candidate.clone(), homogeneous));
+                }
+            }
+        }
+    }
+    Some(matches.map(|mut roots| match roots.pop() {
+        Some((root, true)) if roots.is_empty() => Some(root),
+        _ => None,
+    }))
 }
 
 /// 追加一个 addon 包落点；同名目标自动加序号，避免同一 addon 内的两个包互相覆盖。
@@ -1522,6 +1605,88 @@ mod tests {
         }
         assert!(!roots.com_mojang.join(WORLDS_DIR).exists());
         assert!(!roots.com_mojang.join(TEMPLATES_DIR).exists());
+    }
+
+    #[test]
+    fn marketplace_mcaddon_receipts_require_verified_selectable_landed_trees() {
+        use sha2::{Digest, Sha256};
+        use crate::registry::instance_source::installed_pack_digest;
+        use super::super::{receipts, ReceiptInput};
+
+        for (ambiguous_behavior, verified, block_resource, expected_count) in [
+            (false, true, false, 2),
+            (true, true, false, 1),
+            (false, false, false, 0),
+            (false, true, true, 0),
+        ] {
+            let base = tempfile::tempdir().unwrap();
+            std::fs::write(base.path().join(crate::modules::home::meta::META_FILE), b"{}").unwrap();
+            let roots = content::ContentRoots {
+                com_mojang: base.path().join("com.mojang"),
+                users_root: base.path().join("Users"),
+                worlds: None,
+            };
+            let archive = base.path().join("Combo.mcaddon");
+            let mut files: Vec<(&str, &[u8])> = vec![
+                ("A Behavior/manifest.json", br#"{"header":{"name":"Installed BP"},"modules":[{"type":"data"}]}"#),
+                ("A Behavior/loot_tables/example.json", br#"{"pools":[]}"#),
+                ("B Resources/manifest.json", br#"{"header":{"name":"Installed RP"},"modules":[{"type":"resources"}]}"#),
+                ("B Resources/texts/en_US.lang", b"example=Resources"),
+            ];
+            if ambiguous_behavior {
+                files.push(("C Behavior/manifest.json", br#"{"header":{"name":"Extra BP"},"modules":[{"type":"script"}]}"#));
+            }
+            write_marketplace_archive(&archive, &files);
+            let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&archive).unwrap()));
+            let input = ReceiptInput {
+                url: "https://example.com/Combo.mcaddon".into(),
+                expected_sha256: Some(if verified { sha256.clone() } else { "0".repeat(64) }),
+            };
+
+            let behavior = roots.com_mojang.join(BEHAVIOR_PACKS).join("Installed BP");
+            let resource_dir = roots.com_mojang.join(RESOURCE_PACKS);
+            let resource = resource_dir.join("Installed RP");
+            if block_resource {
+                std::fs::create_dir_all(&behavior).unwrap();
+                std::fs::write(behavior.join("original.txt"), b"original").unwrap();
+                std::fs::write(&resource_dir, b"blocked").unwrap();
+            }
+            let outcome = install_staged_with_receipts(
+                &archive, ExtKind::Addon, TYPE_BEHAVIOR_PACK, &roots, "Combo", Some(&input),
+            );
+            if block_resource {
+                assert!(outcome.is_err());
+                assert_eq!(std::fs::read(behavior.join("original.txt")).unwrap(), b"original");
+                assert!(!behavior.join(MANIFEST_FILE).exists());
+                assert!(receipts::read(base.path()).is_empty());
+                assert!(archive.is_file());
+                continue;
+            }
+            assert_eq!(outcome.unwrap(), behavior);
+            assert!(!archive.exists());
+            if ambiguous_behavior {
+                assert!(roots.com_mojang.join(BEHAVIOR_PACKS).join("Extra BP").is_dir());
+            }
+
+            let receipts = receipts::read(base.path());
+            assert_eq!(receipts.len(), expected_count);
+            let bp_digest = installed_pack_digest(&behavior).unwrap();
+            let rp_digest = installed_pack_digest(&resource).unwrap();
+            assert_ne!(bp_digest, rp_digest);
+            for (path, kind, digest, expected) in [
+                (&behavior, "behavior-pack", &bp_digest, verified && !ambiguous_behavior),
+                (&resource, "resource-pack", &rp_digest, verified),
+            ] {
+                let key = receipts::relative_key(base.path(), path).unwrap();
+                assert_eq!(receipts.contains_key(&key), expected);
+                if let Some(receipt) = receipts.get(&key) {
+                    assert_eq!(receipt.kind, kind);
+                    assert_eq!(receipt.tree_sha256.as_deref(), Some(digest.as_str()));
+                    assert_eq!(receipt.archive_sha256.as_deref(), Some(sha256.as_str()));
+                    assert_eq!(receipt.url.as_deref(), Some(input.url.as_str()));
+                }
+            }
+        }
     }
 
     /// 端到端：真实 addon 结构（任意命名多包）经 `install_staged` 解包、落位，
