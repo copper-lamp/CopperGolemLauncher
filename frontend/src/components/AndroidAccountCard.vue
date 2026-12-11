@@ -85,7 +85,7 @@ async function signOutGoogle() {
 
 onMounted(async () => {
   await loadPlayStatus();
-  unlistenPlay = await listen("play.account.changed", () => {
+  unlistenPlay = await listen("play-account-changed", () => {
     void loadPlayStatus();
   });
 });

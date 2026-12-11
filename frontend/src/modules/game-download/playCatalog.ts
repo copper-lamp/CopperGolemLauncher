@@ -151,7 +151,7 @@ export function initPlayEvents(): Promise<void> {
       task.value = event.payload;
       if (event.payload.state === "done") void refreshLocalState();
     });
-    await listen("play.account.changed", () => {
+    await listen("play-account-changed", () => {
       void refreshLocalState();
     });
   })();

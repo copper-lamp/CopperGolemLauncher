@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import com.copperlamp.coppergolem.game.CopperApkPickerActivity
 import com.copperlamp.coppergolem.game.CopperGameInstance
+import com.copperlamp.coppergolem.game.CopperGameExitHistory
 import com.copperlamp.coppergolem.game.CopperGamePrepareActivity
 import com.copperlamp.coppergolem.game.CopperGameHostBridge
 import com.copperlamp.coppergolem.network.CopperNetworkBridge
@@ -134,6 +135,7 @@ class MainActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         hideLauncherSystemUi()
+        CopperGameExitHistory.capture(applicationContext)
     }
 
     private fun hideLauncherSystemUi() {

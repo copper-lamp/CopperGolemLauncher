@@ -128,9 +128,19 @@ object CopperGameRuntimePreparer {
         val version = game.versionCode
         val maesdk = shouldLoadMaesdk(version)
         val httpClient = shouldLoadHttpClient(version)
-        listener.onLog("加载策略: maesdk=$maesdk httpClient=$httpClient version=$version")
+        val allocatorFirst = manager.engineNeedsMallocRedirect()
+        val strategy = if (allocatorFirst) "allocator-first" else "legacy"
+        listener.onLog("加载策略: $strategy maesdk=$maesdk httpClient=$httpClient version=$version")
 
+        if (allocatorFirst && manager.resolveLibraryPath("MallocRedirect") == null) {
+            throw IllegalStateException("游戏引擎声明依赖 libMallocRedirect.so，但当前 ARM64 游戏包缺少该库")
+        }
         requireLibrary(manager, "c++_shared", 44, listener)
+        if (allocatorFirst) {
+            // Our gxcore has no native graph-loading entry point. Initialize only the
+            // allocator early, before the bundled SDKs; keep their JNI order intact.
+            requireLibrary(manager, "MallocRedirect", 46, listener)
+        }
         if (httpClient || manager.resolveLibraryPath("HttpClient.Android") != null) {
             requireLibrary(manager, "HttpClient.Android", 48, listener)
         }

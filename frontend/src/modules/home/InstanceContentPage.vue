@@ -119,7 +119,7 @@ watch([currentName, contentAllowed], () => void refresh(), { immediate: true });
 let disposed = false;
 let offContentChanged: (() => void) | undefined;
 onMounted(async () => {
-  const off = await listen('home.content-changed', () => { void refresh(); });
+  const off = await listen('home-content-changed', () => { void refresh(); });
   if (disposed) off(); else offContentChanged = off;
 });
 onUnmounted(() => { disposed = true; offContentChanged?.(); });

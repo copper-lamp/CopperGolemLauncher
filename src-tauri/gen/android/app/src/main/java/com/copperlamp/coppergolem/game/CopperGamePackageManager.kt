@@ -286,6 +286,12 @@ class CopperGamePackageManager private constructor(
         return if (file.isFile && file.length() > 0L) file.absolutePath else null
     }
 
+    /** Inspect the prepared engine, not the display version or stale cache entries. */
+    fun engineNeedsMallocRedirect(): Boolean {
+        val engine = resolveLibraryPath("minecraftpe") ?: throw IOException("找不到已准备的 libminecraftpe.so")
+        return "libMallocRedirect.so" in CopperElfDependencies.read(File(engine))
+    }
+
     fun loadLibraryDetailed(name: String): LibraryLoadResult {
         val root = toLibraryFileName(name)
         val visiting = mutableSetOf<String>()
@@ -302,7 +308,13 @@ class CopperGamePackageManager private constructor(
                 }
             }
             visiting.remove(fileName)
-            return loadSingleLibrary(fileName).also { loaded[fileName] = it }
+            CopperGameLifecycleLog.record(context, "native-load-begin", "library=$fileName root=$root")
+            return loadSingleLibrary(fileName).also { result ->
+                val outcome = if (result.loaded) "ok" else "failed"
+                val detail = if (result.loaded) "" else " error=${result.detail.orEmpty().lineSequence().joinToString(" ").take(600)}"
+                CopperGameLifecycleLog.record(context, "native-load-end", "library=$fileName root=$root result=$outcome$detail")
+                loaded[fileName] = result
+            }
         }
         return load(root)
     }

@@ -24,10 +24,11 @@ object CopperGameLifecycleLog {
     private const val MAX_BYTES = 512L * 1024L
     private val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
-    fun record(context: Context?, event: String, detail: String? = null) {
-        if (context == null) return
+    @Synchronized
+    fun record(context: Context?, event: String, detail: String? = null): Boolean {
+        if (context == null) return false
         try {
-            val dir = context.applicationContext.filesDir ?: return
+            val dir = context.applicationContext.filesDir ?: return false
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, FILE_NAME)
             if (file.exists() && file.length() > MAX_BYTES) {
@@ -39,8 +40,10 @@ object CopperGameLifecycleLog {
             val line = "${format.format(Date())} pid=${Process.myPid()} " +
                 "uptime=${SystemClock.elapsedRealtime()}ms $event$suffix"
             file.appendText(line + "\n")
+            return true
         } catch (_: Throwable) {
             // 诊断日志失败不能影响游戏。
+            return false
         }
     }
 
