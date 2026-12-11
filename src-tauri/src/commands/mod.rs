@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod intents;
 pub mod imports;
 pub mod kernel;
+pub mod logs;
 pub mod loader;
 pub mod play;
 pub mod storage;

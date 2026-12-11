@@ -418,6 +418,7 @@ pub fn run() {
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
+            commands::logs::read_launcher_log,
             commands::storage::storage_preview,
             commands::storage::storage_apply,
             commands::storage::storage_cancel,

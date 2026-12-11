@@ -83,6 +83,28 @@ fn external_root(archive: &Archive) -> Result<(&str, String), KernelError> {
     Ok((root, root.into()))
 }
 
+fn native_root_doc(name: &str) -> bool {
+    let (stem, extension) = name.split_once('.').map_or((name, None), |(stem, ext)| (stem, Some(ext)));
+    ["README", "CHANGELOG", "LICENSE", "NOTICE"].iter().any(|doc| stem.eq_ignore_ascii_case(doc))
+        && extension.is_none_or(|ext| ["md", "txt", "rst"].iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+}
+
+fn external_native_root(archive: &Archive) -> Result<(&str, String), KernelError> {
+    if archive.files().any(|file| file == "manifest.json") { return Ok(("", String::new())); }
+    let mut wrappers = archive.files().filter_map(|file| {
+        let (root, name) = file.split_once('/')?;
+        (name == "manifest.json").then_some(root)
+    });
+    let root = wrappers.next().ok_or_else(|| invalid("ZIP", "missing top-level native module directory"))?;
+    let docs: HashSet<_> = archive.files().filter(|name| native_root_doc(name)).collect();
+    if wrappers.next().is_some() || archive.names().any(|name| {
+        name.split('/').next() != Some(root) && !docs.contains(name)
+    }) {
+        return Err(invalid("ZIP", "expected one native module directory with optional root documentation"));
+    }
+    Ok((root, root.into()))
+}
+
 fn module_type_matches(module: &Value, kind: Kind) -> bool {
     matches!((kind, module.get("type").and_then(Value::as_str)),
         (Kind::ResourcePack, Some("resources" | "client_data")) |
@@ -91,7 +113,8 @@ fn module_type_matches(module: &Value, kind: Kind) -> bool {
 }
 
 fn external_tree(archive: &mut Archive, kind: Kind, dest: &Path) -> Result<String, KernelError> {
-    let (prefix, name) = match external_root(archive) {
+    let root = if kind == Kind::NativeMod { external_native_root(archive) } else { external_root(archive) };
+    let (prefix, name) = match root {
         Ok((root, name)) => (if root.is_empty() { String::new() } else { format!("{root}/") }, name),
         Err(_) if matches!(kind, Kind::BehaviorPack | Kind::ResourcePack) => {
             // A combined add-on has sibling pack directories. Select only the requested
@@ -195,15 +218,13 @@ fn verify_world(source: &Path, template: bool) -> Result<(), KernelError> {
     Ok(())
 }
 
-fn native(source: &Path, bundled: bool) -> Result<(String, u16), KernelError> {
+fn native(source: &Path) -> Result<(String, u16), KernelError> {
     let manifest = json(&source.join("manifest.json"))?;
     let entry = manifest.get("entry").and_then(Value::as_str).filter(|entry| portable(entry) && entry.to_ascii_lowercase().ends_with(".dll"))
         .ok_or_else(|| invalid("native-mod/entry", "expected a portable DLL path"))?;
     if !matches!(manifest.get("type").and_then(Value::as_str), Some("native" | "preload-native")) ||
-        !match manifest.get("platform") {
-            None => bundled,
-            Some(platform) => platform.as_str() == Some("client"),
-        } {
+        manifest.get("platform").is_some_and(|platform| platform.as_str() != Some("client"))
+    {
         return Err(invalid("native-mod", "expected a Windows client mod"));
     }
     let name = manifest.get("name").and_then(Value::as_str).filter(|name| portable(name) && !name.contains('/'))
@@ -323,7 +344,7 @@ pub async fn prepare_tolerant(
                 }
                 Kind::World => verify_world(&source, false)?,
                 Kind::NativeMod => {
-                    let (mod_name, machine) = native(&source, matches!(item.source(), Source::Bundled(_)))?;
+                    let (mod_name, machine) = native(&source)?;
                     if name.is_empty() { name = mod_name; }
                     native_machine = Some(machine);
                 }
@@ -495,6 +516,47 @@ mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn external_native_wrapper_allows_only_root_documentation_and_optional_client_platform() {
+        let workspace = tempfile::tempdir().unwrap();
+        let manifest = br#"{"name":"example","type":"native","entry":"bin/example.dll"}"#;
+        let mut dll = [0_u8; 88];
+        dll[..2].copy_from_slice(b"MZ");
+        dll[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        dll[64..68].copy_from_slice(b"PE\0\0");
+        dll[68..70].copy_from_slice(&0x8664_u16.to_le_bytes());
+        dll[86..88].copy_from_slice(&0x2000_u16.to_le_bytes());
+        let path = workspace.path().join("native.zip");
+        let entries: [(&str, &[u8]); 2] = [("wrapper/manifest.json", manifest), ("wrapper/bin/example.dll", &dll)];
+        let docs = ["rEaDmE.Md", "CHANGELOG", "license.TXT", "NOTICE.rst"];
+        let mut files = entries.to_vec();
+        files.extend(docs.map(|name| (name, b"doc".as_slice())));
+        write_zip(&path, &files);
+        let dest = workspace.path().join("staged");
+        let mut archive = Archive::open(&path).unwrap();
+        assert_eq!(external_tree(&mut archive, Kind::NativeMod, &dest).unwrap(), "wrapper");
+        assert_eq!(native(&dest).unwrap(), ("example".to_owned(), 0x8664));
+        for doc in docs { assert!(!dest.join(doc).exists()); }
+        assert!(!dest.join("wrapper").exists());
+        drop(archive);
+
+        for extra in ["README.md.txt", "README-extra.md", "NOTICE.exe", "LICENSE/contents.txt", "extra.txt", "other/manifest.json"] {
+            write_zip(&path, &[entries[0], entries[1], (extra, manifest)]);
+            let mut archive = Archive::open(&path).unwrap();
+            let rejected = workspace.path().join("not-staged");
+            assert!(external_tree(&mut archive, Kind::NativeMod, &rejected).is_err(), "accepted {extra}");
+            assert!(!rejected.exists());
+        }
+
+        let mut metadata: Value = serde_json::from_slice(manifest).unwrap();
+        for platform in [serde_json::json!("client"), serde_json::json!("server"), Value::Null] {
+            let allowed = platform.as_str() == Some("client");
+            metadata["platform"] = platform;
+            fs::write(dest.join("manifest.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
+            assert_eq!(native(&dest).is_ok(), allowed);
+        }
     }
 
     #[test]

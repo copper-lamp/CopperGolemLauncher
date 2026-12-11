@@ -432,6 +432,22 @@
       "working": "正在处理，请稍候；安装不会热加载代码。"
     },
     "about": {
+      "logs": {
+        "title": "运行日志",
+        "open": "查看日志",
+        "source": "日志来源",
+        "launcher": "启动器日志",
+        "game_lifecycle": "游戏生命周期日志",
+        "refresh": "刷新",
+        "copy": "复制全部",
+        "copied": "已复制日志",
+        "copy_manual": "已选中日志，可手动复制。",
+        "loading": "正在读取日志…",
+        "failed": "无法读取日志，请刷新重试。",
+        "empty": "暂时没有日志。",
+        "truncated": "仅显示最近 256 KiB 内的日志。分享前请检查私人信息。",
+        "privacy": "分享前请检查日志中是否有私人信息。"
+      },
       "app_info": "关于本软件",
       "version": "当前版本",
       "check_update": "检查更新",

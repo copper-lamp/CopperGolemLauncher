@@ -432,6 +432,22 @@
       "working": "Working; please wait. Installation does not hot-load code."
     },
     "about": {
+      "logs": {
+        "title": "Runtime logs",
+        "open": "View logs",
+        "source": "Log source",
+        "launcher": "Launcher log",
+        "game_lifecycle": "Game lifecycle log",
+        "refresh": "Refresh",
+        "copy": "Copy all",
+        "copied": "Log copied",
+        "copy_manual": "Log selected. You can copy it manually.",
+        "loading": "Reading the log…",
+        "failed": "Could not read the log. Try refreshing.",
+        "empty": "No log entries yet.",
+        "truncated": "Showing up to the latest 256 KiB. Check for private information before sharing.",
+        "privacy": "Check for private information before sharing."
+      },
       "app_info": "About",
       "version": "Current version",
       "check_update": "Check for updates",

@@ -8,6 +8,7 @@ import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 
 import OnboardingHost from "../../components/onboarding/OnboardingHost.vue";
 import { onboardingKey } from "../../services/onboardingMessages";
+import LauncherLogDialog from "./LauncherLogDialog.vue";
 import SettingSection from "./SettingSection.vue";
 import SettingRow from "./SettingRow.vue";
 import CoButton from "../../components/ui/CoButton.vue";
@@ -22,6 +23,7 @@ const { status } = useUpdate();
 const { isAndroid } = usePlatform();
 const isDev = import.meta.env.DEV;
 const onboardingPreview = ref(false);
+const logsOpen = ref(false);
 
 const SPONSOR_URL = "https://afdian.com/a/CopperLamp";
 
@@ -39,6 +41,9 @@ async function openSponsor(): Promise<void> {
     <SettingSection title-key="settings.about.app_info">
       <SettingRow label-key="settings.about.version">
         <span>{{ status?.current_version ?? "—" }}</span>
+      </SettingRow>
+      <SettingRow label-key="settings.about.logs.title">
+        <CoButton size="sm" @click="logsOpen = true">{{ t("settings.about.logs.open") }}</CoButton>
       </SettingRow>
     </SettingSection>
 
@@ -83,6 +88,7 @@ async function openSponsor(): Promise<void> {
       </SettingRow>
     </SettingSection>
 
+    <LauncherLogDialog v-if="logsOpen" :android="isAndroid" @closed="logsOpen = false" />
     <OnboardingHost v-if="isDev && onboardingPreview" preview @closed="onboardingPreview = false" />
   </div>
 </template>
