@@ -368,15 +368,14 @@ impl ContentDownloadModule {
             proxy_icons(kernel, std::slice::from_mut(&mut detail.item));
             return Ok(detail);
         }
-        let kind = if id.starts_with("lip:") {
-            "detail-game-targets-v2"
-        } else if id.starts_with("cf:") {
-            "detail-project-class-v1"
+        let mut detail: ContentDetail = if id.starts_with("lip:") {
+            // v5 包详情有自己的缓存，不能被旧版市场详情掩盖。
+            Self::detail_uncached(kernel, id).await?
         } else {
-            "detail"
+            let kind = if id.starts_with("cf:") { "detail-project-class-v1" } else { "detail" };
+            let key = metadata_key(kernel, kind, id);
+            crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?
         };
-        let key = metadata_key(kernel, kind, id);
-        let mut detail: ContentDetail = crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?;
         if is_levilamina_identifier(&detail.item.id) || is_levilamina_name(&detail.item.name) {
             return Err(KernelError::InvalidArgument(LEVILAMINA_MANAGED_ERROR.into()));
         }

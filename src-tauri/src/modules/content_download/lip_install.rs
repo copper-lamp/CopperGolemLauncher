@@ -274,7 +274,7 @@ pub async fn install(
 ) -> LipInstallOutcome {
     let identifier = id.strip_prefix("lip:").unwrap_or(id).trim().to_string();
     // 前端把 variant 独立传参；若标识内已含 `#variant` 则不重复拼接。
-    let identifier = match variant.map(str::trim).filter(|v| !v.is_empty()) {
+    let identifier = match variant.map(str::trim) {
         Some(variant) if !identifier.contains('#') => format!("{identifier}#{variant}"),
         _ => identifier,
     };

@@ -1,13 +1,5 @@
-//! 内容下载模块 · LIP 提供器（LL 模组）。
-//!
-//! 数据源为 lipr 索引导 `https://lipr.levimc.org/levilauncher.json`（与 LeviLauncher 一致）。
-//! 该索引仅提供**元数据**（包信息、variants、各版本及版本依赖），不含每版本的直链下载
-//! 地址。因此：
-//! - 列表 / 详情 / 依赖展示可完整提供；
-//! - 「下载」需借助用户预装的 lip（BDS 环境）执行安装，模块提供 lip 环境探测与安装命令，
-//!   不伪造直链。
-//!
-//! 索引整体拉取并缓存（TTL），列表在内存中按关键字 / 页码分页。
+//! 桌面 LL 模组目录：LeviMC v5 索引与按包详情。
+//! 目录只提供元数据；安装仍由内置 LIP 从仓库读取清单和资产。
 
 use std::collections::HashMap;
 
@@ -21,8 +13,7 @@ use super::model::{
     ContentListQuery, PAGE_SIZE, SOURCE_LIP, SORT_DOWNLOADS_ASC, SORT_NAME_ASC, TYPE_LL_MOD,
 };
 
-/// lipr 索引导地址（与 LeviLauncher 前端一致）。
-const INDEX_URL: &str = "https://lipr.levimc.org/levilauncher.json";
+const INDEX_URL: &str = "https://levimc.org/api/v5/mods/index.json";
 /// 索引缓存 TTL（秒）。
 const INDEX_TTL_SECS: u64 = 3600;
 
@@ -43,46 +34,36 @@ struct Package {
     avatar_url: Option<String>,
     tags: Vec<String>,
     hotness: i64,
-    /// preferredVariant（client 优先，否则第一个）。
-    preferred_variants: Vec<Variant>,
+    updated: String,
 }
 
-#[derive(Debug, Clone)]
-struct Variant {
-    key: String,
-    label: String,
-    /// version → 依赖（key → range）。
-    versions: Vec<(String, HashMap<String, String>)>,
-}
-
-const INDEX_CACHE_KEY: &str = "content/lip/desktop-index-v1";
+const INDEX_CACHE_KEY: &str = "content/lip/desktop-v5-index";
 const INDEX_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 fn parse_valid_index(raw: &Value) -> Result<IndexData, KernelError> {
-    let index = parse_index(raw);
-    if index.packages.is_empty() {
-        return Err(KernelError::Module("lipr_index_invalid".into()));
-    }
+    let index = parse_index(raw, &crate::modules::lip::Environment::current().platform)?;
     Ok(index)
 }
 
 /// 公共目录：代理与直连错峰竞速，只有完整、可解析的目录能获胜。
-async fn fetch_index() -> Result<Value, KernelError> {
+async fn fetch_json<T: Send + 'static>(url: reqwest::Url, validate: impl Fn(&Value) -> Result<T, KernelError> + Clone + Send + Sync + 'static) -> Result<Value, KernelError> {
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (_, client)) in crate::services::http_client::public_transports().into_iter().enumerate() {
+        let url = url.clone();
+        let validate = validate.clone();
         tasks.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(index as u64 * 400)).await;
             tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                let mut response = client.get(INDEX_URL).send().await?.error_for_status()?;
+                let mut response = client.get(url).send().await?.error_for_status()?;
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await? {
                     if body.len() + chunk.len() > INDEX_MAX_BYTES {
-                        return Err(KernelError::Module("lipr_index_too_large".into()));
+                        return Err(KernelError::Module("levimc_v5_too_large".into()));
                     }
                     body.extend_from_slice(&chunk);
                 }
                 let raw: Value = serde_json::from_slice(&body)?;
-                parse_valid_index(&raw)?;
+                validate(&raw)?;
                 Ok::<_, KernelError>(raw)
             }).await.map_err(|_| KernelError::Config("LIP 目录请求超时".into()))?
         });
@@ -101,124 +82,63 @@ async fn fetch_index() -> Result<Value, KernelError> {
 async fn index(kernel: &KernelContext) -> Result<IndexData, KernelError> {
     let root = kernel.paths().cache_dir();
     let raw = crate::services::metadata_cache::load_background(
-        &root, INDEX_CACHE_KEY, INDEX_TTL_SECS, fetch_index,
+        &root, INDEX_CACHE_KEY, INDEX_TTL_SECS, || fetch_json(INDEX_URL.parse().expect("static index URL"), parse_valid_index),
     ).await?;
     parse_valid_index(&raw)
 }
 
 // ---------------------------------------------------------------- 解析（可单测）
 
-/// 把 lipr 索引 JSON 解析为内部模型。缺字段容错，返回空表而非报错。
-fn parse_index(json: &Value) -> IndexData {
-    let mut packages = HashMap::new();
-    let Some(root) = json.as_object() else {
-        return IndexData::default();
-    };
-    let Some(pkgs) = root.get("packages").and_then(Value::as_object) else {
-        return IndexData::default();
-    };
-    for (identifier, val) in pkgs {
-        let Some(v) = val.as_object() else {
-            continue;
-        };
-        let info = v.get("info").and_then(Value::as_object);
-        let name = info
-            .and_then(|i| i.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or(identifier)
-            .trim()
-            .to_string();
-        // 加载器本体由实例加载器管理，不能作为内容出现在市场里。
-        if super::is_levilamina_identifier(identifier) || super::is_levilamina_name(&name) {
-            continue;
-        }
-        let description = info
-            .and_then(|i| i.get("description"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let tags: Vec<String> = info
-            .and_then(|i| i.get("tags"))
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.to_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let avatar_url = info
-            .and_then(|i| i.get("avatar_url"))
-            .and_then(Value::as_str)
-            .map(|s| s.to_string());
-        let hotness = v
-            .get("stargazer_count")
-            .or_else(|| v.get("stars"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .max(0);
+fn strings(value: Option<&Value>) -> impl Iterator<Item = &str> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+}
 
-        // variants
-        let variants_obj = v.get("variants").and_then(Value::as_object);
-        let mut variants: Vec<Variant> = Vec::new();
-        if let Some(variants_obj) = variants_obj {
-            for (key, meta) in variants_obj {
-                let Some(meta) = meta.as_object() else {
-                    continue;
-                };
-                let Some(variants_map) = meta.get("versions").and_then(Value::as_object) else {
-                    continue;
-                };
-                let mut versions: Vec<(String, HashMap<String, String>)> = Vec::new();
-                for (vers, vmeta) in variants_map {
-                    let deps = vmeta
-                        .get("dependencies")
-                        .and_then(Value::as_object)
-                        .map(|d| {
-                            d.iter()
-                                .filter_map(|(k, range)| {
-                                    range.as_str().map(|r| (k.clone(), r.to_string()))
-                                })
-                                .collect::<HashMap<String, String>>()
-                        })
-                        .unwrap_or_default();
-                    versions.push((vers.clone(), deps));
-                }
-                versions.sort_by(|a, b| cmp_versions(&b.0, &a.0));
-                variants.push(Variant {
-                    key: key.clone(),
-                    label: meta
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or(key)
-                        .to_string(),
-                    versions,
-                });
-            }
-        }
-        // client 优先排序
-        variants.sort_by_key(|v| match v.key.to_lowercase().as_str() {
-            "client" => 0,
-            "" => 1,
-            _ => 2,
-        });
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value.get(field).and_then(Value::as_str).unwrap_or("")
+}
 
-        packages.insert(
-            identifier.clone(),
-            Package {
-                identifier: identifier.clone(),
-                name,
-                description,
-                author: infer_author(identifier),
-                avatar_url,
-                tags,
-                hotness,
-                preferred_variants: variants,
-            },
-        );
+fn package_row(row: &Value) -> Option<Package> {
+    let id = text(row, "id");
+    let name = text(row, "name");
+    if detail_url(id).is_none() || super::is_levilamina_identifier(id) || super::is_levilamina_name(name) { return None; }
+    let author = text(row, "owner");
+    Some(Package {
+        identifier: id.into(), name: if name.is_empty() { id } else { name }.into(),
+        description: text(row, "description").into(),
+        author: if author.is_empty() { infer_author(id) } else { author.into() },
+        avatar_url: row.get("logo").and_then(Value::as_str).filter(|url| url.starts_with("https://")).map(str::to_owned),
+        tags: strings(row.get("tags")).map(str::to_lowercase).collect(),
+        hotness: row.get("downloads").and_then(Value::as_i64).unwrap_or_default(),
+        updated: text(row, "updated").into(),
+    })
+}
+
+fn parse_index(json: &Value, platform: &str) -> Result<IndexData, KernelError> {
+    let rows = json.get("mods").and_then(Value::as_array).filter(|rows| !rows.is_empty())
+        .ok_or_else(|| KernelError::Module("levimc_v5_index_invalid".into()))?;
+    if !rows.iter().any(|row| detail_url(text(row, "id")).is_some()) {
+        return Err(KernelError::Module("levimc_v5_index_invalid".into()));
     }
-    IndexData { packages }
+    let packages = rows.iter().filter(|row| strings(row.get("side")).any(|side| side == "client")
+        && strings(row.get("platform")).any(|target| target == platform))
+        .filter_map(package_row).map(|p| (p.identifier.to_ascii_lowercase(), p)).collect();
+    Ok(IndexData { packages })
+}
+
+fn detail_url(id: &str) -> Option<reqwest::Url> {
+    let (host, rest) = id.split_once('/')?;
+    let (owner, repo) = rest.split_once('/')?;
+    let valid = |s: &str| !s.is_empty() && s != "." && s != ".."
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !host.eq_ignore_ascii_case("github.com") || !valid(owner) || !valid(repo) { return None; }
+    format!("https://levimc.org/api/v5/mods/github.com/{owner}/{repo}/index.json").parse().ok()
+}
+
+fn validate_detail(json: &Value, key: &str) -> Result<(), KernelError> {
+    if !text(json, "id").eq_ignore_ascii_case(key) || json.get("versions").and_then(Value::as_array).is_none() {
+        return Err(KernelError::Module("levimc_v5_detail_invalid".into()));
+    }
+    Ok(())
 }
 
 /// 从 identifier 推断作者（github owner 或 host 后段）。
@@ -231,35 +151,8 @@ fn infer_author(identifier: &str) -> String {
     }
 }
 
-/// 语义化版本比较（降序用：返回 >0 表示 a<b）。
-fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let pa = parse_semver(a);
-    let pb = parse_semver(b);
-    match (pa, pb) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.cmp(b),
-    }
-}
-
-/// 解析 semver 为可比较元组；解析失败返回 None。
-fn parse_semver(v: &str) -> Option<(u32, u32, u32)> {
-    let s = v.trim().trim_start_matches('v');
-    let core = s.split('-').next().unwrap_or(s);
-    let mut it = core.split('.');
-    let major: u32 = it.next()?.parse().ok()?;
-    let minor: u32 = it.next().unwrap_or("0").parse().ok()?;
-    let patch: u32 = it.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
-}
-
 // ---------------------------------------------------------------- 对外接口
 
-/// 列表：关键字搜索 + 排序 + 页码分页。
-///
-/// 游戏版本过滤对 LL 模组不适用：lipr 索引只声明 LeviLamina 依赖，没有 MCBE
-/// 游戏版本元数据，因此指定 `game_version` 时返回空列表（不伪造匹配）。
 /// 索引里出现过的全部标签（升序去重），供前端平铺筛选栏。
 pub async fn tags(_kernel: &KernelContext) -> Result<Vec<String>, KernelError> {
     let data = index(_kernel).await?;
@@ -277,9 +170,7 @@ pub async fn list(
     _kernel: &KernelContext,
     query: &ContentListQuery,
 ) -> Result<ContentListPage, KernelError> {
-    // 游戏版本过滤对 LL 模组不成立：lipr 索引没有 MC 版本元数据。
-    // 旧实现直接返回空结果，于是用户一旦选过版本筛选，整个 LL 来源就"搜不到"。
-    // 现在的语义是**不按版本过滤**（宁可多给，也不静默吞掉整个来源）。
+    // 保持市场既有查询行为；每版本兼容性由详情的游戏版本字段展示。
 
     let data = index(_kernel).await?;
     let search = query.search.as_deref().unwrap_or("").to_lowercase();
@@ -305,7 +196,7 @@ pub async fn list(
                 .then_with(|| a.name.cmp(&b.name))
         }),
         SORT_NAME_ASC => matched.sort_by(|a, b| a.name.cmp(&b.name)),
-        // downloads_desc 与 updated_desc：索引无更新时间，统一按热度降序（>= 而非伪造时间）。
+        super::model::SORT_UPDATED_DESC => matched.sort_by(|a,b| b.latest_published_at.cmp(&a.latest_published_at).then_with(|| a.id.cmp(&b.id))),
         _ => matched.sort_by(|a, b| {
             b.download_count
                 .cmp(&a.download_count)
@@ -333,30 +224,33 @@ pub async fn list(
 
 /// 详情：identifier → 版本文件 + 依赖。
 pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<ContentDetail, KernelError> {
-    let key = identifier.split('#').next().unwrap_or(identifier).to_string();
+    let base = identifier.split('#').next().unwrap_or(identifier);
+    let key = if base.split('/').count() == 2 { format!("github.com/{base}") } else { base.to_owned() };
     if super::is_levilamina_identifier(&key) {
         return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
     }
-    let data = index(_kernel).await?;
-    let pkg = data
-        .packages
-        .get(&key)
-        .ok_or_else(|| KernelError::InvalidArgument(format!("包 `lip:{key}` 不存在")))?;
-
-    let item = package_to_item(pkg);
-    // A failed/absent catalog leaves targets unknown; never infer MCBE from package semver.
-    let catalog = match super::loader_catalog::LoaderCatalog::load(_kernel.paths().cache_dir(), _kernel.github_proxy()).await {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            log::warn!("[content-download] LIP target game catalog unavailable: {error}");
-            super::loader_catalog::LoaderCatalog::default()
-        }
-    };
+    let url = detail_url(&key).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
+    let cache_key = format!("content/lip/desktop-v5-detail/{}", key.to_ascii_lowercase());
+    let expected = key.clone();
+    let raw = crate::services::metadata_cache::load_background(
+        &_kernel.paths().cache_dir(), &cache_key, INDEX_TTL_SECS,
+        move || fetch_json(url, move |raw| validate_detail(raw, &expected)),
+    ).await?;
+    validate_detail(&raw, &key)?;
+    let pkg = package_row(&raw).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
+    let mut item = package_to_item(&pkg);
+    let platform = crate::modules::lip::Environment::current().platform;
     let mut files: Vec<ContentFile> = Vec::new();
-    for variant in &pkg.preferred_variants {
-        for (vers, deps) in &variant.versions {
+    for release in raw["versions"].as_array().into_iter().flatten() {
+        let vers = text(release, "version");
+        if semver::Version::parse(vers).is_err() { continue; }
+        let Some(variants) = release.get("variants").and_then(Value::as_object) else { continue; };
+        for (variant, entries) in variants {
+            let Some(entry) = entries.as_array().into_iter().flatten()
+                .find(|entry| text(entry, "side") == "client" && text(entry, "platform") == platform) else { continue; };
+            let deps = entry.get("deps").and_then(Value::as_object).into_iter().flatten()
+                .filter_map(|(id, range)| Some((id.as_str(), range.as_str()?)));
             let dependencies: Vec<ContentDependency> = deps
-                .iter()
                 .map(|(k, range)| ContentDependency {
                     ref_id: format!("lip:{}", k.split('#').next().unwrap_or(k)),
                     // 索引导不含依赖方名字，详情跳转后再解析。
@@ -364,16 +258,10 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
                     kind: "required".into(),
                 })
                 .collect();
-            let loader_ranges: Vec<&str> = deps.iter().filter_map(|(dependency, range)| {
-                let (package, variant) = dependency.split_once('#').unwrap_or((dependency.as_str(), ""));
-                (package.eq_ignore_ascii_case("github.com/LiteLDev/LeviLamina")
-                    && (variant.is_empty() || variant.eq_ignore_ascii_case("client")))
-                    .then_some(range.as_str())
-            }).collect();
-            let game_versions = catalog.games_for_loader_ranges(&loader_ranges);
+            let game_versions = strings(release.pointer("/games/client")).map(str::to_owned).collect();
             files.push(ContentFile {
-                id: format!("lip-f:{key}:{}:{vers}", variant.key),
-                version: vers.clone(),
+                id: format!("lip-f:{key}:{}:{vers}", variant),
+                version: vers.into(),
                 filename: format!("{key}@{vers}"),
                 // lip 无直链，交由安装流程处理。
                 download_url: String::new(),
@@ -381,15 +269,16 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
                 sha256: None,
                 game_versions,
                 dependencies,
-                release_type: if vers.contains('-') { "beta" } else { "release" }.into(),
-                // variant 独立下发给 lipd（包引用 `github.com/owner/repo#<variant>`）。
-                variant: Some(variant.key.clone()),
-                published_at_hint: String::new(),
+                release_type: if release.get("prerelease").and_then(Value::as_bool).unwrap_or_else(|| vers.contains('-')) { "beta" } else { "release" }.into(),
+                // 空字符串是显式默认变体，区别于不传变体。
+                variant: Some(variant.clone()),
+                published_at_hint: text(release, "released").into(),
             });
         }
     }
     // Keep variants distinct: the file id and install reference carry their variant.
-    files.sort_by(|a, b| cmp_versions(&b.version, &a.version));
+    files.sort_by(|a, b| semver::Version::parse(&b.version).ok().cmp(&semver::Version::parse(&a.version).ok()).then_with(|| a.variant.cmp(&b.variant)));
+    if let Some(file) = files.first() { item.latest_version = file.version.clone(); }
     let mut game_versions: Vec<String> = files.iter().flat_map(|file| file.game_versions.iter().cloned()).collect();
     game_versions.sort_by(|a, b| {
         let parts = |value: &str| value.split('.').map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
@@ -416,7 +305,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
 
 /// 拉取 LL 模组 readme 原文（GitHub，按用户语言优先）。
 ///
-/// lipr 索引导只声明项目 identifier，不含文档；readme 从对应 GitHub 仓库抓取。
+/// README 仍经内核 GitHub 代理策略按语言抓取。
 /// 非 GitHub 项目（或无对应仓库）返回 `None`，不伪造内容。
 pub async fn readme(
     _kernel: &KernelContext,
@@ -681,11 +570,6 @@ fn tag_matches(tags: &[String], tag: Option<&str>) -> bool {
 }
 
 fn package_to_item(p: &Package) -> ContentItem {
-    let latest = p
-        .preferred_variants
-        .first()
-        .and_then(|v| v.versions.first().map(|(v, _)| v.clone()))
-        .unwrap_or_else(|| "latest".to_string());
     ContentItem {
         id: format!("lip:{}", p.identifier),
         source: SOURCE_LIP.to_string(),
@@ -697,9 +581,9 @@ fn package_to_item(p: &Package) -> ContentItem {
         categories: p.tags.clone(),
         min_game_version: None,
         max_game_version: None,
-        latest_version: latest,
+        latest_version: String::new(),
         download_count: p.hotness.max(0) as u64,
-        latest_published_at: String::new(),
+        latest_published_at: p.updated.clone(),
     }
 }
 
@@ -736,80 +620,31 @@ mod tests {
         assert_eq!(classify_text_response(StatusCode::OK, None), Fetched::Unreachable);
     }
 
-    fn sample_json() -> Value {
-        serde_json::json!({
-            "packages": {
-                "liteldev/tstamp": {
-                    "info": {
-                        "name": "TSTAMP",
-                        "description": "时间戳显示",
-                        "tags": ["utility", "chat"],
-                        "avatar_url": "http://x/avatar.png"
-                    },
-                    "updated_at": "2026-01-01",
-                    "stargazer_count": 42,
-                    "variants": {
-                        "client": {
-                            "label": "Client Side",
-                            "versions": {
-                                "1.3.0": {
-                                    "dependencies": {
-                                        "github.com/liteldev/levilamina": ">=0.14.0"
-                                    }
-                                },
-                                "1.2.0": {
-                                    "dependencies": {
-                                        "github.com/liteldev/levilamina": ">=0.13.0"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        })
-    }
-
     #[test]
-    fn invalid_refresh_preserves_last_good_index() {
-        assert!(parse_valid_index(&sample_json()).is_ok());
-        for invalid in [serde_json::json!(null), serde_json::json!({"packages":[]}),
-            serde_json::json!({"error":"upstream changed"}), serde_json::json!({"packages":{}})] {
-            assert!(parse_valid_index(&invalid).is_err());
-        }
-    }
-    #[test]
-    fn parse_index_orders_versions_descending() {
-        let data = parse_index(&sample_json());
-        let pkg = data.packages.get("liteldev/tstamp").unwrap();
-        assert_eq!(pkg.name, "TSTAMP");
-        assert_eq!(pkg.author, "liteldev");
-        let v = pkg.preferred_variants.first().unwrap();
-        assert_eq!(v.versions[0].0, "1.3.0");
-        assert_eq!(v.versions[1].0, "1.2.0");
+    fn v5_index_filters_platform_and_rejects_legacy_shape() {
+        let raw = serde_json::json!({"mods":[
+            {"id":"github.com/LiteLDev/Arke","side":["client"],"platform":["win-x64"]},
+            {"id":"github.com/LiteLDev/LeviLamina","side":["client"],"platform":["win-x64"]},
+            {"id":"github.com/example/server","side":["server"],"platform":["win-x64"]}
+        ]});
+        let parsed = parse_index(&raw, "win-x64").unwrap();
+        assert_eq!(parsed.packages.len(), 1);
+        assert!(parsed.packages.contains_key("github.com/liteldev/arke"));
+        assert!(parse_index(&serde_json::json!({"packages":{}}), "win-x64").is_err());
+        assert!(detail_url("github.com/../Arke").is_none());
     }
 
     #[test]
     fn package_to_item_maps_fields() {
-        let data = parse_index(&sample_json());
-        let pkg = data.packages.get("liteldev/tstamp").unwrap();
-        let item = package_to_item(pkg);
-        assert_eq!(item.id, "lip:liteldev/tstamp");
+        let pkg = package_row(&serde_json::json!({"id":"github.com/LiteLDev/TSTAMP", "name":"TSTAMP", "downloads":42, "tags":["utility"]})).unwrap();
+        let item = package_to_item(&pkg);
+        assert_eq!(item.id, "lip:github.com/LiteLDev/TSTAMP");
         assert_eq!(item.source, SOURCE_LIP);
         assert_eq!(item.content_type, TYPE_LL_MOD);
-        assert_eq!(item.latest_version, "1.3.0");
         assert_eq!(item.download_count, 42);
         assert!(item.categories.contains(&"utility".to_string()));
     }
 
-    #[test]
-    fn semver_parse_and_compare() {
-        assert_eq!(parse_semver("1.3.0"), Some((1, 3, 0)));
-        assert_eq!(parse_semver("v1.2"), Some((1, 2, 0)));
-        assert_eq!(parse_semver("1.3.0-beta.1"), Some((1, 3, 0)));
-        assert_eq!(parse_semver("abc"), None);
-        assert_eq!(cmp_versions("1.3.0", "1.2.0"), std::cmp::Ordering::Greater);
-    }
 
     #[test]
     fn infer_project_url_github() {
