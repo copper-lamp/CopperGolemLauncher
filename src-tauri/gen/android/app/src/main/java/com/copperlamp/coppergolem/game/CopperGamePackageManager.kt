@@ -46,7 +46,16 @@ class CopperGamePackageManager private constructor(
         "libHttpClient.Android.so",
     )
 
-    private val extractableLibs = requiredLibs + optionalLibs
+    private val gameDependencies = linkedMapOf<String, List<String>>()
+
+    // Public NDK libraries must always resolve through the Android linker.
+    private val androidPublicLibraries = setOf(
+        "libaaudio.so", "libamidi.so", "libandroid.so", "libbinder_ndk.so", "libc.so",
+        "libcamera2ndk.so", "libdl.so", "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so",
+        "libGLESv3.so", "libjnigraphics.so", "liblog.so", "libm.so", "libmediandk.so",
+        "libnativewindow.so", "libneuralnetworks.so", "libOpenMAXAL.so", "libOpenSLES.so",
+        "libstdc++.so", "libsync.so", "libvulkan.so", "libz.so",
+    )
 
     /** 这些库随启动器打包，通过 `System.loadLibrary` 加载，不从用户 APK 解压。 */
     private val systemLoadedLibs = arrayOf(
@@ -118,45 +127,71 @@ class CopperGamePackageManager private constructor(
             false
         }
 
-        val cacheRequired = cacheRequiredLibs()
-        var cacheHit = markerMatches
-        if (cacheHit) {
-            for (lib in cacheRequired) {
-                val file = File(outputDir, lib)
-                if (!file.isFile || file.length() == 0L) {
-                    cacheHit = false
-                    break
+        val abi = CopperGameLayout.deviceAbi()
+        require(abi == "arm64-v8a") { "当前启动器只支持 ARM64 游戏原生库，设备 ABI: $abi" }
+        val archives = mutableListOf<ZipFile>()
+        try {
+            apkFiles.forEach { archives += ZipFile(it) }
+            val sources = mutableMapOf<String, ZipFile>()
+            val prefix = "lib/$abi/"
+            for (archive in archives) {
+                val entries = archive.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || !entry.name.startsWith(prefix)) continue
+                    val name = entry.name.removePrefix(prefix)
+                    if (CopperElfDependencies.isLibraryName(name) && name !in systemLoadedLibs) {
+                        sources.putIfAbsent(name, archive)
+                    }
                 }
             }
-        }
-        if (cacheHit) {
-            report("原生库缓存命中: $outputDir")
-            for (lib in extractableLibs) {
-                runCatching { ensureReadOnly(File(outputDir, lib)) }
+            val roots = cacheRequiredLibs().toList() + optionalLibs.filter { it in sources }
+            val nextGraph = linkedMapOf<String, List<String>>()
+            fun visit(name: String, reuse: Boolean) {
+                if (name in nextGraph) return
+                if (nextGraph.size >= 256) throw IOException("APK 原生库依赖数量超出限制")
+                val archive = sources[name] ?: throw IOException("APK 缺少必需的 $abi 原生库: $name")
+                val output = File(outputDir, name)
+                if (!reuse) {
+                    archive.getInputStream(archive.getEntry("$prefix$name")).use {
+                        copyStreamToReadOnlyFile(it, output)
+                    }
+                    if (!CopperNativeImageGuard.processRequired(output)) {
+                        output.delete()
+                        throw IOException("原生库镜像处理失败: $name")
+                    }
+                    report("已解压 $name ($abi)")
+                }
+                ensureReadOnly(output)
+                val dependencies = CopperElfDependencies.read(output).filter { needed ->
+                    needed in sources && needed !in androidPublicLibraries
+                }
+                nextGraph[name] = dependencies
+                dependencies.forEach { visit(it, reuse) }
             }
-            return
-        }
-        report("原生库缓存未命中，开始解压")
-
-        val apkPaths = apkFiles.map { it.absolutePath }
-        val deviceAbi = CopperGameLayout.deviceAbi()
-        apkPaths.forEach { extractFromApk(it, outputDir, deviceAbi) }
-
-        if (cacheRequired.any { !File(outputDir, it).isFile || File(outputDir, it).length() == 0L }) {
-            report("首选 ABI $deviceAbi 缺少部分库，回退其它 ABI: ${CopperGameLayout.fallbackAbis(deviceAbi)}")
-            CopperGameLayout.fallbackAbis(deviceAbi).forEach { abi ->
-                apkPaths.forEach { extractFromApk(it, outputDir, abi) }
+            if (markerMatches) {
+                try {
+                    roots.forEach { visit(it, true) }
+                    gameDependencies.putAll(nextGraph)
+                    report("原生库缓存命中: $outputDir")
+                    return
+                } catch (error: IOException) {
+                    report("原生库缓存需重建: ${error.message}")
+                    nextGraph.clear()
+                }
             }
+            if (manifestFile.exists() && !manifestFile.delete()) {
+                throw IOException("无法清除旧原生库缓存标记: $manifestFile")
+            }
+            report("原生库缓存未命中，开始解压")
+            roots.forEach { visit(it, false) }
+            gameDependencies.putAll(nextGraph)
+            runCatching { manifestFile.writeText(manifestText) }
+                .onFailure { Log.w(TAG, "写入解压清单失败: ${it.message}") }
+            report("原生库解压完成")
+        } finally {
+            archives.forEach { runCatching { it.close() } }
         }
-
-        val missing = cacheRequired.filter { !File(outputDir, it).isFile || File(outputDir, it).length() == 0L }
-        if (missing.isNotEmpty()) {
-            throw IllegalStateException("APK 缺少必需的原生库: ${missing.joinToString()}")
-        }
-
-        runCatching { manifestFile.writeText(manifestText) }
-            .onFailure { Log.w(TAG, "写入解压清单失败: ${it.message}") }
-        report("原生库解压完成")
     }
 
     private fun collectApkFiles(): List<File> {
@@ -190,31 +225,6 @@ class CopperGamePackageManager private constructor(
                 .append(file.absolutePath).append('|')
                 .append(file.length()).append('|')
                 .append(file.lastModified()).append('\n')
-        }
-    }
-
-    private fun extractFromApk(apkPath: String, outputDir: File, abi: String) {
-        val apkFile = File(apkPath)
-        if (!apkFile.isFile) {
-            Log.w(TAG, "APK 不存在: $apkPath")
-            return
-        }
-        try {
-            ZipFile(apkFile).use { zip ->
-                val abiPrefix = "lib/$abi/"
-                for (lib in extractableLibs) {
-                    val entry = zip.getEntry("$abiPrefix$lib") ?: continue
-                    val output = File(outputDir, lib)
-                    copyStreamToReadOnlyFile(zip.getInputStream(entry), output)
-                    if (!CopperNativeImageGuard.processRequired(output)) {
-                        output.delete()
-                        throw IOException("原生库镜像处理失败: ${output.name}")
-                    }
-                    report("已解压 ${output.name} ($abi)")
-                }
-            }
-        } catch (error: Exception) {
-            Log.w(TAG, "从 $apkPath 解压失败: ${error.message}")
         }
     }
 
@@ -270,12 +280,35 @@ class CopperGamePackageManager private constructor(
     // ------------------------------------------------------------------ 加载
 
     fun resolveLibraryPath(name: String): String? {
-        val file = File(nativeLibDir, toLibraryFileName(name))
+        val fileName = toLibraryFileName(name)
+        if (fileName !in gameDependencies) return null
+        val file = File(nativeLibDir, fileName)
         return if (file.isFile && file.length() > 0L) file.absolutePath else null
     }
 
-    @SuppressLint("UnsafeDynamicallyLoadedCode")
     fun loadLibraryDetailed(name: String): LibraryLoadResult {
+        val root = toLibraryFileName(name)
+        val visiting = mutableSetOf<String>()
+        val loaded = mutableMapOf<String, LibraryLoadResult>()
+        fun load(fileName: String): LibraryLoadResult {
+            loaded[fileName]?.let { return it }
+            if (!visiting.add(fileName)) {
+                return LibraryLoadResult(name, fileName, "实例解压库缓存", false, 0, "原生库依赖成环: $fileName")
+            }
+            for (dependency in gameDependencies[fileName].orEmpty()) {
+                val result = load(dependency)
+                if (!result.loaded) {
+                    return result.copy(name = name, fileName = root, detail = "$dependency: ${result.detail}")
+                }
+            }
+            visiting.remove(fileName)
+            return loadSingleLibrary(fileName).also { loaded[fileName] = it }
+        }
+        return load(root)
+    }
+
+    @SuppressLint("UnsafeDynamicallyLoadedCode")
+    private fun loadSingleLibrary(name: String): LibraryLoadResult {
         val fileName = toLibraryFileName(name)
         val normalized = normalizeLibraryName(name)
         val startedAt = SystemClock.elapsedRealtime()
@@ -301,9 +334,9 @@ class CopperGamePackageManager private constructor(
         }
 
         val path = resolveLibraryPath(name)
-        val libFile = path?.let(::File) ?: File(nativeLibDir, fileName)
+        val libFile = path?.let(::File)
         val source = "实例解压库缓存"
-        if (!libFile.isFile || libFile.length() == 0L) {
+        if (libFile == null || !libFile.isFile || libFile.length() == 0L) {
             val detail = "$fileName 不在 $nativeLibDir"
             Log.w(TAG, detail)
             return LibraryLoadResult(normalized, fileName, source, false, elapsedSince(startedAt), detail)
@@ -425,7 +458,7 @@ class CopperGamePackageManager private constructor(
 
     companion object {
         private const val TAG = "CopperGamePackage"
-        private const val EXTRACTOR_VERSION = 1
+        private const val EXTRACTOR_VERSION = 2
 
         @Volatile
         private var instance: CopperGamePackageManager? = null
@@ -455,7 +488,7 @@ class CopperGamePackageManager private constructor(
         }
 
         private fun toLibraryFileName(name: String): String =
-            if (name.startsWith("lib") && name.endsWith(".so")) name
+            if (CopperElfDependencies.isLibraryName(name)) name
             else "lib${normalizeLibraryName(name)}.so"
 
         private fun normalizeLibraryName(name: String): String =
