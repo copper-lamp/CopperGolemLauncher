@@ -342,6 +342,8 @@ bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *dama
     const std::int64_t now = NowNanos();
     GlState saved;
     SaveGlState(saved);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glDisable(GL_RASTERIZER_DISCARD);
     glActiveTexture(GL_TEXTURE0);
     if (!EnsureGl()) {
         RestoreGlState(saved);
@@ -392,6 +394,8 @@ bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *dama
     } else {
         mBackdrop.Invalidate();
     }
+
+    mShell->SetBackdropLuma(mBackdrop.Luminance());
 
     // Blur passes bind their own FBOs and viewports. Draw to the EGL back buffer.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);

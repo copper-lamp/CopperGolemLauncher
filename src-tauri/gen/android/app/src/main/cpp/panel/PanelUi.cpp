@@ -117,31 +117,66 @@ std::uint64_t Ui::Id(std::string_view label) const {
 }
 
 Spring &Ui::SpringFor(std::uint64_t id, const SpringPreset &preset, float initial) {
-    SpringSlot &slot = mSprings[id];
+    auto [iterator, inserted] = mSprings.try_emplace(id);
+    SpringSlot &slot = iterator->second;
+    if (inserted || slot.lastFrame + 1 < mFrame) {
+        slot.spring.Snap(initial);
+        slot.spring.ResetTiming();
+    }
     slot.lastFrame = mFrame;
     slot.spring.Configure(preset);
-    if (slot.lastFrame == mFrame && mFrame == 1) {
-        slot.spring.Snap(initial);
-    }
     return slot.spring;
 }
 
 float Ui::Animate(std::uint64_t id, float target, const SpringPreset &preset) {
-    SpringSlot &slot = mSprings[id];
-    slot.lastFrame = mFrame;
-    slot.spring.Configure(preset);
-    return slot.spring.Tick(target, mNowNanos);
+    return SpringFor(id, preset, target).Tick(target, mNowNanos);
+}
+
+Ui::PaintScope::PaintScope(Ui &ui, Vec2 pivot, float scale, Vec2 offset, float opacity)
+    : mUi(ui), mOffset(ui.mPaintOffset), mScale(ui.mPaintScale), mOpacity(ui.mPaintOpacity) {
+    ui.mPaintOffset = mOffset + (offset + pivot * (1.0f - scale)) * mScale;
+    ui.mPaintScale *= scale;
+    ui.mPaintOpacity *= opacity;
+}
+
+Ui::PaintScope::~PaintScope() {
+    mUi.mPaintOffset = mOffset;
+    mUi.mPaintScale = mScale;
+    mUi.mPaintOpacity = mOpacity;
+}
+
+Vec2 Ui::PaintPoint(const Vec2 &point) const { return point * mPaintScale + mPaintOffset; }
+
+Rect Ui::PaintRect(const Rect &rect) const {
+    const Vec2 origin = PaintPoint({rect.x, rect.y});
+    return {origin.x, origin.y, rect.w * mPaintScale, rect.h * mPaintScale};
+}
+
+const Pointer &Ui::PointerState() const {
+    static const Pointer idle;
+    return mInteractive ? mInput.Primary() : idle;
+}
+
+const std::vector<KeyEvent> &Ui::Keys() const {
+    static const std::vector<KeyEvent> empty;
+    return mInteractive ? mInput.Keys() : empty;
+}
+
+void Ui::CancelPointerCapture() {
+    mActiveId = 0;
+    mLongPressId = 0;
+    mScrollActiveId = 0;
 }
 
 void Ui::AddRegion(const Rect &rect) {
-    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+    if (!mInteractive || rect.w <= 0.0f || rect.h <= 0.0f) {
         return;
     }
     mRegions.push_back(rect);
 }
 
 void Ui::HandlePress(const Rect &rect, std::uint64_t id) {
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.downPosition)) {
         mActiveId = id;
         mLongPressId = 0;
@@ -150,10 +185,10 @@ void Ui::HandlePress(const Rect &rect, std::uint64_t id) {
 
 bool Ui::Clicked(const Rect &rect, std::uint64_t id) {
     AddRegion(rect);
-    if (mSuppressClicks) {
+    if (!mInteractive || mSuppressClicks) {
         return false;
     }
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     HandlePress(rect, id);
     if (mActiveId == id && pointer.released) {
         const bool inside = rect.Contains(pointer.position);
@@ -165,7 +200,7 @@ bool Ui::Clicked(const Rect &rect, std::uint64_t id) {
 
 bool Ui::PressedInside(const Rect &rect, std::uint64_t id) {
     AddRegion(rect);
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     HandlePress(rect, id);
     return mActiveId == id && pointer.down;
 }
@@ -173,11 +208,11 @@ bool Ui::PressedInside(const Rect &rect, std::uint64_t id) {
 bool Ui::Claim(const Rect &rect, std::uint64_t id) {
     AddRegion(rect);
     HandlePress(rect, id);
-    return mActiveId == id && mInput.Primary().down;
+    return mActiveId == id && PointerState().down;
 }
 
 bool Ui::LongPressed(const Rect &rect, std::uint64_t id) {
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     if (mActiveId != id || !pointer.down || !pointer.longPressed) {
         return false;
     }
@@ -189,9 +224,9 @@ bool Ui::LongPressed(const Rect &rect, std::uint64_t id) {
 }
 
 float Ui::PressAmount(std::uint64_t id, const Rect &rect) {
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     const bool active = mActiveId == id && pointer.down && rect.Contains(pointer.position);
-    return Animate(id ^ 0x9E3779B97F4A7C15ull, active ? 1.0f : 0.0f, springs::kPress);
+    return Saturate(Animate(id ^ 0x9E3779B97F4A7C15ull, active ? 1.0f : 0.0f, springs::kPress));
 }
 
 int Ui::FontHandle(const std::string &fontId, int weight) {
@@ -213,18 +248,26 @@ int Ui::FontHandle(const std::string &fontId, int weight) {
     return handle;
 }
 
+int Ui::ResolveFont(int fontHandle, int weight) {
+    if (fontHandle == 0 && weight >= 700) {
+        const int bold = FontHandle(std::string(), 700);
+        return bold >= 0 ? bold : fontHandle;
+    }
+    return fontHandle;
+}
+
 float Ui::MeasureText(std::string_view text, float sizeSp, int weight, int fontHandle) {
     if (text.empty()) {
         return 0.0f;
     }
-    return mAtlas.MeasureText(fontHandle, mMetrics.Sp(sizeSp), text);
+    return mAtlas.MeasureText(ResolveFont(fontHandle, weight), mMetrics.Sp(sizeSp), text);
 }
 
 float Ui::MeasureTextPx(std::string_view text, float sizePx, int weight, int fontHandle) {
     if (text.empty()) {
         return 0.0f;
     }
-    return mAtlas.MeasureText(fontHandle, sizePx, text);
+    return mAtlas.MeasureText(ResolveFont(fontHandle, weight), sizePx, text);
 }
 
 void Ui::DrawTextPx(std::string_view text, float x, float baselineY, float sizePx, const Color &color, int weight,
@@ -232,7 +275,7 @@ void Ui::DrawTextPx(std::string_view text, float x, float baselineY, float sizeP
     if (text.empty() || !color.Visible()) {
         return;
     }
-    const AtlasEntry *entry = mAtlas.Text(fontHandle, sizePx, text);
+    const AtlasEntry *entry = mAtlas.Text(ResolveFont(fontHandle, weight), sizePx, text);
     if (entry == nullptr) {
         return;
     }
@@ -244,7 +287,7 @@ void Ui::DrawTextPx(std::string_view text, float x, float baselineY, float sizeP
     }
     const Rect destination{drawX - entry->pad, baselineY + entry->ascent - entry->pad, static_cast<float>(entry->width),
                            static_cast<float>(entry->height)};
-    mRenderer.DrawAlpha(destination, *entry, color);
+    mRenderer.DrawAlpha(PaintRect(destination), *entry, color.ScaledAlpha(mPaintOpacity));
 }
 
 void Ui::DrawText(std::string_view text, float x, float baselineY, float sizeSp, const Color &color, int weight,
@@ -253,7 +296,7 @@ void Ui::DrawText(std::string_view text, float x, float baselineY, float sizeSp,
         return;
     }
     const float sizePx = mMetrics.Sp(sizeSp);
-    const AtlasEntry *entry = mAtlas.Text(fontHandle, sizePx, text);
+    const AtlasEntry *entry = mAtlas.Text(ResolveFont(fontHandle, weight), sizePx, text);
     if (entry == nullptr) {
         return;
     }
@@ -265,7 +308,7 @@ void Ui::DrawText(std::string_view text, float x, float baselineY, float sizeSp,
     }
     const Rect destination{drawX - entry->pad, baselineY + entry->ascent - entry->pad, static_cast<float>(entry->width),
                            static_cast<float>(entry->height)};
-    mRenderer.DrawAlpha(destination, *entry, color);
+    mRenderer.DrawAlpha(PaintRect(destination), *entry, color.ScaledAlpha(mPaintOpacity));
 }
 
 const std::string &Ui::FitText(std::string_view text, float maxWidth, float sizeSp, int weight, int fontHandle) {
@@ -311,7 +354,7 @@ void Ui::DrawTextInBox(std::string_view text, const Rect &box, float sizeSp, con
     }
     const std::string &fitted = FitText(text, box.w, sizeSp, weight, fontHandle);
     const float sizePx = mMetrics.Sp(sizeSp);
-    const TextMetrics *metrics = mAtlas.Metrics(fontHandle, sizePx);
+    const TextMetrics *metrics = mAtlas.Metrics(ResolveFont(fontHandle, weight), sizePx);
     const float ascent = metrics != nullptr ? metrics->ascent : -sizePx * 0.8f;
     const float descent = metrics != nullptr ? metrics->descent : sizePx * 0.22f;
     const float lineHeight = descent - ascent;
@@ -336,31 +379,39 @@ void Ui::DrawIcon(Icon icon, const Rect &rect, const Color &color) {
     const Rect destination{rect.x + (rect.w - static_cast<float>(entry->width)) * 0.5f,
                            rect.y + (rect.h - static_cast<float>(entry->height)) * 0.5f, static_cast<float>(entry->width),
                            static_cast<float>(entry->height)};
-    mRenderer.DrawAlpha(destination, *entry, color);
+    mRenderer.DrawAlpha(PaintRect(destination), *entry, color.ScaledAlpha(mPaintOpacity));
 }
 
 void Ui::FillRounded(const Rect &rect, float radius, const Color &color) {
-    mRenderer.DrawRoundedRect(rect, radius, color);
+    mRenderer.DrawRoundedRect(PaintRect(rect), radius * mPaintScale, color.ScaledAlpha(mPaintOpacity));
 }
 
 void Ui::StrokeRounded(const Rect &rect, float radius, const Color &color, float width) {
-    mRenderer.DrawRoundedRect(rect, radius, Color{}, color, width);
+    mRenderer.DrawRoundedRect(PaintRect(rect), radius * mPaintScale, Color{}.ScaledAlpha(mPaintOpacity),
+                              color.ScaledAlpha(mPaintOpacity), width * mPaintScale);
 }
 
 void Ui::FillShadowed(const Rect &rect, float radius, const Color &fill, const Shadow &shadow) {
-    mRenderer.DrawShadowedRect(rect, radius, fill, shadow);
+    Shadow painted = shadow;
+    painted.color = painted.color.ScaledAlpha(mPaintOpacity);
+    painted.blur *= mPaintScale;
+    painted.offsetX *= mPaintScale;
+    painted.offsetY *= mPaintScale;
+    mRenderer.DrawShadowedRect(PaintRect(rect), radius * mPaintScale, fill.ScaledAlpha(mPaintOpacity), painted);
 }
 
 void Ui::DrawGlass(const Rect &rect, const GlassStyle &style, float opacity) {
-    mRenderer.DrawGlass(rect, style, opacity);
+    GlassStyle painted = style;
+    painted.radius *= mPaintScale;
+    mRenderer.DrawGlass(PaintRect(rect), painted, opacity * mPaintOpacity);
 }
 
 void Ui::DrawLine(const Vec2 &from, const Vec2 &to, const Color &color, float width) {
-    mRenderer.DrawLine(from, to, color, width);
+    mRenderer.DrawLine(PaintPoint(from), PaintPoint(to), color.ScaledAlpha(mPaintOpacity), width * mPaintScale);
 }
 
 void Ui::DrawTriangle(const Vec2 &a, const Vec2 &b, const Vec2 &c, const Color &color) {
-    mRenderer.DrawTriangle(a, b, c, color);
+    mRenderer.DrawTriangle(PaintPoint(a), PaintPoint(b), PaintPoint(c), color.ScaledAlpha(mPaintOpacity));
 }
 
 bool Ui::Button(const Rect &rect, std::uint64_t id, std::string_view label, Icon icon, const Color &fill,
@@ -440,7 +491,7 @@ bool Ui::Toggle(const Rect &rect, std::uint64_t id, bool *value, const Tokens &t
     const float knobRadius = std::max(1.0f, rect.h * 0.5f - inset);
     const float travel = std::max(0.0f, rect.w - rect.h);
     const float stretch = press * mMetrics.Dp(3.0f);
-    const float knobX = rect.x + rect.h * 0.5f + travel * animated;
+    const float knobX = rect.x + rect.h * 0.5f + travel * Saturate(animated);
     const Color knob = Color::Mix(tokens.onSurfaceVariant, Color{1.0f, 1.0f, 1.0f, 1.0f}, animated);
     FillRounded(Rect{knobX - knobRadius - stretch * 0.5f, rect.CenterY() - knobRadius, knobRadius * 2.0f + stretch,
                      knobRadius * 2.0f},
@@ -451,7 +502,7 @@ bool Ui::Toggle(const Rect &rect, std::uint64_t id, bool *value, const Tokens &t
 bool Ui::Slider(const Rect &rect, std::uint64_t id, float value, float min, float max, float step, float *out,
                 const Tokens &tokens) {
     AddRegion(rect);
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.position)) {
         mActiveId = id;
     }
@@ -469,7 +520,16 @@ bool Ui::Slider(const Rect &rect, std::uint64_t id, float value, float min, floa
         }
     }
 
-    const float ratio = Clamp((value - min) / std::max(1e-6f, max - min), 0.0f, 1.0f);
+    const auto ratioFor = [&](float number) { return Saturate((number - min) / std::max(1e-6f, max - min)); };
+    const float target = ratioFor(value);
+    Spring &position = SpringFor(id ^ 0xB5297A4Dull, springs::kSlider, target);
+    if (mActiveId == id && pointer.down) {
+        // Match the quantized value on the very frame it changes, without introducing drag latency.
+        position.Snap(ratioFor(changed ? *out : value));
+    } else {
+        position.Step(target, mDelta);
+    }
+    const float ratio = Saturate(position.Value());
     const float trackHeight = mMetrics.Dp(4.0f);
     const Rect track{rect.x, rect.CenterY() - trackHeight * 0.5f, rect.w, trackHeight};
     FillRounded(track, trackHeight * 0.5f, tokens.surfacePressed);
@@ -495,8 +555,10 @@ bool Ui::Chip(const Rect &rect, std::uint64_t id, std::string_view label, bool s
     const float press = PressAmount(id, rect);
     const Rect draw = ScaledAroundCenter(rect, 1.0f - 0.04f * press);
     const float radius = draw.h * 0.5f;
-    FillRounded(draw, radius, selected ? tokens.accent : tokens.surface);
-    DrawTextInBox(label, draw, sizeSp, selected ? tokens.onAccent : tokens.onSurfaceVariant, 500, TextAlign::Center);
+    const float selection = Animate(id ^ 0x68E31DA4ull, selected ? 1.0f : 0.0f, springs::kSection);
+    FillRounded(draw, radius, Color::Mix(tokens.surface, tokens.accent, selection));
+    DrawTextInBox(label, draw, sizeSp, Color::Mix(tokens.onSurfaceVariant, tokens.onAccent, selection), 500,
+                  TextAlign::Center);
     return clicked;
 }
 
@@ -513,24 +575,31 @@ bool Ui::Segmented(const Rect &rect, std::uint64_t id, const std::vector<std::st
     bool changed = false;
     for (std::size_t index = 0; index < options.size(); ++index) {
         const Rect item{rect.x + itemWidth * static_cast<float>(index), rect.y, itemWidth, rect.h};
-        const std::uint64_t itemId = id + static_cast<std::uint64_t>(index) + 1;
-        if (Clicked(item, itemId)) {
+        if (Clicked(item, id + static_cast<std::uint64_t>(index) + 1)) {
             *out = static_cast<int>(index);
             changed = true;
         }
-        const bool active = static_cast<int>(index) == selected;
-        if (active) {
-            FillRounded(item.Inset(inset), std::max(0.0f, radius - inset), tokens.accent);
-        } else {
-            const float press = PressAmount(itemId, item);
-            if (press > 0.01f) {
-                FillRounded(item.Inset(inset), std::max(0.0f, radius - inset),
-                            mTheme.ContentIsLight() ? Color{0.0f, 0.0f, 0.0f, 0.06f * press}
-                                                    : Color{1.0f, 1.0f, 1.0f, 0.07f * press});
-            }
+    }
+    const int next = changed ? *out : selected;
+    const int last = static_cast<int>(options.size()) - 1;
+    const bool hasSelection = next >= 0 && next <= last;
+    const float position = Clamp(Animate(id ^ 0x1B56C4E9ull, static_cast<float>(ClampInt(next, 0, last)),
+                                         springs::kSection), 0.0f, static_cast<float>(last));
+    if (hasSelection) {
+        const Rect indicator{rect.x + itemWidth * position, rect.y, itemWidth, rect.h};
+        FillRounded(indicator.Inset(inset), std::max(0.0f, radius - inset), tokens.accent);
+    }
+    for (std::size_t index = 0; index < options.size(); ++index) {
+        const Rect item{rect.x + itemWidth * static_cast<float>(index), rect.y, itemWidth, rect.h};
+        const float press = PressAmount(id + static_cast<std::uint64_t>(index) + 1, item);
+        if (press > 0.01f) {
+            FillRounded(item.Inset(inset), std::max(0.0f, radius - inset),
+                        mTheme.ContentIsLight() ? Color{0.0f, 0.0f, 0.0f, 0.06f * press}
+                                                : Color{1.0f, 1.0f, 1.0f, 0.07f * press});
         }
-        DrawTextInBox(options[index], item, 12.0f, active ? tokens.onAccent : tokens.onSurfaceVariant, 500,
-                      TextAlign::Center);
+        const float selection = hasSelection ? Saturate(1.0f - std::fabs(position - static_cast<float>(index))) : 0.0f;
+        DrawTextInBox(options[index], item, 12.0f, Color::Mix(tokens.onSurfaceVariant, tokens.onAccent, selection),
+                      500, TextAlign::Center);
     }
     return changed;
 }
@@ -542,7 +611,7 @@ void Ui::ApplyTextEvents(std::string *text) {
         }
         text->append(SanitizeUtf8(committed));
     }
-    for (const KeyEvent &key : mInput.Keys()) {
+    for (const KeyEvent &key : Keys()) {
         if (!key.down) {
             continue;
         }
@@ -563,7 +632,7 @@ bool Ui::TextField(const Rect &rect, std::uint64_t id, std::string *text, std::s
     state.lastFrame = mFrame;
     state.rect = rect;
 
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     if (pointer.pressed && rect.Contains(pointer.position)) {
         if (mFocusedField != id) {
             if (mFocusedField != 0) {
@@ -585,7 +654,7 @@ bool Ui::TextField(const Rect &rect, std::uint64_t id, std::string *text, std::s
     if (focused) {
         const std::size_t before = text->size();
         ApplyTextEvents(text);
-        for (const KeyEvent &key : mInput.Keys()) {
+        for (const KeyEvent &key : Keys()) {
             if (!key.down) {
                 continue;
             }
@@ -605,7 +674,9 @@ bool Ui::TextField(const Rect &rect, std::uint64_t id, std::string *text, std::s
 
     const float radius = mMetrics.Dp(mTheme.ElementRadius());
     FillRounded(rect, radius, tokens.surface);
-    if (focused) {
+    const float focus = Saturate(Animate(id ^ 0xC2B2AE35ull, mFocusedField == id ? 1.0f : 0.0f, springs::kFade));
+    if (focus > 0.001f) {
+        const PaintScope ring(*this, {}, 1.0f, {}, focus);
         StrokeRounded(rect, radius, tokens.accent, mMetrics.Dp(1.5f));
     }
 
@@ -615,7 +686,7 @@ bool Ui::TextField(const Rect &rect, std::uint64_t id, std::string *text, std::s
         const float iconSize = mMetrics.Dp(16.0f);
         leadOffset = iconSize + mMetrics.Dp(6.0f);
         DrawIcon(leadingIcon, Rect{rect.x + padding, rect.CenterY() - iconSize * 0.5f, iconSize, iconSize},
-                 focused ? tokens.accent : tokens.onSurfaceVariant);
+                 Color::Mix(tokens.onSurfaceVariant, tokens.accent, focus));
     }
     const Rect inner{rect.x + padding + leadOffset, rect.y, rect.w - padding * 2.0f - leadOffset, rect.h};
     if (text->empty() && !placeholder.empty()) {
@@ -673,7 +744,7 @@ bool Ui::ScrollArea(const Rect &view, std::uint64_t id, float contentHeight, flo
     AddRegion(view);
     ScrollState &state = mScrolls[id];
     state.lastFrame = mFrame;
-    const Pointer &pointer = mInput.Primary();
+    const Pointer &pointer = PointerState();
     const float maxOffset = std::max(0.0f, contentHeight - view.h);
 
     if (pointer.pressed && view.Contains(pointer.position) && mActiveId == 0) {

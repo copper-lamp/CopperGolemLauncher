@@ -171,11 +171,13 @@ uniform vec2 u_ScreenSize;
 uniform vec4 u_Bounds;       // x, y, width, height
 uniform float u_Radius;
 
+uniform sampler2D u_Sharp;
 uniform sampler2D u_Soft;
 uniform sampler2D u_Frost;
 uniform float u_FrostMix;
 
 uniform vec4 u_Tint;
+uniform float u_MinLuma;
 uniform float u_MaxLuma;
 uniform float u_Saturation;
 
@@ -199,10 +201,11 @@ float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec3 backdrop(vec2 screenPos) {
+vec3 backdrop(vec2 screenPos, float edge) {
     vec2 uv = vec2(screenPos.x / u_ScreenSize.x, 1.0 - screenPos.y / u_ScreenSize.y);
     uv = clamp(uv, vec2(0.001), vec2(0.999));
-    return mix(texture(u_Soft, uv).rgb, texture(u_Frost, uv).rgb, u_FrostMix);
+    vec3 clear = mix(texture(u_Soft, uv).rgb, texture(u_Sharp, uv).rgb, 0.22 + 0.62 * edge);
+    return mix(clear, texture(u_Frost, uv).rgb, u_FrostMix * (1.0 - 0.75 * edge));
 }
 
 void main() {
@@ -225,21 +228,24 @@ void main() {
 
     float t = clamp(-d / max(u_Bevel, 0.001), 0.0, 1.0);
     float edge = 1.0 - t;
-    float bend = edge * edge;
+    float bend = edge * edge * (3.0 - 2.0 * edge);
     vec2 off = -n * bend * u_Refraction;
 
-    vec3 col;
-    col.r = backdrop(v_Screen + off * (1.0 + u_Dispersion)).r;
-    col.g = backdrop(v_Screen + off).g;
-    col.b = backdrop(v_Screen + off * (1.0 - u_Dispersion)).b;
+    vec3 col = backdrop(v_Screen + off, edge);
+    if (bend * u_Refraction > 0.75) {
+        col.r = backdrop(v_Screen + off * (1.0 + u_Dispersion), edge).r;
+        col.b = backdrop(v_Screen + off * (1.0 - u_Dispersion), edge).b;
+    }
 
     float l = luma(col);
     col = max(mix(vec3(l), col, u_Saturation), 0.0);
+    col = mix(col, u_Tint.rgb, u_Tint.a);
     l = luma(col);
-    if (l > u_MaxLuma) {
+    if (l < u_MinLuma) {
+        col = mix(col, vec3(1.0), (u_MinLuma - l) / max(1.0 - l, 0.001));
+    } else if (l > u_MaxLuma) {
         col *= u_MaxLuma / l;
     }
-    col = mix(col, u_Tint.rgb, u_Tint.a);
 
     float fy = (p.y + halfSize.y) / max(u_Bounds.w, 1.0);
     col += vec3(0.035 * (1.0 - fy) * u_Highlight);
@@ -247,7 +253,7 @@ void main() {
     vec2 L = normalize(vec2(-0.55, -0.83));
     float facing = dot(n, L);
     float light = max(facing, 0.0) + 0.35 * max(-facing, 0.0);
-    float rim = 1.0 - smoothstep(0.0, 1.4, -d);
+    float rim = 1.0 - smoothstep(0.0, 2.1, -d);
     float inner = pow(edge, 4.0) * 0.14;
     col += vec3(rim * (0.10 + 0.75 * light) + inner * (0.25 + 0.75 * light)) * u_Highlight;
 

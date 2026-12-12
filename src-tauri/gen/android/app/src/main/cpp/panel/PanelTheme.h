@@ -1,8 +1,7 @@
 // Panel theme tokens.
 //
 // The panel does not follow the launcher theme: it ships its own dark and light
-// token tables and mixes them inside one frame (light outer shell, dark content
-// area by default). Every component reads colours from here so a new widget can
+// token tables selected by preference or sampled backdrop. Every component reads colours from here so a new widget can
 // never drift from the rest of the panel.
 
 #pragma once
@@ -42,11 +41,10 @@ struct PaletteInfo {
 
 class Theme {
 public:
-    /** Rebuilds the tokens from [prefs]; [systemDark] resolves `themeMode == 0`. */
-    void Update(const PanelPrefs &prefs, bool systemDark);
+    /** Negative luma means the backdrop is unavailable. */
+    void Update(const PanelPrefs &prefs, bool systemDark, float luma = -1.0f);
 
     [[nodiscard]] const Tokens &Content() const { return mContent; }
-    /** The outer shell always uses the light token table. */
     [[nodiscard]] const Tokens &Shell() const { return mShell; }
     [[nodiscard]] const Tokens &Popup() const { return mPopup; }
     [[nodiscard]] bool ContentIsLight() const { return mContentIsLight; }
@@ -64,6 +62,8 @@ private:
     Tokens mShell;
     Tokens mPopup;
     bool mContentIsLight = false;
+    bool mBackdropLight = false;
+    bool mHasBackdropChoice = false;
     float mRadius = 14.0f;
     float mElementRadius = 8.0f;
     float mTextScale = 1.0f;

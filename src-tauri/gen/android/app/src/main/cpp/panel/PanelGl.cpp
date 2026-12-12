@@ -57,6 +57,10 @@ void SaveGlState(GlState &state) {
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.texture0);
     glActiveTexture(GL_TEXTURE1);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.texture1);
+    glActiveTexture(GL_TEXTURE2);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.texture2);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &state.pixelPackBuffer);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &state.pixelUnpackBuffer);
     glActiveTexture(static_cast<GLenum>(state.activeTexture));
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state.drawFramebuffer);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.readFramebuffer);
@@ -81,6 +85,9 @@ void SaveGlState(GlState &state) {
     glGetIntegerv(GL_FRONT_FACE, &state.frontFace);
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &state.unpackAlignment);
     glGetIntegerv(GL_PACK_ALIGNMENT, &state.packAlignment);
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &state.packRowLength);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS, &state.packSkipPixels);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &state.packSkipRows);
 }
 
 void RestoreGlState(const GlState &state) {
@@ -92,6 +99,10 @@ void RestoreGlState(const GlState &state) {
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(state.texture0));
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(state.texture1));
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(state.texture2));
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(state.pixelPackBuffer));
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(state.pixelUnpackBuffer));
     glActiveTexture(static_cast<GLenum>(state.activeTexture));
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(state.drawFramebuffer));
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(state.readFramebuffer));
@@ -113,6 +124,9 @@ void RestoreGlState(const GlState &state) {
     glFrontFace(static_cast<GLenum>(state.frontFace));
     glPixelStorei(GL_UNPACK_ALIGNMENT, state.unpackAlignment);
     glPixelStorei(GL_PACK_ALIGNMENT, state.packAlignment);
+    glPixelStorei(GL_PACK_ROW_LENGTH, state.packRowLength);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, state.packSkipPixels);
+    glPixelStorei(GL_PACK_SKIP_ROWS, state.packSkipRows);
 }
 
 void ApplyUiBlendState() {

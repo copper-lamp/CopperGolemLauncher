@@ -42,7 +42,7 @@ const PaletteInfo &Theme::PaletteAt(int index) {
 
 int Theme::PaletteCount() { return static_cast<int>(sizeof(kPalettes) / sizeof(kPalettes[0])); }
 
-void Theme::Update(const PanelPrefs &prefs, bool systemDark) {
+void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
     const PaletteInfo &palette = PaletteAt(prefs.palette);
     const Color accent = prefs.accentSource == 1 ? Color::FromArgb(prefs.customAccent) : Color::FromArgb(palette.accent);
     const Color darkBase = Color::FromArgb(palette.darkBase);
@@ -52,71 +52,53 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark) {
     mElementRadius = static_cast<float>(prefs.elementRadius);
     mTextScale = static_cast<float>(prefs.textScale) / 100.0f;
 
-    bool light = false;
-    if (prefs.themeMode == 0) {
-        light = !systemDark;
-    } else if (prefs.themeMode == 2) {
-        light = true;
+    if (luma >= 0.0f) {
+        if (!mHasBackdropChoice) mBackdropLight = luma >= 0.51f;
+        else if (luma >= 0.57f) mBackdropLight = true;
+        else if (luma <= 0.45f) mBackdropLight = false;
+        mHasBackdropChoice = true;
+    } else {
+        mHasBackdropChoice = false;
     }
+    const bool light = prefs.themeMode == 2 ||
+                       (prefs.themeMode == 0 && (mHasBackdropChoice ? mBackdropLight : !systemDark));
     mContentIsLight = light;
-
-    // ---- outer shell: always light glass with dark ink.
-    Tokens shell;
-    shell.onSurface = Color::FromArgb(0xFF14161Bu);
-    shell.onSurfaceVariant = Color::FromArgb(0xFF4A505Bu);
-    shell.onSurfaceDisabled = Color::FromArgb(0x6614161Bu);
-    shell.surface = Color{0.0f, 0.0f, 0.0f, 0.05f};
-    shell.surfaceHover = Color{0.0f, 0.0f, 0.0f, 0.08f};
-    shell.surfacePressed = Color{0.0f, 0.0f, 0.0f, 0.13f};
-    shell.divider = Color{0.0f, 0.0f, 0.0f, 0.10f};
-    FillCommon(shell, accent);
-    shell.glass.radius = mRadius;
-    shell.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.46f};
-    shell.glass.maxLuma = 0.92f;
-    shell.glass.saturation = 1.15f;
-    shell.glass.frost = 0.35f;
-    shell.glass.refraction = 18.0f;
-    shell.glass.bevel = 20.0f;
-    shell.glass.dispersion = 0.22f;
-    shell.glass.highlight = 1.0f;
-    shell.glass.fallback = WithAlpha(lightBase, 0.90f);
-    mShell = shell;
 
     // ---- content area.
     Tokens content;
     if (light) {
         content.onSurface = Color::FromArgb(0xFF16181Du);
-        content.onSurfaceVariant = Color::FromArgb(0xFF5A606Bu);
+        content.onSurfaceVariant = Color::FromArgb(0xFF343944u);
         content.onSurfaceDisabled = Color::FromArgb(0x6616181Du);
         content.surface = Color{0.0f, 0.0f, 0.0f, 0.045f};
         content.surfaceHover = Color{0.0f, 0.0f, 0.0f, 0.075f};
         content.surfacePressed = Color{0.0f, 0.0f, 0.0f, 0.12f};
         content.divider = Color{0.0f, 0.0f, 0.0f, 0.10f};
         content.glass.radius = mRadius;
-        content.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.52f};
-        content.glass.maxLuma = 0.96f;
+        content.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.29f};
+        content.glass.minLuma = 0.76f;
         content.glass.saturation = 1.1f;
-        content.glass.frost = 0.5f;
-        content.glass.refraction = 14.0f;
-        content.glass.bevel = 16.0f;
+        content.glass.frost = 0.27f;
+        content.glass.refraction = 24.0f;
+        content.glass.bevel = 23.0f;
         content.glass.dispersion = 0.22f;
         content.glass.highlight = 0.8f;
         content.glass.fallback = WithAlpha(lightBase, 0.94f);
     } else {
-        content.onSurface = Color::FromArgb(0xFFF2F3F5u);
-        content.onSurfaceVariant = Color::FromArgb(0xFFA9AEB8u);
+        content.onSurface = Color::FromArgb(0xFFFFFFFFu);
+        content.onSurfaceVariant = Color::FromArgb(0xFFCFD2D9u);
         content.onSurfaceDisabled = Color::FromArgb(0x66FFFFFFu);
         content.surface = Color{1.0f, 1.0f, 1.0f, 0.055f};
         content.surfaceHover = Color{1.0f, 1.0f, 1.0f, 0.09f};
         content.surfacePressed = Color{1.0f, 1.0f, 1.0f, 0.14f};
         content.divider = Color{1.0f, 1.0f, 1.0f, 0.10f};
         content.glass.radius = mRadius;
-        content.glass.tint = WithAlpha(darkBase, 0.58f);
-        content.glass.maxLuma = 0.42f;
+        content.glass.tint = WithAlpha(darkBase, 0.28f);
+        content.glass.maxLuma = 0.30f;
         content.glass.saturation = 1.25f;
-        content.glass.frost = 0.7f;
-        content.glass.refraction = 14.0f;
-        content.glass.bevel = 16.0f;
+        content.glass.frost = 0.36f;
+        content.glass.refraction = 24.0f;
+        content.glass.bevel = 23.0f;
         content.glass.dispersion = 0.25f;
         content.glass.highlight = 0.9f;
         content.glass.fallback = WithAlpha(darkBase, 0.92f);
@@ -124,27 +106,14 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark) {
     FillCommon(content, accent);
     mContent = content;
 
-    // ---- popups always use dark glass so their text stays readable.
-    Tokens popup;
-    popup.onSurface = Color::FromArgb(0xFFF2F3F5u);
-    popup.onSurfaceVariant = Color::FromArgb(0xFFA9AEB8u);
-    popup.onSurfaceDisabled = Color::FromArgb(0x66FFFFFFu);
-    popup.surface = Color{1.0f, 1.0f, 1.0f, 0.07f};
-    popup.surfaceHover = Color{1.0f, 1.0f, 1.0f, 0.11f};
-    popup.surfacePressed = Color{1.0f, 1.0f, 1.0f, 0.16f};
-    popup.divider = Color{1.0f, 1.0f, 1.0f, 0.12f};
-    FillCommon(popup, accent);
-    popup.glass.radius = mRadius;
-    popup.glass.tint = WithAlpha(darkBase, 0.74f);
-    popup.glass.maxLuma = 0.36f;
-    popup.glass.saturation = 1.2f;
-    popup.glass.frost = 0.85f;
-    popup.glass.refraction = 12.0f;
-    popup.glass.bevel = 14.0f;
-    popup.glass.dispersion = 0.2f;
-    popup.glass.highlight = 1.0f;
-    popup.glass.fallback = WithAlpha(darkBase, 0.96f);
-    mPopup = popup;
+    mShell = content;
+    mShell.glass.frost *= 0.45f;
+    mShell.glass.refraction *= 1.24f;
+    mShell.glass.highlight *= 1.22f;
+    mPopup = content;
+    mPopup.glass.frost = 0.62f;
+    mPopup.glass.refraction *= 0.72f;
+    mPopup.glass.fallback.a = 0.98f;
 }
 
 } // namespace copper::panel

@@ -3,6 +3,7 @@
 #include "PanelAtlas.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "PanelLog.h"
@@ -13,7 +14,7 @@ namespace copper::panel {
 
 namespace {
 
-constexpr float kTextPadding = 2.0f;
+constexpr std::size_t kMaxCachedAdvances = 4096;
 
 } // namespace
 
@@ -54,19 +55,25 @@ void AlphaAtlas::Destroy() {
         mTexture = 0;
     }
     mReady = false;
+    Invalidate();
 }
 
 void AlphaAtlas::Invalidate() {
     mText.clear();
     mMeasures.clear();
+    mMeasureCount = 0;
+    mMetrics.clear();
     mIcons.clear();
-    mPool.clear();
+    mResetPending = false;
     mCursorX = 0;
     mCursorY = 0;
     mShelfHeight = 0;
 }
 
-void AlphaAtlas::BeginFrame(int rasterBudget) { mBudget = rasterBudget; }
+void AlphaAtlas::BeginFrame(int rasterBudget) {
+    mBudget = rasterBudget;
+    if (mResetPending) Reset();
+}
 
 bool AlphaAtlas::Allocate(int width, int height, int *outX, int *outY) {
     if (width <= 0 || height <= 0 || width > mSize || height > mSize) {
@@ -78,6 +85,7 @@ bool AlphaAtlas::Allocate(int width, int height, int *outX, int *outY) {
         mShelfHeight = 0;
     }
     if (mCursorY + height > mSize) {
+        mResetPending = true;
         return false;
     }
     *outX = mCursorX;
@@ -100,7 +108,7 @@ bool AlphaAtlas::Upload(int x, int y, int width, int height, const std::uint8_t 
 void AlphaAtlas::Reset() {
     mText.clear();
     mIcons.clear();
-    mPool.clear();
+    mResetPending = false;
     mCursorX = 0;
     mCursorY = 0;
     mShelfHeight = 0;
@@ -109,16 +117,18 @@ void AlphaAtlas::Reset() {
     mBudget += 96;
 }
 
-const AtlasEntry *AlphaAtlas::StoreText(const SizeKey &key, std::string_view text, const AtlasEntry &entry) {
-    mPool.emplace_back(text);
-    const std::string_view stored(mPool.back());
-    auto &bucket = mText[key];
-    auto inserted = bucket.emplace(stored, entry);
-    return &inserted.first->second;
+void AlphaAtlas::CacheAdvance(const SizeKey &key, std::string_view text, float advance) {
+    // Measurements outlive texture resets; bound them for dynamic HUD text.
+    if (mMeasureCount >= kMaxCachedAdvances) {
+        mMeasures.clear();
+        mMeasureCount = 0;
+    }
+    if (mMeasures[key].emplace(std::string(text), advance).second) ++mMeasureCount;
 }
 
 const TextMetrics *AlphaAtlas::Metrics(int fontHandle, float sizePx) {
-    const SizeKey key{fontHandle, static_cast<int>(sizePx + 0.5f)};
+    if (!std::isfinite(sizePx) || sizePx <= 0.0f) return nullptr;
+    const SizeKey key{fontHandle, sizePx};
     const auto cached = mMetrics.find(key);
     if (cached != mMetrics.end()) {
         return &cached->second;
@@ -132,36 +142,33 @@ const TextMetrics *AlphaAtlas::Metrics(int fontHandle, float sizePx) {
 }
 
 float AlphaAtlas::MeasureText(int fontHandle, float sizePx, std::string_view text) {
-    if (text.empty()) {
-        return 0.0f;
-    }
-    const SizeKey key{fontHandle, static_cast<int>(sizePx + 0.5f)};
-    auto &bucket = mMeasures[key];
-    const auto cached = bucket.find(text);
-    if (cached != bucket.end()) {
-        return cached->second;
+    if (text.empty() || !std::isfinite(sizePx) || sizePx <= 0.0f) return 0.0f;
+    const SizeKey key{fontHandle, sizePx};
+    const auto bucket = mMeasures.find(key);
+    if (bucket != mMeasures.end()) {
+        const auto cached = bucket->second.find(text);
+        if (cached != bucket->second.end()) return cached->second;
     }
     float advance = 0.0f;
     if (!Jni::MeasureText(fontHandle, sizePx, text, &advance)) {
-        // Fall back to a conservative estimate so layout still makes progress.
-        advance = static_cast<float>(text.size()) * sizePx * 0.55f;
+        // Do not cache an estimate after a transient JNI failure.
+        return static_cast<float>(text.size()) * sizePx * 0.55f;
     }
-    mPool.emplace_back(text);
-    bucket.emplace(std::string_view(mPool.back()), advance);
+    CacheAdvance(key, text, advance);
     return advance;
 }
 
 const AtlasEntry *AlphaAtlas::Text(int fontHandle, float sizePx, std::string_view text) {
-    if (text.empty() || !mReady) {
+    if (text.empty() || !mReady || !std::isfinite(sizePx) || sizePx <= 0.0f) {
         return nullptr;
     }
-    const SizeKey key{fontHandle, static_cast<int>(sizePx + 0.5f)};
+    const SizeKey key{fontHandle, sizePx};
     auto &bucket = mText[key];
     const auto cached = bucket.find(text);
     if (cached != bucket.end()) {
         return &cached->second;
     }
-    if (mBudget <= 0) {
+    if (mBudget <= 0 || mResetPending) {
         return nullptr;
     }
     --mBudget;
@@ -178,34 +185,28 @@ const AtlasEntry *AlphaAtlas::Text(int fontHandle, float sizePx, std::string_vie
 
     int x = 0;
     int y = 0;
-    if (!Allocate(width, height, &x, &y)) {
-        Reset();
-        if (!Allocate(width, height, &x, &y)) {
-            return nullptr;
-        }
-    }
+    if (!Allocate(width, height, &x, &y)) return nullptr;
     if (!Upload(x, y, width, height, mScratch.data())) {
         return nullptr;
     }
 
     AtlasEntry entry;
     const float size = static_cast<float>(mSize);
-    entry.u0 = (static_cast<float>(x) + 0.5f) / size;
-    entry.v0 = (static_cast<float>(y) + 0.5f) / size;
-    entry.u1 = (static_cast<float>(x + width) - 0.5f) / size;
-    entry.v1 = (static_cast<float>(y + height) - 0.5f) / size;
+    // Text bitmaps include transparent padding, so map texel edges to the quad
+    // edges for exact 1:1 sampling when the destination is pixel-aligned.
+    entry.u0 = static_cast<float>(x) / size;
+    entry.v0 = static_cast<float>(y) / size;
+    entry.u1 = static_cast<float>(x + width) / size;
+    entry.v1 = static_cast<float>(y + height) / size;
     entry.width = width;
     entry.height = height;
     entry.advance = metrics.advance;
     entry.ascent = metrics.ascent;
     entry.descent = metrics.descent;
-    entry.pad = kTextPadding;
+    entry.pad = Jni::kTextPadding;
 
-    auto &measureBucket = mMeasures[key];
-    mPool.emplace_back(text);
-    measureBucket[std::string_view(mPool.back())] = metrics.advance;
-
-    return StoreText(key, text, entry);
+    CacheAdvance(key, text, metrics.advance);
+    return &bucket.emplace(std::string(text), entry).first->second;
 }
 
 const AtlasEntry *AlphaAtlas::IconGlyph(Icon icon, float sizePx) {
@@ -218,6 +219,8 @@ const AtlasEntry *AlphaAtlas::IconGlyph(Icon icon, float sizePx) {
     if (cached != mIcons.end()) {
         return &cached->second;
     }
+
+    if (mResetPending) return nullptr;
 
     const char *svg = IconSvg(icon);
     std::vector<unsigned char> png;
@@ -238,12 +241,7 @@ const AtlasEntry *AlphaAtlas::IconGlyph(Icon icon, float sizePx) {
 
     int x = 0;
     int y = 0;
-    if (!Allocate(width, height, &x, &y)) {
-        Reset();
-        if (!Allocate(width, height, &x, &y)) {
-            return nullptr;
-        }
-    }
+    if (!Allocate(width, height, &x, &y)) return nullptr;
     if (!Upload(x, y, width, height, mScratch.data())) {
         return nullptr;
     }

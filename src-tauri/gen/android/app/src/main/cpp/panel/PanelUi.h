@@ -74,15 +74,34 @@ public:
     Spring &SpringFor(std::uint64_t id, const SpringPreset &preset, float initial = 0.0f);
     float Animate(std::uint64_t id, float target, const SpringPreset &preset);
 
+    // ---- presentation -------------------------------------------------
+    // These affect emitted visuals only: layout, clips and input use the original rectangles.
+    class PaintScope {
+    public:
+        PaintScope(Ui &ui, Vec2 pivot, float scale, Vec2 offset, float opacity);
+        ~PaintScope();
+        PaintScope(const PaintScope &) = delete;
+        PaintScope &operator=(const PaintScope &) = delete;
+
+    private:
+        Ui &mUi;
+        Vec2 mOffset;
+        float mScale;
+        float mOpacity;
+    };
+
+    void SetInteractive(bool enabled) { mInteractive = enabled; }
+    void CancelPointerCapture();
+
     // ---- input --------------------------------------------------------
-    [[nodiscard]] const Pointer &PointerState() const { return mInput.Primary(); }
-    [[nodiscard]] const std::vector<KeyEvent> &Keys() const { return mInput.Keys(); }
+    [[nodiscard]] const Pointer &PointerState() const;
+    [[nodiscard]] const std::vector<KeyEvent> &Keys() const;
     [[nodiscard]] bool Clicked(const Rect &rect, std::uint64_t id);
     [[nodiscard]] bool PressedInside(const Rect &rect, std::uint64_t id);
     /** Claims the current press for [id]; true while this widget owns the pointer. */
     [[nodiscard]] bool Claim(const Rect &rect, std::uint64_t id);
-    [[nodiscard]] bool Owns(std::uint64_t id) const { return mActiveId == id; }
-    [[nodiscard]] bool Dragging(std::uint64_t id) const { return mActiveId == id && mInput.Primary().down; }
+    [[nodiscard]] bool Owns(std::uint64_t id) const { return mInteractive && mActiveId == id; }
+    [[nodiscard]] bool Dragging(std::uint64_t id) const { return Owns(id) && PointerState().down; }
     [[nodiscard]] bool LongPressed(const Rect &rect, std::uint64_t id);
     /** 0..1 spring that follows "this widget is being pressed". */
     [[nodiscard]] float PressAmount(std::uint64_t id, const Rect &rect);
@@ -153,7 +172,9 @@ private:
         std::uint64_t lastFrame = 0;
     };
 
-    void ApplyKeyboard();
+    [[nodiscard]] Vec2 PaintPoint(const Vec2 &point) const;
+    [[nodiscard]] Rect PaintRect(const Rect &rect) const;
+    int ResolveFont(int fontHandle, int weight);
     void ApplyTextEvents(std::string *text);
     const std::string &FitText(std::string_view text, float maxWidth, float sizeSp, int weight, int fontHandle);
     void HandlePress(const Rect &rect, std::uint64_t id);
@@ -183,6 +204,10 @@ private:
     std::uint64_t mFocusedField = 0;
     Rect mFocusedFieldRect;
     std::uint64_t mScrollActiveId = 0;
+    Vec2 mPaintOffset;
+    float mPaintScale = 1.0f;
+    float mPaintOpacity = 1.0f;
+    bool mInteractive = true;
     bool mSuppressClicks = false;
     bool mKeyCapture = false;
     std::string mFitBuffer;

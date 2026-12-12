@@ -42,6 +42,8 @@ public:
     void Shutdown();
 
     void SetSystemDark(bool dark);
+    /** Applies the latest captured backdrop luminance before the current frame is drawn. */
+    void SetBackdropLuma(float luma);
 
     // ---- frame --------------------------------------------------------
     /** Consumes queued input, syncs the registry and ticks animations. */
@@ -77,7 +79,7 @@ public:
 private:
     enum class Section { Modules = 0, HudEditor = 1, Settings = 2 };
 
-    void DrawShell(const Rect &shell, float opacity);
+    void DrawShell(const Rect &shell);
     void DrawSidebar(const Rect &rect, const Metrics &metrics);
     void DrawEditor(const Metrics &metrics);
     void HandleShellDrag(const Rect &shell, const Metrics &metrics);
@@ -108,6 +110,7 @@ private:
     bool mEditorActive = false;
     bool mMenuRequest = false;
     bool mSystemDark = true;
+    float mBackdropLuma = -1.0f;
     Section mSection = Section::Modules;
 
     bool mShellDragging = false;
@@ -119,7 +122,9 @@ private:
     float mShellResizeStartWidth = 0.0f;
     float mShellResizeStartHeight = 0.0f;
     bool mShellGeometryDirty = false;
-    bool mVisibilityAnimating = false;
+    Spring mVisibility{springs::kPanel};
+    Spring mPageReveal{springs::kSection, 1.0f};
+    float mDelta = 0.0f;
     /** Snapshot of `prefs.enabled`: the switch takes effect on the next launch. */
     bool mEnabledForSession = true;
 

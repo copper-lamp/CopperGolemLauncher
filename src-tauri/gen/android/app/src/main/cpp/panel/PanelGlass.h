@@ -19,6 +19,7 @@ struct GlassStyle {
     float radius = 0.0f;
     /** rgb = tint colour, a = tint strength. */
     Color tint{1.0f, 1.0f, 1.0f, 0.05f};
+    float minLuma = 0.0f;
     /** Background luma ceiling so white text stays readable on bright scenes. */
     float maxLuma = 0.35f;
     float saturation = 1.35f;
@@ -43,6 +44,8 @@ public:
     void Invalidate();
 
     [[nodiscard]] bool Ready() const { return mReady; }
+    [[nodiscard]] float Luminance() const { return mReady ? mLuminance : -1.0f; }
+    [[nodiscard]] GLuint SharpTexture() const { return mHalf.texture; }
     [[nodiscard]] GLuint SoftTexture() const { return mSoftA.texture; }
     [[nodiscard]] GLuint FrostTexture() const { return mFrostA.texture; }
 
@@ -57,6 +60,7 @@ private:
         void Destroy();
     };
 
+    void SampleLuminance();
     void Blit(GLuint source, Target &target);
     void Blur(Target &a, Target &b, float spread, int iterations);
 
@@ -64,6 +68,11 @@ private:
     int mWidth = 0;
     int mHeight = 0;
     bool mReady = false;
+    Target mLumaTarget;
+    GLuint mLumaBuffer = 0;
+    GLsync mLumaFence = nullptr;
+    float mLuminance = -1.0f;
+    unsigned mLumaFrame = 0;
     Target mHalf;
     Target mSoftA;
     Target mSoftB;
@@ -89,10 +98,12 @@ private:
     GLint mScreenSize = -1;
     GLint mBounds = -1;
     GLint mRadius = -1;
+    GLint mSharp = -1;
     GLint mSoft = -1;
     GLint mFrost = -1;
     GLint mFrostMix = -1;
     GLint mTint = -1;
+    GLint mMinLuma = -1;
     GLint mMaxLuma = -1;
     GLint mSaturation = -1;
     GLint mRefraction = -1;

@@ -4,6 +4,9 @@
 
 #include <android/log.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -33,7 +36,6 @@ struct ClassCache {
     jclass drawable = nullptr;
     jclass bitmapDrawable = nullptr;
     jclass fontMetrics = nullptr;
-    jclass string = nullptr;
 
     jmethodID paintCtor = nullptr;
     jmethodID setTypeface = nullptr;
@@ -57,6 +59,7 @@ struct ClassCache {
     jmethodID bitmapGetHeight = nullptr;
 
     jmethodID typefaceCreate = nullptr;
+    jmethodID typefaceCreateWeighted = nullptr;
     jmethodID typefaceCreateFromFile = nullptr;
 
     jmethodID decodeByteArray = nullptr;
@@ -86,21 +89,28 @@ bool g_classesReady = false;
 bool g_classesFailed = false;
 
 jobject g_paint = nullptr;
+jobject g_paintTypeface = nullptr;
+float g_paintSize = 0.0f;
 jobject g_scratchBitmap = nullptr;
 jobject g_scratchCanvas = nullptr;
 jintArray g_scratchPixels = nullptr;
 std::vector<jint> g_pixelBuffer;
 
 struct FontEntry {
-    std::string key;
+    std::string id;
+    std::string path;
     jobject typeface = nullptr;
 };
 std::vector<FontEntry> g_fonts;
+constexpr int kRegularWeight = 400;
+constexpr int kMediumWeight = 500;
+constexpr int kBoldWeight = 700;
+std::array<int, 3> g_systemHandles{};
 std::map<std::string, std::string> g_fontFiles;
 
 struct MetricsKey {
     int handle = 0;
-    int size = 0;
+    float size = 0.0f;
     bool operator<(const MetricsKey &other) const {
         if (handle != other.handle) {
             return handle < other.handle;
@@ -181,6 +191,8 @@ void ReleaseDrawingCache(JNIEnv *env) {
         env->DeleteGlobalRef(g_paint);
         g_paint = nullptr;
     }
+    g_paintTypeface = nullptr;
+    g_paintSize = 0.0f;
     ClassCache &classes = g_classes;
     const jclass owned[] = {classes.paint,         classes.canvas,   classes.bitmap,  classes.bitmapConfig,
                             classes.typeface,      classes.bitmapFactory, classes.bitmapFactoryOptions,
@@ -239,6 +251,13 @@ bool EnsureClasses(JNIEnv *env) {
 
     classes.typefaceCreate = StaticMethod(env, classes.typeface, "create",
                                           "(Ljava/lang/String;I)Landroid/graphics/Typeface;");
+    // Typeface.create(Typeface, int, boolean) was added in API 28. On API 26/27
+    // this lookup is expected to fail; clear it before the required lookups.
+    if (classes.typeface != nullptr) {
+        classes.typefaceCreateWeighted = env->GetStaticMethodID(
+            classes.typeface, "create", "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;");
+        ClearException(env);
+    }
     classes.typefaceCreateFromFile = StaticMethod(env, classes.typeface, "createFromFile",
                                                   "(Ljava/lang/String;)Landroid/graphics/Typeface;");
 
@@ -327,15 +346,83 @@ bool EnsureClasses(JNIEnv *env) {
     return true;
 }
 
-void ConfigurePaint(JNIEnv *env, int fontHandle, float sizePx) {
-    if (fontHandle > 0 && static_cast<std::size_t>(fontHandle) <= g_fonts.size()) {
-        jobject oldTypeface = env->CallObjectMethod(g_paint, g_classes.setTypeface,
-                                                      g_fonts[static_cast<std::size_t>(fontHandle) - 1].typeface);
+int StoreTypeface(JNIEnv *env, jobject typeface, const std::string &id = {}, const std::string &path = {}) {
+    if (env->ExceptionCheck()) {
         ClearException(env);
-        if (oldTypeface) env->DeleteLocalRef(oldTypeface);
+        if (typeface) env->DeleteLocalRef(typeface);
+        return 0;
     }
-    env->CallVoidMethod(g_paint, g_classes.setTextSize, sizePx);
-    ClearException(env);
+    if (!typeface) return 0;
+    jobject global = env->NewGlobalRef(typeface);
+    env->DeleteLocalRef(typeface);
+    if (!global) { ClearException(env); return 0; }
+    g_fonts.push_back({id, path, global});
+    return static_cast<int>(g_fonts.size());
+}
+
+jobject NamedSystemTypeface(JNIEnv *env, const char *family, jint style) {
+    if (!g_classes.typefaceCreate) return nullptr;
+    jstring name = env->NewStringUTF(family);
+    if (!name) { ClearException(env); return nullptr; }
+    jobject typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreate, name, style);
+    env->DeleteLocalRef(name);
+    if (env->ExceptionCheck()) {
+        ClearException(env);
+        if (typeface) env->DeleteLocalRef(typeface);
+        return nullptr;
+    }
+    return typeface;
+}
+
+int SystemFontHandle(JNIEnv *env, int weight) {
+    const int index = weight >= kBoldWeight ? 2 : (weight >= kMediumWeight ? 1 : 0);
+    int &handle = g_systemHandles[index];
+    if (handle > 0) return handle;
+    constexpr int weights[] = {kRegularWeight, kMediumWeight, kBoldWeight};
+    constexpr jint kNormal = 0;
+    constexpr jint kBold = 1;
+    // Use Android's configured sans family instead of opening a system font file:
+    // the platform keeps its locale-aware fallback chain, including Chinese.
+    jobject typeface = nullptr;
+    if (g_classes.typefaceCreateWeighted && index != 0) {
+        jobject base = NamedSystemTypeface(env, "sans-serif", kNormal);
+        if (base) {
+            typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateWeighted,
+                                                   base, static_cast<jint>(weights[index]), JNI_FALSE);
+            env->DeleteLocalRef(base);
+            if (env->ExceptionCheck()) {
+                ClearException(env);
+                if (typeface) env->DeleteLocalRef(typeface);
+                typeface = nullptr;
+            }
+        }
+    }
+    if (!typeface) {
+        typeface = NamedSystemTypeface(env, index == 1 ? "sans-serif-medium" : "sans-serif",
+                                       index == 2 ? kBold : kNormal);
+    }
+    handle = StoreTypeface(env, typeface);
+    return handle;
+}
+
+bool ConfigurePaint(JNIEnv *env, int fontHandle, float sizePx) {
+    if (fontHandle <= 0 || static_cast<std::size_t>(fontHandle) > g_fonts.size()) {
+        fontHandle = SystemFontHandle(env, kMediumWeight);
+    }
+    const jobject typeface = fontHandle > 0 ? g_fonts[static_cast<std::size_t>(fontHandle) - 1].typeface : nullptr;
+    if (typeface != g_paintTypeface) {
+        // A null Typeface restores Paint's platform default if resolution failed.
+        jobject previous = env->CallObjectMethod(g_paint, g_classes.setTypeface, typeface);
+        if (previous) env->DeleteLocalRef(previous);
+        if (env->ExceptionCheck()) { ClearException(env); return false; }
+        g_paintTypeface = typeface;
+    }
+    if (sizePx != g_paintSize) {
+        env->CallVoidMethod(g_paint, g_classes.setTextSize, sizePx);
+        if (env->ExceptionCheck()) { ClearException(env); return false; }
+        g_paintSize = sizePx;
+    }
+    return true;
 }
 
 jstring MakeString(JNIEnv *env, std::string_view text) {
@@ -437,10 +524,13 @@ void Jni::Shutdown() {
         g_classesReady = false;
         g_classesFailed = false;
         g_paint = nullptr;
+        g_paintTypeface = nullptr;
+        g_paintSize = 0.0f;
         g_scratchBitmap = nullptr;
         g_scratchCanvas = nullptr;
         g_scratchPixels = nullptr;
         g_fonts.clear();
+        g_systemHandles.fill(0);
         g_metrics.clear();
         g_fontFiles.clear();
         g_activity = nullptr;
@@ -452,6 +542,7 @@ void Jni::Shutdown() {
         }
     }
     g_fonts.clear();
+    g_systemHandles.fill(0);
     g_metrics.clear();
     g_fontFiles.clear();
     ReleaseDrawingCache(env);
@@ -492,69 +583,30 @@ JNIEnv *Jni::Env() {
 
 int Jni::FontHandle(const std::string &fontId, int weight) {
     JNIEnv *env = Env();
-    if (env == nullptr) {
-        return 0;
-    }
+    if (env == nullptr) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!EnsureClasses(env)) {
+    if (!EnsureClasses(env)) return 0;
+    if (fontId.empty()) return SystemFontHandle(env, weight);
+
+    const auto file = g_fontFiles.find(fontId);
+    if (file == g_fontFiles.end()) {
+        log::Warn("font id %s has no registered file", fontId.c_str());
         return 0;
     }
-    const char *family = "sans-serif";
-    if (weight >= 700) {
-        family = "sans-serif-bold";
-    } else if (weight >= 500) {
-        family = "sans-serif-medium";
-    }
-    std::string key = std::string("system:") + family;
-    std::string path;
-    if (!fontId.empty()) {
-        const auto entry = g_fontFiles.find(fontId);
-        if (entry == g_fontFiles.end()) {
-            log::Warn("font id %s has no registered file", fontId.c_str());
-            return 0;
-        }
-        path = entry->second;
-        key = "mod:" + fontId;
-    }
+    const std::string &path = file->second;
     for (std::size_t index = 0; index < g_fonts.size(); ++index) {
-        if (g_fonts[index].key == key) {
+        if (g_fonts[index].id == fontId && g_fonts[index].path == path) {
             return static_cast<int>(index) + 1;
         }
     }
-
-    jobject typeface = nullptr;
-    if (path.empty()) {
-        if (!g_classes.typefaceCreate) return 0;
-        jstring name = env->NewStringUTF(family);
-        if (!name) { ClearException(env); return 0; }
-        typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreate, name, 0);
-        if (name != nullptr) {
-            env->DeleteLocalRef(name);
-        }
-    } else {
-        if (!g_classes.typefaceCreateFromFile) return 0;
-        jstring file = MakeString(env, path);
-        if (!file) { ClearException(env); return 0; }
-        typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateFromFile, file);
-        if (file != nullptr) {
-            env->DeleteLocalRef(file);
-        }
-    }
-    if (env->ExceptionCheck() != JNI_FALSE) {
-        env->ExceptionClear();
-        typeface = nullptr;
-    }
-    if (typeface == nullptr) {
-        log::Warn("typeface unavailable for %s", key.c_str());
-        return 0;
-    }
-    FontEntry entry;
-    entry.key = key;
-    entry.typeface = env->NewGlobalRef(typeface);
-    env->DeleteLocalRef(typeface);
-    if (!entry.typeface) { ClearException(env); return 0; }
-    g_fonts.push_back(entry);
-    return static_cast<int>(g_fonts.size());
+    if (!g_classes.typefaceCreateFromFile) return 0;
+    jstring name = MakeString(env, path);
+    if (!name) { ClearException(env); return 0; }
+    jobject typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateFromFile, name);
+    env->DeleteLocalRef(name);
+    const int handle = StoreTypeface(env, typeface, fontId, path);
+    if (!handle) log::Warn("typeface unavailable for mod font %s", fontId.c_str());
+    return handle;
 }
 
 void Jni::RegisterFontFile(const std::string &fontId, const std::string &path) {
@@ -581,28 +633,15 @@ bool Jni::LoadTypefaceFromFile(const std::string &path, int *handle) {
     jstring file = MakeString(env, path);
     if (!file) { ClearException(env); return false; }
     jobject typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateFromFile, file);
-    if (file != nullptr) {
-        env->DeleteLocalRef(file);
-    }
-    if (env->ExceptionCheck() != JNI_FALSE) {
-        env->ExceptionClear();
-        typeface = nullptr;
-    }
-    if (typeface == nullptr) {
-        return false;
-    }
-    FontEntry entry;
-    entry.key = "file:" + path;
-    entry.typeface = env->NewGlobalRef(typeface);
-    env->DeleteLocalRef(typeface);
-    if (!entry.typeface) { ClearException(env); return false; }
-    g_fonts.push_back(entry);
-    *handle = static_cast<int>(g_fonts.size());
+    env->DeleteLocalRef(file);
+    const int loaded = StoreTypeface(env, typeface);
+    if (!loaded) return false;
+    *handle = loaded;
     return true;
 }
 
 bool Jni::FontMetrics(int fontHandle, float sizePx, TextMetrics *metrics) {
-    if (metrics == nullptr) {
+    if (metrics == nullptr || !std::isfinite(sizePx) || sizePx <= 0.0f) {
         return false;
     }
     JNIEnv *env = Env();
@@ -613,13 +652,13 @@ bool Jni::FontMetrics(int fontHandle, float sizePx, TextMetrics *metrics) {
     if (!EnsureClasses(env)) {
         return false;
     }
-    const MetricsKey key{fontHandle, static_cast<int>(sizePx + 0.5f)};
+    const MetricsKey key{fontHandle, sizePx};
     const auto cached = g_metrics.find(key);
     if (cached != g_metrics.end()) {
         *metrics = cached->second;
         return true;
     }
-    ConfigurePaint(env, fontHandle, sizePx);
+    if (!ConfigurePaint(env, fontHandle, sizePx)) return false;
     jobject fontMetrics = env->CallObjectMethod(g_paint, g_classes.getFontMetrics);
     if (env->ExceptionCheck() != JNI_FALSE || fontMetrics == nullptr) {
         env->ExceptionClear();
@@ -642,7 +681,7 @@ bool Jni::FontMetrics(int fontHandle, float sizePx, TextMetrics *metrics) {
 }
 
 bool Jni::MeasureText(int fontHandle, float sizePx, std::string_view text, float *advance) {
-    if (advance == nullptr) {
+    if (advance == nullptr || !std::isfinite(sizePx) || sizePx <= 0.0f) {
         return false;
     }
     JNIEnv *env = Env();
@@ -653,7 +692,7 @@ bool Jni::MeasureText(int fontHandle, float sizePx, std::string_view text, float
     if (!EnsureClasses(env)) {
         return false;
     }
-    ConfigurePaint(env, fontHandle, sizePx);
+    if (!ConfigurePaint(env, fontHandle, sizePx)) return false;
     jstring value = MakeString(env, text);
     if (value == nullptr) {
         ClearException(env);
@@ -671,7 +710,7 @@ bool Jni::MeasureText(int fontHandle, float sizePx, std::string_view text, float
 
 bool Jni::RasterizeText(int fontHandle, float sizePx, std::string_view text, std::vector<std::uint8_t> *alpha, int *width,
                         int *height, TextMetrics *metrics) {
-    if (alpha == nullptr || width == nullptr || height == nullptr) {
+    if (alpha == nullptr || width == nullptr || height == nullptr || !std::isfinite(sizePx) || sizePx <= 0.0f) {
         return false;
     }
     JNIEnv *env = Env();
@@ -684,12 +723,12 @@ bool Jni::RasterizeText(int fontHandle, float sizePx, std::string_view text, std
     }
     TextMetrics localMetrics;
     {
-        const MetricsKey key{fontHandle, static_cast<int>(sizePx + 0.5f)};
+        const MetricsKey key{fontHandle, sizePx};
         const auto cached = g_metrics.find(key);
         if (cached != g_metrics.end()) {
             localMetrics = cached->second;
         } else {
-            ConfigurePaint(env, fontHandle, sizePx);
+            if (!ConfigurePaint(env, fontHandle, sizePx)) return false;
             jobject fontMetrics = env->CallObjectMethod(g_paint, g_classes.getFontMetrics);
             if (env->ExceptionCheck() != JNI_FALSE || fontMetrics == nullptr) {
                 env->ExceptionClear();
@@ -709,7 +748,7 @@ bool Jni::RasterizeText(int fontHandle, float sizePx, std::string_view text, std
         }
     }
 
-    ConfigurePaint(env, fontHandle, sizePx);
+    if (!ConfigurePaint(env, fontHandle, sizePx)) return false;
     jstring value = MakeString(env, text);
     if (value == nullptr) {
         ClearException(env);
@@ -723,15 +762,26 @@ bool Jni::RasterizeText(int fontHandle, float sizePx, std::string_view text, std
     }
     localMetrics.advance = static_cast<float>(measured);
 
-    constexpr int kPadding = 2;
-    const int textWidth = static_cast<int>(localMetrics.advance + 0.5f);
-    const int textHeight = static_cast<int>(localMetrics.descent - localMetrics.ascent + 0.5f);
-    const int bitmapWidth = textWidth + kPadding * 2;
-    const int bitmapHeight = textHeight + kPadding * 2;
-    if (bitmapWidth <= 0 || bitmapHeight <= 0 || bitmapWidth > kScratchWidth || bitmapHeight > kScratchHeight) {
+    // Leave room for fallback glyphs whose ink extends beyond the primary
+    // face's layout ascent/descent. Keep the drawn baseline anchored in the UI.
+    constexpr int kPadding = Jni::kTextPadding;
+    constexpr int kMaxTextHeight = kScratchHeight - kPadding * 2;
+    const float inkAscent = std::floor(std::min(localMetrics.top, localMetrics.ascent));
+    const float inkHeight = std::ceil(std::max(localMetrics.bottom, localMetrics.descent)) - inkAscent;
+    const bool inkFits = std::isfinite(inkHeight) && inkHeight <= kMaxTextHeight;
+    if (inkFits) localMetrics.ascent = inkAscent;
+    const float textWidth = std::ceil(localMetrics.advance);
+    // Keep the previous line-box path available for unusually tall custom
+    // face extents that exceed the fixed scratch bitmap.
+    const float textHeight = inkFits ? inkHeight : std::round(localMetrics.descent - localMetrics.ascent);
+    if (!std::isfinite(textWidth) || !std::isfinite(textHeight) || textWidth < 0.0f || textHeight < 0.0f ||
+        textWidth > kScratchWidth - kPadding * 2 || textHeight > kMaxTextHeight) {
         env->DeleteLocalRef(value);
         return false;
     }
+
+    const int bitmapWidth = static_cast<int>(textWidth) + kPadding * 2;
+    const int bitmapHeight = static_cast<int>(textHeight) + kPadding * 2;
 
     env->CallVoidMethod(g_scratchBitmap, g_classes.bitmapEraseColor, static_cast<jint>(0));
     if (env->ExceptionCheck()) {

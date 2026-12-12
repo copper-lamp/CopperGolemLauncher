@@ -20,6 +20,9 @@ struct GlState {
     GLint activeTexture = 0;
     GLint texture0 = 0;
     GLint texture1 = 0;
+    GLint texture2 = 0;
+    GLint pixelPackBuffer = 0;
+    GLint pixelUnpackBuffer = 0;
     GLint drawFramebuffer = 0;
     GLint readFramebuffer = 0;
     GLint viewport[4] = {0, 0, 0, 0};
@@ -43,6 +46,9 @@ struct GlState {
     GLint frontFace = 0;
     GLint unpackAlignment = 4;
     GLint packAlignment = 4;
+    GLint packRowLength = 0;
+    GLint packSkipPixels = 0;
+    GLint packSkipRows = 0;
 };
 
 void SaveGlState(GlState &state);

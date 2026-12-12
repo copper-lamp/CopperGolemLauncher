@@ -85,12 +85,13 @@ bool GlassBackdrop::Ensure(int width, int height) {
         mBlitProgram = CompileProgram(shaders::kFullscreenVertex, shaders::kBlitFragment, "glass-blit");
         mBlurProgram = CompileProgram(shaders::kFullscreenVertex, shaders::kBlurFragment, "glass-blur");
         if (mBlitProgram == 0 || mBlurProgram == 0) {
+            Destroy();
             return false;
         }
     }
     mQuad.Ensure();
 
-    if (mCaptureTexture != 0 && mWidth == width && mHeight == height && mSoftA.framebuffer != 0) {
+    if (mCaptureTexture != 0 && mWidth == width && mHeight == height && mFrostB.framebuffer != 0) {
         return true;
     }
     mWidth = width;
@@ -114,6 +115,13 @@ bool GlassBackdrop::Ensure(int width, int height) {
 }
 
 void GlassBackdrop::Destroy() {
+    if (mLumaFence) glDeleteSync(mLumaFence);
+    if (mLumaBuffer) glDeleteBuffers(1, &mLumaBuffer);
+    mLumaFence = nullptr;
+    mLumaBuffer = 0;
+    mLumaTarget.Destroy();
+    mLuminance = -1.0f;
+    mLumaFrame = 0;
     mHalf.Destroy();
     mSoftA.Destroy();
     mSoftB.Destroy();
@@ -137,7 +145,57 @@ void GlassBackdrop::Destroy() {
     mReady = false;
 }
 
-void GlassBackdrop::Invalidate() { mReady = false; }
+void GlassBackdrop::Invalidate() {
+    mReady = false;
+    if (mLumaFence) glDeleteSync(mLumaFence);
+    mLumaFence = nullptr;
+    mLuminance = -1.0f;
+    mLumaFrame = 0;
+}
+
+void GlassBackdrop::SampleLuminance() {
+    constexpr int side = 8;
+    constexpr int bytes = side * side * 4;
+    ++mLumaFrame;
+    if (mLumaFence) {
+        const GLenum status = glClientWaitSync(mLumaFence, 0, 0);
+        if (status == GL_TIMEOUT_EXPIRED) return;
+        glDeleteSync(mLumaFence);
+        mLumaFence = nullptr;
+        if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, mLumaBuffer);
+            const auto *pixels = static_cast<const GLubyte *>(
+                glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
+            if (pixels) {
+                float total = 0.0f;
+                for (int i = 0; i < bytes; i += 4) {
+                    total += 0.2126f * pixels[i] + 0.7152f * pixels[i + 1] + 0.0722f * pixels[i + 2];
+                }
+                if (glUnmapBuffer(GL_PIXEL_PACK_BUFFER) == GL_TRUE) {
+                    const float sample = total / (side * side * 255.0f);
+                    mLuminance = mLuminance < 0.0f ? sample : mLuminance * 0.55f + sample * 0.45f;
+                }
+            }
+        }
+    }
+    if ((mLumaFrame - 1) % 8 != 0 || !mLumaTarget.Ensure(side, side)) return;
+    if (!mLumaBuffer) {
+        glGenBuffers(1, &mLumaBuffer);
+        if (!mLumaBuffer) return;
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, mLumaBuffer);
+        glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
+    } else {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, mLumaBuffer);
+    }
+    Blit(mFrostA.texture, mLumaTarget);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, mLumaTarget.framebuffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glReadPixels(0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    mLumaFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+}
 
 void GlassBackdrop::Blit(GLuint source, Target &target) {
     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
@@ -197,6 +255,7 @@ bool GlassBackdrop::Capture(int width, int height) {
     Blit(mSoftA.texture, mFrostA);
     Blur(mFrostA, mFrostB, 1.6f, 3);
 
+    SampleLuminance();
     mReady = true;
     return true;
 }
@@ -212,10 +271,12 @@ bool GlassRenderer::Ensure() {
     mScreenSize = glGetUniformLocation(mProgram, "u_ScreenSize");
     mBounds = glGetUniformLocation(mProgram, "u_Bounds");
     mRadius = glGetUniformLocation(mProgram, "u_Radius");
+    mSharp = glGetUniformLocation(mProgram, "u_Sharp");
     mSoft = glGetUniformLocation(mProgram, "u_Soft");
     mFrost = glGetUniformLocation(mProgram, "u_Frost");
     mFrostMix = glGetUniformLocation(mProgram, "u_FrostMix");
     mTint = glGetUniformLocation(mProgram, "u_Tint");
+    mMinLuma = glGetUniformLocation(mProgram, "u_MinLuma");
     mMaxLuma = glGetUniformLocation(mProgram, "u_MaxLuma");
     mSaturation = glGetUniformLocation(mProgram, "u_Saturation");
     mRefraction = glGetUniformLocation(mProgram, "u_Refraction");
@@ -271,6 +332,7 @@ void GlassRenderer::Draw(const Rect &bounds, const GlassStyle &style, float opac
     glUniform1f(mRadius, style.radius);
     glUniform1f(mFrostMix, style.frost);
     glUniform4f(mTint, style.tint.r, style.tint.g, style.tint.b, style.tint.a);
+    glUniform1f(mMinLuma, style.minLuma);
     glUniform1f(mMaxLuma, style.maxLuma);
     glUniform1f(mSaturation, style.saturation);
     glUniform1f(mRefraction, style.refraction);
@@ -278,7 +340,10 @@ void GlassRenderer::Draw(const Rect &bounds, const GlassStyle &style, float opac
     glUniform1f(mDispersion, style.dispersion);
     glUniform1f(mHighlight, style.highlight);
     glUniform1f(mOpacity, opacity);
+    glUniform1i(mSharp, 2);
     glUniform1i(mSoft, 0);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, backdrop.SharpTexture());
     glUniform1i(mFrost, 1);
 
     glActiveTexture(GL_TEXTURE1);

@@ -2,16 +2,15 @@
 //
 // Text and monochrome icons share one R8 atlas so a whole UI layer can be drawn
 // with a single batch. Entries are keyed by (font, size, text) and re-rasterised
-// only when the string actually changes. When the atlas fills up it is reset as
-// a whole: the live strings are re-rasterised over the next few frames, which is
-// far cheaper than tracking per-entry eviction for a shelf allocator.
+// only when the string actually changes. A full atlas resets at the next frame
+// boundary, after the current batch finishes using its texture coordinates.
 
 #pragma once
 
 #include <GLES3/gl3.h>
 
 #include <cstdint>
-#include <deque>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -64,19 +63,26 @@ public:
 private:
     struct SizeKey {
         int handle = 0;
-        int size = 0;
+        float size = 0.0f;
         bool operator==(const SizeKey &other) const { return handle == other.handle && size == other.size; }
     };
     struct SizeKeyHash {
         std::size_t operator()(const SizeKey &key) const {
-            return (static_cast<std::size_t>(key.handle) << 20) ^ static_cast<std::size_t>(key.size * 2654435761u);
+            return (static_cast<std::size_t>(key.handle) << 20) ^ std::hash<float>{}(key.size);
         }
     };
+
+    struct TextHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view text) const { return std::hash<std::string_view>{}(text); }
+    };
+    template <class T>
+    using TextBucket = std::unordered_map<std::string, T, TextHash, std::equal_to<>>;
 
     bool Allocate(int width, int height, int *outX, int *outY);
     bool Upload(int x, int y, int width, int height, const std::uint8_t *alpha);
     void Reset();
-    const AtlasEntry *StoreText(const SizeKey &key, std::string_view text, const AtlasEntry &entry);
+    void CacheAdvance(const SizeKey &key, std::string_view text, float advance);
 
     GLuint mTexture = 0;
     int mSize = 2048;
@@ -87,9 +93,10 @@ private:
     unsigned int mResets = 0;
     bool mReady = false;
 
-    std::deque<std::string> mPool;
-    std::unordered_map<SizeKey, std::unordered_map<std::string_view, AtlasEntry>, SizeKeyHash> mText;
-    std::unordered_map<SizeKey, std::unordered_map<std::string_view, float>, SizeKeyHash> mMeasures;
+    bool mResetPending = false;
+    std::size_t mMeasureCount = 0;
+    std::unordered_map<SizeKey, TextBucket<AtlasEntry>, SizeKeyHash> mText;
+    std::unordered_map<SizeKey, TextBucket<float>, SizeKeyHash> mMeasures;
     std::unordered_map<SizeKey, TextMetrics, SizeKeyHash> mMetrics;
     std::unordered_map<std::uint64_t, AtlasEntry> mIcons;
     std::vector<std::uint8_t> mScratch;

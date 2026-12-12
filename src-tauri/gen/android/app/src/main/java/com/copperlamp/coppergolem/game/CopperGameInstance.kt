@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -51,13 +52,17 @@ data class CopperGameInstance(
         signatureRules: (String) -> String
     ) {
         val modsDir = File(root, "mods")
-        if (!modsDir.exists()) return
+        if (!modsDir.exists()) {
+            Log.i("CopperNativeMods", "scan version=$versionCode missingModsDirectory")
+            return
+        }
         requireNotSymlink(modsDir, "实例 mods 路径")
         require(modsDir.isDirectory) { "实例 mods 路径不是目录" }
         val modules = modsDir.listFiles() ?: throw IOException("无法读取实例 mods 目录")
         val nativeModules = modules
             .sortedBy { it.name }
             .mapNotNull { moduleDir -> readNativeModule(moduleDir) }
+        Log.i("CopperNativeMods", "scan version=$versionCode enabled=$enabled entries=${modules.size} candidates=${nativeModules.size}")
         if (nativeModules.isEmpty()) return
         if (!enabled) {
             listener.onLog("原生模组加载已关闭，跳过 ${nativeModules.size} 个模组")
@@ -70,6 +75,7 @@ data class CopperGameInstance(
         val (compatible, incompatible) = nativeModules.partition { module ->
             module.minecraftVersions.isBlank() || MinecraftVersionSpec.matches(versionCode, module.minecraftVersions)
         }
+        Log.i("CopperNativeMods", "compatibility version=$versionCode compatible=${compatible.size} skipped=${incompatible.size}")
         for (module in incompatible) {
             listener.onLog(
                 "跳过不兼容模组 ${module.dir.name}: 需要 Minecraft ${module.minecraftVersions}，当前 $versionCode"
@@ -87,19 +93,25 @@ data class CopperGameInstance(
         listener.onLog("Preloader 已就绪，开始加载 ${compatible.size} 个原生模组")
 
         val cacheRoot = File(root, "cache/native-mods")
-        for (module in compatible) {
+        var loaded = 0
+        for ((index, module) in compatible.withIndex()) {
             val cachedLibrary = stageModuleLibrary(module, cacheRoot)
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
             try {
                 System.load(cachedLibrary.absolutePath)
                 if (!CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, module.dir.absolutePath)) {
+                    Log.w("CopperNativeMods", "load index=$index rejectedByPreloader")
                     listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
+                } else {
+                    loaded++
                 }
             } catch (error: Throwable) {
+                Log.w("CopperNativeMods", "load index=$index error=${error.javaClass.simpleName}")
                 listener.onLog("模组 ${module.dir.name} 加载异常，已跳过: ${error.message}")
             }
         }
         CopperPreloaderBridge.enableLoadedMods()
+        Log.i("CopperNativeMods", "handoff version=$versionCode accepted=$loaded candidates=${compatible.size}")
         listener.onLog("原生模组已启用")
     }
 
@@ -397,17 +409,37 @@ private object MinecraftVersionSpec {
     }
 
     private fun matchesWildcard(current: String, raw: String): Boolean {
-        val expected = raw.split('.')
-        val actual = current.split('.')
-        for (index in expected.indices) {
-            val part = expected[index].trim()
-            if (part == "*" || part.equals("x", ignoreCase = true)) return true
-            if (index >= actual.size) return false
-            val expectedValue = part.toIntOrNull() ?: return false
-            val actualValue = actual[index].trim().toIntOrNull() ?: return false
-            if (expectedValue != actualValue) return false
+        if (raw.length > 128 || current.length > 128) return false
+        if (current.isEmpty() || current.split('.').any { part ->
+                part.isEmpty() || part.any { it !in '0'..'9' }
+            }) return false
+
+        var reachable = BooleanArray(current.length + 1)
+        reachable[0] = true
+        for ((index, ch) in raw.withIndex()) {
+            val next = BooleanArray(current.length + 1)
+            val wholeX = ch.equals('x', ignoreCase = true) &&
+                (index == 0 || raw[index - 1] == '.') &&
+                (index == raw.lastIndex || raw[index + 1] == '.')
+            when {
+                ch == '*' -> for (i in next.indices) {
+                    next[i] = reachable[i] || (i > 0 && next[i - 1])
+                }
+                ch.equals('x', ignoreCase = true) -> for (i in 1..current.length) {
+                    next[i] = current[i - 1] in '0'..'9' &&
+                        (reachable[i - 1] || (wholeX && next[i - 1]))
+                }
+                else -> for (i in 1..current.length) {
+                    next[i] = reachable[i - 1] && current[i - 1] == ch
+                }
+            }
+            reachable = next
         }
-        return true
+        if (reachable[current.length]) return true
+        // The existing shorthand 1.26.x also matches additional version components.
+        val tail = raw.substringAfterLast('.')
+        return tail.equals("x", ignoreCase = true) &&
+            current.indices.any { current[it] == '.' && reachable[it] }
     }
 
     private fun parseVersion(value: String): List<Int>? {

@@ -30,6 +30,8 @@ struct TextMetrics {
 
 class Jni {
 public:
+    static constexpr int kTextPadding = 2;
+
     static void SetJavaVm(JavaVM *vm);
     static void SetActivity(JNIEnv *env, jobject activity);
     static void ClearActivity();
@@ -42,6 +44,7 @@ public:
      * Resolves a font handle. An empty [fontId] selects the system sans-serif
      * family with the requested weight (400 / 500 / 700); otherwise the handle
      * refers to the typeface registered for that id through [RegisterFontFile].
+     * Handle 0 uses the panel default (system sans-serif at weight 500).
      */
     static int FontHandle(const std::string &fontId, int weight);
     /** Maps a mod font id to the file the panel wrote its bytes to. */

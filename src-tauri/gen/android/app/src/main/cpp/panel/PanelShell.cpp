@@ -78,13 +78,19 @@ void PanelShell::Shutdown() {
 
 void PanelShell::SetSystemDark(bool dark) { mSystemDark = dark; }
 
+void PanelShell::SetBackdropLuma(float luma) {
+    mBackdropLuma = luma;
+    mTheme.Update(mPrefs, mSystemDark, mBackdropLuma);
+}
+
 // ------------------------------------------------------------------ frame
 
 void PanelShell::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int64_t nowNanos, bool hudVisible) {
+    mDelta = Clamp(deltaSeconds, 0.0f, 0.1f);
     mUiMetrics = metrics;
     mUiMetrics.textScale = static_cast<float>(mPrefs.textScale) / 100.0f;
 
-    mTheme.Update(mPrefs, mSystemDark);
+    mTheme.Update(mPrefs, mSystemDark, mBackdropLuma);
     mInput.BeginFrame(deltaSeconds);
     mUi.BeginFrame(mUiMetrics, deltaSeconds, nowNanos);
 
@@ -121,38 +127,48 @@ void PanelShell::Draw() {
         return;
     }
 
-    const float progress = mUi.Animate(mUi.Id("shell.visibility"), mOpen ? 1.0f : 0.0f, springs::kPanel);
-    if (progress <= 0.001f && !mOpen) {
-        mVisibilityAnimating = false;
+    mVisibility.Step(mOpen ? 1.0f : 0.0f, mDelta);
+    const float motion = Clamp(mVisibility.Value(), 0.0f, 1.05f);
+    const float opacity = Saturate(motion);
+    if (!mOpen && mVisibility.Settled() && opacity <= 0.001f) {
+        mModulesState.configModuleId.clear();
         return;
     }
-    mVisibilityAnimating = true;
 
-    const Rect logical = ComputeShellRect(metrics);
-    HandleShellDrag(logical, metrics);
-
+    if (mOpen) {
+        HandleShellDrag(ComputeShellRect(metrics), metrics);
+    }
     const Rect shell = ComputeShellRect(metrics);
-    const Rect animated = ScaledAroundCenter(shell.Offset(0.0f, (1.0f - progress) * metrics.Dp(12.0f)),
-                                             0.94f + 0.06f * progress);
-
-    const float dim = DimOpacity(mPrefs) * progress;
-    if (dim > 0.001f) {
-        mUi.FillRounded(Rect{0.0f, 0.0f, static_cast<float>(metrics.width), static_cast<float>(metrics.height)}, 0.0f,
-                        Color{0.0f, 0.0f, 0.0f, dim});
+    const Pointer &pointer = mUi.PointerState();
+    // Dismiss and hit-test in logical coordinates, not in the animated window.
+    if (mOpen && pointer.pressed && !shell.Contains(pointer.position)) {
+        Close();
     }
 
-    // Tapping the dim closes the panel. The whole window is already published
-    // as an interactive region, so the game never sees this touch.
-    const Pointer &pointer = mUi.PointerState();
-    if (pointer.pressed && !animated.Contains(pointer.position)) {
-        Close();
+    if (opacity <= 0.001f && !mOpen) {
         return;
     }
+    const float dim = DimOpacity(mPrefs) * opacity;
+    if (dim > 0.001f) {
+        const Rect screen{0.0f, 0.0f, static_cast<float>(metrics.width), static_cast<float>(metrics.height)};
+        // Split the batch so the game dim sits behind, not on top of, the glass.
+        mUi.GetRenderer().PushClip(screen);
+        mUi.FillRounded(screen, 0.0f, Color{0.0f, 0.0f, 0.0f, dim});
+        mUi.GetRenderer().PopClip();
+    }
 
-    DrawShell(animated, progress);
+    mUi.SetInteractive(mOpen);
+    {
+        const Ui::PaintScope window(mUi, shell.Center(), 0.97f + 0.03f * motion,
+                                    {0.0f, (1.0f - motion) * metrics.Dp(8.0f)}, opacity);
+        DrawShell(shell);
+    }
+    mUi.SetInteractive(true);
 
-    ViewContext context{mUi, mRegistry, mPrefs, mTheme, mHud, &mStore};
-    DrawModuleInfoDialog(context, mModulesState);
+    if (mOpen && !mEditorActive) {
+        ViewContext context{mUi, mRegistry, mPrefs, mTheme, mHud, &mStore};
+        DrawModuleInfoDialog(context, mModulesState);
+    }
 }
 
 void PanelShell::DrawNotifications() {
@@ -191,6 +207,7 @@ void PanelShell::Open() {
         log::Warn("panel open ignored: disabled for this launch");
         return;
     }
+    mModulesState.configModuleId.clear();
     mOpen = true;
     mMenuRequest = false;
     mRegistry.Invalidate();
@@ -205,9 +222,16 @@ void PanelShell::Close() {
     mEditorActive = false;
     mEditorState = HudEditorViewState{};
     mModulesState.infoOpen = false;
-    mModulesState.configModuleId.clear();
+    // Retain the current configuration view for the visual tail; Open clears it before accepting input.
     mUi.ClearTextFocus();
     mUi.SetKeyCapture(false);
+    mUi.CancelPointerCapture();
+    mShellDragging = false;
+    mShellResizing = false;
+    if (mShellGeometryDirty) {
+        NotifyLayoutChanged();
+        mShellGeometryDirty = false;
+    }
     mMenuRequest = false;
     log::Info("panel closed");
 }
@@ -237,7 +261,7 @@ void PanelShell::HandleMenuRequest() {
 }
 
 bool PanelShell::HasVisibleContent() const {
-    if (mOpen || mEditorActive || mVisibilityAnimating) {
+    if (mOpen || mEditorActive || mVisibility.Value() > 0.001f || !mVisibility.Settled()) {
         return true;
     }
     return (mEnabledForSession && mHud.FloatingVisible(false)) || mHud.GetNotifications().Active();
@@ -246,7 +270,7 @@ bool PanelShell::HasVisibleContent() const {
 bool PanelShell::NeedsBackdrop() const {
     // The floating button is drawn with plain fills and a shadow; only the
     // panel, the HUD editor and notifications paint glass.
-    return mOpen || mEditorActive || mVisibilityAnimating || mHud.GetNotifications().Active();
+    return mOpen || mEditorActive || mVisibility.Value() > 0.001f || !mVisibility.Settled() || mHud.GetNotifications().Active();
 }
 
 void PanelShell::EnterEditor() {
@@ -265,6 +289,7 @@ void PanelShell::ExitEditor() {
     mEditorActive = false;
     mEditorState = HudEditorViewState{};
     mSection = Section::Modules;
+    mPageReveal.Snap(0.55f);
     log::Info("hud editor left");
 }
 
@@ -388,7 +413,7 @@ void PanelShell::HandleShellResize(const Rect &shell, const Metrics &metrics) {
 
 // ------------------------------------------------------------------ drawing
 
-void PanelShell::DrawShell(const Rect &shell, float progress) {
+void PanelShell::DrawShell(const Rect &shell) {
     const Metrics &metrics = mUi.GetMetrics();
     const Tokens &shellTokens = mTheme.Shell();
     const Tokens &contentTokens = mTheme.Content();
@@ -397,7 +422,7 @@ void PanelShell::DrawShell(const Rect &shell, float progress) {
     const float padding = metrics.Dp(kShellPaddingDp);
 
     Shadow windowShadow;
-    windowShadow.color = Color{0.0f, 0.0f, 0.0f, 0.34f * progress};
+    windowShadow.color = Color{0.0f, 0.0f, 0.0f, 0.34f};
     windowShadow.blur = metrics.Dp(34.0f);
     windowShadow.offsetY = metrics.Dp(14.0f);
     mUi.FillShadowed(shell, shellRadius, Color{0.0f, 0.0f, 0.0f, 0.001f}, windowShadow);
@@ -418,8 +443,7 @@ void PanelShell::DrawShell(const Rect &shell, float progress) {
     if (mUi.IconButton(closeRect, mUi.Id("close"), Icon::X, shellTokens.onSurfaceVariant,
                        metrics.Dp(mTheme.ElementRadius()), shellTokens.surface)) {
         Close();
-        mUi.PopScope();
-        return;
+        mUi.SetInteractive(false);
     }
 
     const Rect titleBox{gripRect.Right() + metrics.Dp(8.0f), titleBar.y,
@@ -453,6 +477,8 @@ void PanelShell::DrawShell(const Rect &shell, float progress) {
         const float pad = metrics.Dp(kContentPaddingDp);
         const Rect view = content.Inset(std::min(pad, content.w * 0.5f - 1.0f));
         ViewContext context{mUi, mRegistry, mPrefs, mTheme, mHud, &mStore};
+        mPageReveal.Step(1.0f, mDelta);
+        const Ui::PaintScope page(mUi, {}, 1.0f, {}, Saturate(mPageReveal.Value()));
 
         if (!mModulesState.configModuleId.empty()) {
             DrawConfigView(context, mModulesState, view);
@@ -463,7 +489,9 @@ void PanelShell::DrawShell(const Rect &shell, float progress) {
         }
     }
 
-    HandleShellResize(shell, metrics);
+    if (mOpen && !mEditorActive) {
+        HandleShellResize(shell, metrics);
+    }
 
     // Resize affordance: two short strokes in the corner, drawn above content.
     const float gripInset = metrics.Dp(7.0f);
@@ -486,25 +514,46 @@ void PanelShell::DrawSidebar(const Rect &rect, const Metrics &metrics) {
     const float itemRadius = metrics.Dp(mTheme.ElementRadius() + 2.0f);
 
     mUi.PushScope("shell.nav");
-    float y = rect.y + metrics.Dp(4.0f);
+    const auto itemAt = [&](float index) {
+        return Rect{rect.x + itemInset, rect.y + metrics.Dp(4.0f) + index * (itemHeight + gap), itemWidth, itemHeight};
+    };
     for (const NavEntry &entry : kNavEntries) {
-        const bool active = entry.section == 1 ? mEditorActive : (mSection == static_cast<Section>(entry.section) &&
-                                                                  !mEditorActive && mModulesState.configModuleId.empty());
-        const Rect itemRect{rect.x + itemInset, y, itemWidth, itemHeight};
-        const std::uint64_t id = mUi.Id(entry.label);
-
-        const float press = mUi.PressAmount(id, itemRect);
-        const float selection = mUi.Animate(id ^ 0x5DEECE66Dull, active ? 1.0f : 0.0f, springs::kSection);
-        const Rect draw = ScaledAroundCenter(itemRect, 1.0f - 0.02f * press);
-
-        if (selection > 0.01f) {
-            mUi.FillRounded(draw, itemRadius, tokens.accent.WithAlpha(0.16f * selection));
+        if (!mUi.Clicked(itemAt(static_cast<float>(entry.section)), mUi.Id(entry.label))) {
+            continue;
         }
+        if (entry.section == 1) {
+            EnterEditor();
+        } else {
+            const Section section = static_cast<Section>(entry.section);
+            if (section != mSection) {
+                // Restart the new page at partial opacity without delaying its layout or input.
+                mPageReveal.Snap(0.62f);
+            }
+            mSection = section;
+            if (mSection == Section::Modules) {
+                mModulesState.configModuleId.clear();
+            }
+        }
+    }
+
+    const float activeIndex = mEditorActive ? 1.0f : static_cast<float>(mSection);
+    const float selection = Saturate(mUi.Animate(mUi.Id("selection.opacity"),
+                                                mModulesState.configModuleId.empty() ? 1.0f : 0.0f, springs::kFade));
+    const float position = Clamp(mUi.Animate(mUi.Id("selection.position"), activeIndex, springs::kSection), 0.0f, 2.0f);
+    if (selection > 0.001f) {
+        mUi.FillRounded(itemAt(position), itemRadius, tokens.accent.WithAlpha(0.16f * selection));
+    }
+    for (const NavEntry &entry : kNavEntries) {
+        const float index = static_cast<float>(entry.section);
+        const Rect itemRect = itemAt(index);
+        const float press = mUi.PressAmount(mUi.Id(entry.label), itemRect);
+        const Rect draw = ScaledAroundCenter(itemRect, 1.0f - 0.02f * press);
         if (press > 0.01f) {
             mUi.FillRounded(draw, itemRadius, Color{0.0f, 0.0f, 0.0f, 0.06f * press});
         }
 
-        const Color ink = Color::Mix(tokens.onSurfaceVariant, tokens.accent, selection);
+        const float emphasis = selection * Saturate(1.0f - std::fabs(position - index));
+        const Color ink = Color::Mix(tokens.onSurfaceVariant, tokens.accent, emphasis);
         if (compact) {
             const float iconSize = metrics.Dp(20.0f);
             mUi.DrawIcon(entry.icon, Rect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize,
@@ -513,24 +562,11 @@ void PanelShell::DrawSidebar(const Rect &rect, const Metrics &metrics) {
         } else {
             const float iconSize = metrics.Dp(19.0f);
             const Rect iconRect{draw.x + metrics.Dp(12.0f), draw.CenterY() - iconSize * 0.5f, iconSize, iconSize};
+            const float labelX = iconRect.Right() + metrics.Dp(10.0f);
+            const Rect labelRect{labelX, draw.y, draw.Right() - labelX - metrics.Dp(8.0f), draw.h};
             mUi.DrawIcon(entry.icon, iconRect, ink);
-            const Rect labelRect{iconRect.Right() + metrics.Dp(10.0f), draw.y, draw.Right() - iconRect.Right() -
-                                                                                 metrics.Dp(18.0f), draw.h};
             mUi.DrawTextInBox(entry.label, labelRect, 12.0f, ink, 500);
         }
-
-        if (mUi.Clicked(itemRect, id)) {
-            if (entry.section == 1) {
-                EnterEditor();
-            } else {
-                mSection = static_cast<Section>(entry.section);
-                if (mSection == Section::Modules) {
-                    mModulesState.configModuleId.clear();
-                }
-            }
-        }
-
-        y += itemHeight + gap;
     }
     mUi.PopScope();
 }
