@@ -31,6 +31,7 @@ bool Renderer::Ensure() {
     mAlphaProgram = CompileProgram(shaders::kQuadVertex, shaders::kAlphaFragment, "panel-alpha");
     mImageProgram = CompileProgram(shaders::kQuadVertex, shaders::kImageFragment, "panel-image");
     if (mShapeProgram == 0 || mSolidProgram == 0 || mAlphaProgram == 0 || mImageProgram == 0) {
+        Destroy();
         return false;
     }
 
@@ -59,6 +60,10 @@ bool Renderer::Ensure() {
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (!mShapeVertexArray || !mShapeBuffer || !mQuadVertexArray || !mQuadBuffer) {
+        Destroy();
+        return false;
+    }
     return true;
 }
 

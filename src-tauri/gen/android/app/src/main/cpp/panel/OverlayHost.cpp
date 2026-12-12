@@ -24,6 +24,13 @@ using SwapBuffersWithDamageFn = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint *,
 
 SwapBuffersFn g_swapBuffers = nullptr;
 SwapBuffersWithDamageFn g_swapBuffersWithDamage = nullptr;
+SwapBuffersWithDamageFn g_swapBuffersWithDamageExt = nullptr;
+thread_local bool g_insideSwap = false;
+
+struct SwapScope {
+    SwapScope() { g_insideSwap = true; }
+    ~SwapScope() { g_insideSwap = false; }
+};
 
 std::int64_t NowNanos() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -40,13 +47,31 @@ template <typename Fn> void *FunctionPointerAddress(Fn function) {
 }
 
 EGLBoolean HookSwapBuffers(EGLDisplay display, EGLSurface surface) {
+    if (g_swapBuffers == nullptr) return EGL_FALSE;
+    if (g_insideSwap) return g_swapBuffers(display, surface);
+    SwapScope scope;
     OverlayHost::Instance().OnPresent(display, surface);
-    return g_swapBuffers != nullptr ? g_swapBuffers(display, surface) : EGL_FALSE;
+    return g_swapBuffers(display, surface);
+}
+
+EGLBoolean SwapWithDamage(SwapBuffersWithDamageFn original, EGLDisplay display, EGLSurface surface, EGLint *rects,
+                          EGLint count) {
+    if (original == nullptr) return EGL_FALSE;
+    if (g_insideSwap) return original(display, surface, rects, count);
+    SwapScope scope;
+    EGLint fullDamage[4];
+    if (OverlayHost::Instance().OnPresent(display, surface, fullDamage)) {
+        return original(display, surface, fullDamage, 1);
+    }
+    return original(display, surface, rects, count);
 }
 
 EGLBoolean HookSwapBuffersWithDamage(EGLDisplay display, EGLSurface surface, EGLint *rects, EGLint count) {
-    OverlayHost::Instance().OnPresent(display, surface);
-    return g_swapBuffersWithDamage != nullptr ? g_swapBuffersWithDamage(display, surface, rects, count) : EGL_FALSE;
+    return SwapWithDamage(g_swapBuffersWithDamage, display, surface, rects, count);
+}
+
+EGLBoolean HookSwapBuffersWithDamageExt(EGLDisplay display, EGLSurface surface, EGLint *rects, EGLint count) {
+    return SwapWithDamage(g_swapBuffersWithDamageExt, display, surface, rects, count);
 }
 
 } // namespace
@@ -103,6 +128,8 @@ void OverlayHost::Shutdown() {
         mShell->Shutdown();
         mShell.reset();
     }
+    ForgetGl();
+    mInput.Clear();
     log::Info("overlay host shut down");
 }
 
@@ -203,7 +230,32 @@ bool OverlayHost::InstallHooks() {
         g_swapBuffersWithDamage = reinterpret_cast<SwapBuffersWithDamageFn>(originalDamage);
         log::Info("eglSwapBuffersWithDamageKHR hook installed");
     }
+    const auto ext = eglGetProcAddress("eglSwapBuffersWithDamageEXT");
+    const auto khr = eglGetProcAddress("eglSwapBuffersWithDamageKHR");
+    if (ext != nullptr && ext != khr) {
+        void *originalExt = nullptr;
+        void *hookExt = GlossHookByName("libEGL.so", "eglSwapBuffersWithDamageEXT",
+                                        FunctionPointerAddress(&HookSwapBuffersWithDamageExt), &originalExt, nullptr);
+        if (hookExt != nullptr && originalExt != nullptr) {
+            g_swapBuffersWithDamageExt = reinterpret_cast<SwapBuffersWithDamageFn>(originalExt);
+            log::Info("eglSwapBuffersWithDamageEXT hook installed");
+        }
+    }
     return true;
+}
+
+void OverlayHost::ForgetGl() {
+    // No glDelete here: numeric names from the old context can name live game
+    // objects in the new context. EGL owns their lifetime with the old context.
+    mRenderer = Renderer{};
+    mAtlas = AlphaAtlas{};
+    mImages = ImageStore{};
+    mBackdrop = GlassBackdrop{};
+    if (mShell) mShell->GetHud().InvalidateIconTextures();
+    mGlReady = false;
+    mGlDisplay = EGL_NO_DISPLAY;
+    mGlContext = EGL_NO_CONTEXT;
+    mHasFrame = false;
 }
 
 bool OverlayHost::EnsureGl() {
@@ -223,12 +275,12 @@ bool OverlayHost::EnsureGl() {
     return true;
 }
 
-void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
+bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *damage) {
     if (!mHookReady.load(std::memory_order_acquire) || !mInitialized.load(std::memory_order_acquire)) {
-        return;
+        return false;
     }
     if (display == EGL_NO_DISPLAY || surface == EGL_NO_SURFACE) {
-        return;
+        return false;
     }
 
     // `EGL_SURFACE_TYPE` is a *config* attribute: `eglQuerySurface` only accepts
@@ -237,34 +289,34 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
     // never rendered. Only draw into the surface this context actually renders
     // to; the size queries validate the surface itself.
     if (eglGetCurrentSurface(EGL_DRAW) != surface) {
-        return;
+        return false;
     }
     EGLint width = 0;
     EGLint height = 0;
     if (eglQuerySurface(display, surface, EGL_WIDTH, &width) != EGL_TRUE ||
         eglQuerySurface(display, surface, EGL_HEIGHT, &height) != EGL_TRUE) {
-        return;
+        return false;
     }
     if (width <= 0 || height <= 0) {
-        return;
+        return false;
     }
-    // One-shot proof in `logs/inject.log` that the present hook is live; without
-    // it a missing panel looks identical to a hook that never fires.
-    if (!mFirstPresentLogged) {
-        mFirstPresentLogged = true;
-        log::Info("panel first present %dx%d", static_cast<int>(width), static_cast<int>(height));
-    }
-    if (eglGetCurrentContext() == EGL_NO_CONTEXT) {
-        return;
-    }
-
-    mSurfaceWidth.store(width);
-    mSurfaceHeight.store(height);
+    const EGLContext context = eglGetCurrentContext();
+    if (context == EGL_NO_CONTEXT) return false;
 
     std::lock_guard<std::mutex> lock(mRenderMutex);
-    if (!mInitialized.load(std::memory_order_acquire) || !mShell) {
-        return;
+    if (!mInitialized.load(std::memory_order_acquire) || !mShell) return false;
+    if (mGlDisplay != display || mGlContext != context) {
+        EGLint version = 0;
+        if (eglQueryContext(display, context, EGL_CONTEXT_CLIENT_VERSION, &version) != EGL_TRUE || version < 3) {
+            return false;
+        }
+        ForgetGl();
+        mGlDisplay = display;
+        mGlContext = context;
+        log::Info("panel present context=%p surface=%p %dx%d", context, surface, width, height);
     }
+    mSurfaceWidth.store(width);
+    mSurfaceHeight.store(height);
 
     const int request = mPendingRequest.exchange(0);
     if (request == 1) {
@@ -273,10 +325,6 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
         mShell->Close();
     } else if (request == 3) {
         mShell->Toggle();
-    }
-
-    if (!EnsureGl()) {
-        return;
     }
 
     const int viewW = mViewWidth.load();
@@ -288,19 +336,17 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
                             !pl::runtime::IsPauseMenuOpen();
     const bool idle = !mShell->HasVisibleContent() && !hudVisible && !mInput.HasMenuRequest();
     if (idle) {
-        return;
+        return false;
     }
 
     const std::int64_t now = NowNanos();
-    // Both eglSwapBuffers and eglSwapBuffersWithDamageKHR may be present in the
-    // same process; never draw a frame twice within a couple of milliseconds.
-    if (now - mLastPresentNanos < 2000000) {
-        return;
-    }
-    mLastPresentNanos = now;
-
     GlState saved;
     SaveGlState(saved);
+    glActiveTexture(GL_TEXTURE0);
+    if (!EnsureGl()) {
+        RestoreGlState(saved);
+        return false;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
     // The game may leave these enabled; none of them apply to a 2D overlay and
@@ -347,6 +393,9 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
         mBackdrop.Invalidate();
     }
 
+    // Blur passes bind their own FBOs and viewports. Draw to the EGL back buffer.
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width, height);
     mRenderer.BeginFrame(width, height);
     mAtlas.BeginFrame(64);
 
@@ -359,6 +408,13 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     RestoreGlState(saved);
+    if (damage != nullptr) {
+        damage[0] = 0;
+        damage[1] = 0;
+        damage[2] = width;
+        damage[3] = height;
+    }
+    return true;
 }
 
 } // namespace copper::panel

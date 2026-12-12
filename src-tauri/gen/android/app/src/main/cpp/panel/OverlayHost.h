@@ -68,14 +68,14 @@ public:
 
     // ---- render thread -----------------------------------------------
     /** Called from the EGL hook before the original swap. */
-    void OnPresent(EGLDisplay display, EGLSurface surface);
+    bool OnPresent(EGLDisplay display, EGLSurface surface, EGLint *damage = nullptr);
 
 private:
     OverlayHost() = default;
 
     bool InstallHooks();
     bool EnsureGl();
-    void RenderFrame(int width, int height, bool hudVisible);
+    void ForgetGl();
 
     std::atomic<bool> mHookReady{false};
     std::atomic<bool> mInitialized{false};
@@ -104,10 +104,10 @@ private:
     std::unique_ptr<PanelShell> mShell;
 
     bool mGlReady = false;
-    bool mFirstPresentLogged = false;
+    EGLDisplay mGlDisplay = EGL_NO_DISPLAY;
+    EGLContext mGlContext = EGL_NO_CONTEXT;
     bool mHasFrame = false;
     std::int64_t mLastFrameNanos = 0;
-    std::int64_t mLastPresentNanos = 0;
 };
 
 } // namespace copper::panel

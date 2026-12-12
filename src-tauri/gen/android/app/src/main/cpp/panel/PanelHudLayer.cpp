@@ -277,6 +277,15 @@ void HudLayer::ResetState() {
     mNotifications.Clear();
 }
 
+void HudLayer::InvalidateIconTextures() {
+    for (auto &[id, state] : mButtons) {
+        state.iconResolved = false;
+        state.hasIcon = false;
+        state.iconTexture = 0;
+        state.activeIconTexture = 0;
+    }
+}
+
 bool HudLayer::HasOverlayContent() const { return !mButtons.empty(); }
 
 void HudLayer::AppendRegions(const Metrics &metrics, std::vector<Rect> &out) const {

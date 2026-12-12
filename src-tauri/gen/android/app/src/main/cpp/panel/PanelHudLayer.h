@@ -101,6 +101,7 @@ public:
     void AppendRegions(const Metrics &metrics, std::vector<Rect> &out) const;
 
     void ResetState();
+    void InvalidateIconTextures();
 
 private:
     struct FloatingState {

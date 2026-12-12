@@ -174,6 +174,8 @@ bool GlassBackdrop::Capture(int width, int height) {
     if (!Ensure(width, height)) {
         return false;
     }
+    // Ensure can bind the blur targets while allocating them. Read the EGL back buffer.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, mCaptureTexture);
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
