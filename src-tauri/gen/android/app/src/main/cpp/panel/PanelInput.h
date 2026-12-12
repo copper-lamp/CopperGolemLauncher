@@ -22,6 +22,7 @@ struct Pointer {
     bool down = false;
     bool pressed = false;
     bool released = false;
+    bool cancelled = false;
     bool moved = false;
     bool dragging = false;
     bool longPressed = false;

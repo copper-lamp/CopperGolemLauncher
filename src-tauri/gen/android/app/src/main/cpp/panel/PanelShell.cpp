@@ -85,6 +85,7 @@ void PanelShell::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int
     mUiMetrics.textScale = static_cast<float>(mPrefs.textScale) / 100.0f;
 
     mTheme.Update(mPrefs, mSystemDark);
+    mInput.BeginFrame(deltaSeconds);
     mUi.BeginFrame(mUiMetrics, deltaSeconds, nowNanos);
 
     mRegistry.Sync(mOpen || mEditorActive);

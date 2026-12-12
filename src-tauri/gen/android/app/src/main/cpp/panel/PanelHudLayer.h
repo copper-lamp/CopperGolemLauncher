@@ -107,8 +107,6 @@ private:
     struct FloatingState {
         Vec2 position{-1.0f, -1.0f};
         bool dragging = false;
-        bool moved = false;
-        float downTime = 0.0f;
         Vec2 dragOffset;
         Spring press;
         Spring scale;

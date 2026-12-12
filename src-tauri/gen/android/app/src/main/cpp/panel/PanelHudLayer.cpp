@@ -394,28 +394,26 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
     // ---- floating menu button
     if (!panelOpen && FloatingVisible(editorMode)) {
         const Rect rect = FloatingRect(metrics);
-        const bool owns = mUi.Claim(rect, kFloatingId);
-        if (owns) {
-            if (!mFloating.dragging && pointer.dragging) {
+        (void)mUi.Claim(rect, kFloatingId);
+        if (mUi.Owns(kFloatingId)) {
+            if (!pointer.cancelled && pointer.dragging && !mFloating.dragging) {
                 mFloating.dragging = true;
-                mFloating.dragOffset = Vec2{mFloating.position.x - pointer.downPosition.x,
-                                            mFloating.position.y - pointer.downPosition.y};
+                mFloating.dragOffset = Vec2{rect.x - pointer.downPosition.x, rect.y - pointer.downPosition.y};
             }
-            if (mFloating.dragging) {
-                mFloating.position = Vec2{pointer.position.x + mFloating.dragOffset.x,
-                                          pointer.position.y + mFloating.dragOffset.y};
-                mFloating.moved = true;
+            if (mFloating.dragging && !pointer.cancelled) {
+                mFloating.position = Vec2{
+                    Clamp(pointer.position.x + mFloating.dragOffset.x, 0.0f,
+                          std::max(0.0f, static_cast<float>(metrics.width) - rect.w)),
+                    Clamp(pointer.position.y + mFloating.dragOffset.y, 0.0f,
+                          std::max(0.0f, static_cast<float>(metrics.height) - rect.h))};
             }
-            mFloating.downTime = pointer.downTime;
-        }
-        if (mUi.Owns(kFloatingId) && pointer.released) {
-            if (!mFloating.moved && mFloating.downTime < 0.2f) {
-                openMenu = true;
-            } else if (mFloating.dragging) {
-                mPrefs.floatingPosition = mFloating.position;
+            if (pointer.released) {
+                if (mFloating.dragging) mPrefs.floatingPosition = mFloating.position;
+                else if (!pointer.longPressed && rect.Contains(pointer.position)) openMenu = true;
+            } else if (pointer.cancelled) {
+                mFloating.position = mPrefs.floatingPosition;
             }
-            mFloating.dragging = false;
-            mFloating.moved = false;
+            if (!pointer.down) mFloating.dragging = false;
         }
         mFloating.press.Configure(springs::kPress);
         mFloating.press.Step(mUi.Owns(kFloatingId) && pointer.down ? 1.0f : 0.0f, 1.0f / 60.0f);
@@ -460,6 +458,8 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
 
         const std::uint64_t id = HashString(entry.id);
         const bool owns = mUi.Claim(rect, id);
+        const bool releasedInside = mUi.Owns(id) && pointer.released &&
+                                    !pointer.dragging && rect.Contains(pointer.position);
 
         if (owns && pointer.longPressed && !state.dragging) {
             state.dragging = true;
@@ -488,7 +488,7 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
                 }
                 break;
             case pl::modmenu::ButtonBehavior::Toggle:
-                if (owns && pointer.released && rect.Contains(pointer.position)) {
+                if (releasedInside) {
                     state.active = !state.active;
                     mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::StateChanged,
                                              state.active ? 1.0f : 0.0f);
@@ -498,7 +498,7 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
                 break;
             case pl::modmenu::ButtonBehavior::Click:
             default:
-                if (owns && pointer.released && rect.Contains(pointer.position)) {
+                if (releasedInside) {
                     mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Click, 1.0f);
                     SendKey(entry, true);
                     SendKey(entry, false);
@@ -729,19 +729,17 @@ void HudLayer::DrawFloatingButton(const Metrics &metrics) {
     shadow.blur = metrics.Dp(12.0f);
     shadow.offsetY = metrics.Dp(4.0f);
 
-    if (mPrefs.buttonShape == 2) {
-        // Minimal: no background, just the glyph with a soft shadow.
-        const float iconSize = draw.w * 0.55f;
-        mUi.DrawIcon(Icon::LayoutGrid, Rect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize, iconSize},
-                     Color{1.0f, 1.0f, 1.0f, opacity});
-        return;
+    if (mPrefs.buttonShape != 2) {
+        const float radius = mPrefs.buttonShape == 1 ? draw.w * 0.5f : metrics.Dp(10.0f);
+        mUi.FillShadowed(draw, radius, Color{1.0f, 1.0f, 1.0f, opacity}, shadow);
     }
-
-    const float radius = mPrefs.buttonShape == 1 ? draw.w * 0.5f : metrics.Dp(10.0f);
-    mUi.FillShadowed(draw, radius, Color{1.0f, 1.0f, 1.0f, opacity}, shadow);
-    const float iconSize = draw.w * 0.5f;
-    mUi.DrawIcon(Icon::LayoutGrid, Rect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize, iconSize},
-                 Color{0.09f, 0.10f, 0.12f, opacity});
+    const float size = draw.w * 0.68f;
+    const Rect icon{draw.CenterX() - size * 0.5f, draw.CenterY() - size * 0.5f, size, size};
+    if (const GLuint texture = mImages.FromResource("copper-panel-brand", "copper_panel_golem")) {
+        mUi.GetRenderer().DrawImage(texture, icon, Color{1.0f, 1.0f, 1.0f, opacity});
+    } else {
+        mUi.DrawIcon(Icon::LayoutGrid, icon, Color{0.09f, 0.10f, 0.12f, opacity});
+    }
 }
 
 } // namespace copper::panel

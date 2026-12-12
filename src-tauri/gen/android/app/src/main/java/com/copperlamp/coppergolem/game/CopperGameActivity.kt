@@ -194,15 +194,23 @@ class CopperGameActivity : MainActivity() {
             return super.dispatchTouchEvent(event)
         }
         val action = event.actionMasked
-        val pointerIndex = event.actionIndex
-        val pointerId = event.getPointerId(pointerIndex)
-        val x = event.getX(pointerIndex)
-        val y = event.getY(pointerIndex)
-        if (CopperPanelBridge.shouldConsumeTouch(action, pointerId, x, y)) {
-            CopperPanelBridge.touch(action, pointerId, x, y)
-            return true
+        fun dispatchPointer(index: Int): Boolean {
+            val pointerId = event.getPointerId(index)
+            val x = event.getX(index)
+            val y = event.getY(index)
+            if (CopperPanelBridge.shouldConsumeTouch(action, pointerId, x, y)) {
+                CopperPanelBridge.touch(action, pointerId, x, y)
+                return true
+            }
+            return CopperPanelBridge.dispatchTouchToMods(action, pointerId, x, y)
         }
-        if (CopperPanelBridge.dispatchTouchToMods(action, pointerId, x, y)) {
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_CANCEL) {
+            var consumed = false
+            for (index in 0 until event.pointerCount) {
+                if (dispatchPointer(index)) consumed = true
+            }
+            if (consumed) return true
+        } else if (event.actionIndex < event.pointerCount && dispatchPointer(event.actionIndex)) {
             return true
         }
         return super.dispatchTouchEvent(event)

@@ -142,7 +142,7 @@ void Ui::AddRegion(const Rect &rect) {
 
 void Ui::HandlePress(const Rect &rect, std::uint64_t id) {
     const Pointer &pointer = mInput.Primary();
-    if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.position)) {
+    if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.downPosition)) {
         mActiveId = id;
         mLongPressId = 0;
     }

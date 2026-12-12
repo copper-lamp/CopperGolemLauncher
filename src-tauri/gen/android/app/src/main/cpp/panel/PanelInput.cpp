@@ -133,6 +133,7 @@ void InputRouter::BeginFrame(float deltaSeconds) {
 
     mPointer.pressed = false;
     mPointer.released = false;
+    mPointer.cancelled = false;
     mPointer.moved = false;
     mPointer.delta = Vec2{};
     mKeys.assign(keys.begin(), keys.end());
@@ -188,7 +189,8 @@ void InputRouter::ProcessTouch(const TouchEvent &event) {
             mPointer.lastPosition = mPointer.position;
             mPointer.position = event.position;
             mPointer.down = false;
-            mPointer.released = true;
+            mPointer.cancelled = event.action == TouchAction::Cancel;
+            mPointer.released = !mPointer.cancelled;
             mPointer.pointerId = -1;
         }
     }
