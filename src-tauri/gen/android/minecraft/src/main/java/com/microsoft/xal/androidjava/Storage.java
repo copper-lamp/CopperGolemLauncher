@@ -1,56 +1,78 @@
 package com.microsoft.xal.androidjava;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.util.AtomicFile;
 import android.util.Base64;
 
 import org.jetbrains.annotations.NotNull;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 public class Storage {
-    /**
-     * 是否由启动器接管登录。
-     *
-     * 优先看启动器写入的标记文件：它只在凭证确实导出成功后才出现，比设置开关
-     * 更接近事实。旧版的 feature_settings 判定保留为兼容回退。
-     */
-    private static boolean isLauncherManaged(@NotNull Context context) {
+    private static final String XAL_TITLE = "Xal.1739947436.Production.";
+
+    // Rust 原子写入账号列表，最后发布接管标记。标记和唯一活动账号必须一致，
+    // 否则不能使用上一个账号的目录或切换到启动器设备密钥。
+    private static File getManagedAccountDirectory(@NotNull Context context) {
+        File xalRoot = new File(context.getApplicationContext().getFilesDir(), "xal");
+        File marker = new File(xalRoot, ".copper-managed.json");
+        if (!marker.isFile()) return null;
         try {
-            File marker = new File(
-                    context.getApplicationContext().getFilesDir(), "xal/.copper-managed.json");
-            if (marker.isFile()) return true;
-        } catch (Throwable ignored) {
-        }
-        try {
-            SharedPreferences sp = context.getSharedPreferences("feature_settings", Context.MODE_PRIVATE);
-            String json = sp.getString("settings_json", null);
-            if (json != null) {
-                JSONObject obj = new JSONObject(json);
-                return obj.optBoolean("launcherManagedMcLoginEnabled", false);
+            String managedAccount = new JSONObject(readJson(marker)).getString("accountId");
+            JSONArray accounts = new JSONArray(readJson(new File(xalRoot, "Xal.Accounts.json")));
+            JSONObject active = null;
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                if (!account.optBoolean("active", false)) continue;
+                if (active != null) return null;
+                active = account;
             }
-        } catch (Throwable ignored) {
+            if (active == null || managedAccount.trim().isEmpty()
+                    || !managedAccount.equals(active.getString("id"))) return null;
+
+            String userId = active.getString("msUserId");
+            if (userId.trim().isEmpty()) return null;
+            String accountKey = Base64.encodeToString(userId.getBytes(StandardCharsets.UTF_8),
+                    Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+            File directory = new File(xalRoot, accountKey);
+            if (!new File(directory, XAL_TITLE + "Default.json").isFile()
+                    || !new File(directory, XAL_TITLE + "Msa." + accountKey + ".json").isFile()
+                    || !new File(directory, XAL_TITLE + "RETAIL.User." + accountKey + ".json").isFile()
+                    || !new File(directory, "Xal.Production.RETAIL.DeviceIdentity.json").isFile()) {
+                return null;
+            }
+            return directory;
+        } catch (IOException | org.json.JSONException e) {
+            // 无可用导出：保留游戏自己的登录流程，不创建受管目录。
+            return null;
         }
-        return false;
+    }
+
+    private static String readJson(File file) throws IOException {
+        try (FileInputStream input = new FileInputStream(file);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            return output.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
+    public static boolean isLauncherManaged(@NotNull Context context) {
+        return getManagedAccountDirectory(context) != null;
     }
 
     @NotNull
     public static String getStoragePath(@NotNull Context context) {
-        if (isLauncherManaged(context)) {
-            // 原生 XAL 会把该返回值当作根目录，再自行拼 "xal" 作为
-            // 账号/令牌缓存目录。这里必须返回应用级 filesDir，而不是
-            // 实例级 getFilesDir()（会被 CopperGameActivity 重定向到
-            // <instance>/game/files），否则游戏读不到 Rust 导出到
-            // <app filesDir>/xal 的凭证。
-            return context.getApplicationContext().getFilesDir().getAbsolutePath();
-        }
-        return context.getFilesDir().getPath();
+        File managedDirectory = getManagedAccountDirectory(context);
+        // XAL 在受管模式下直接从账号子目录找缓存；普通模式保留实例隔离。
+        return managedDirectory != null ? managedDirectory.getAbsolutePath() : context.getFilesDir().getPath();
     }
 }

@@ -163,7 +163,7 @@ pub fn export(
     )?;
     write_json(
         &user_dir.join(format!("Xal.{XAL_TITLE_ID}.Production.Msa.{b64}.json")),
-        &msa_document(auth),
+        &msa_document(auth, &active.msa_user_id),
     )?;
     let user_document = user_document(auth, &active.msa_user_id, &device_id, now);
     let written = user_document
@@ -219,9 +219,10 @@ fn accounts_document(accounts: &[XalAccountEntry]) -> Value {
     )
 }
 
-fn msa_document(auth: &BedrockAuth) -> Value {
+fn msa_document(auth: &BedrockAuth, msa_user_id: &str) -> Value {
     json!({
-        "user_id": auth.msa.user_id,
+        // 与账号目录和 Default 文件保持一致；刷新响应可能返回另一种身份标识。
+        "user_id": msa_user_id,
         "refresh_token": auth.msa.refresh_token,
         "foci": "",
         "access_tokens": [{

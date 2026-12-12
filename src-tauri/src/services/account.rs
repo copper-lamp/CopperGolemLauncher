@@ -715,7 +715,8 @@ impl AccountService {
             return Ok(());
         }
         let Some(account) = self.current() else {
-            // 没有账户不是错误：用户可以选择让游戏自己登录。
+            // 没有当前账户时交还游戏登录，不能继续使用上次导出的账号。
+            xal_export::clear_managed(&root)?;
             return Ok(());
         };
         let msa_user_id = account.msa_user_id.clone().filter(|value| !value.trim().is_empty())

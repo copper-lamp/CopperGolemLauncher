@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.microsoft.xal.androidjava.Storage
 import com.microsoft.xal.crypto.Ecdsa
 import org.json.JSONObject
 import java.io.File
@@ -302,8 +303,8 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
      * 对齐。生成失败直接中止启动，错误会显示在准备界面。
      */
     private fun ensureManagedDeviceKey() {
-        val xalRoot = File(filesDir, "xal")
-        if (!File(xalRoot, ".copper-managed.json").isFile) return
+        if (!Storage.isLauncherManaged(this)) return
+        val xalRoot = File(applicationContext.filesDir, "xal")
         val deviceId = try {
             JSONObject(File(xalRoot, ".copper-device.json").readText()).optString("id").trim()
         } catch (_: Exception) {
