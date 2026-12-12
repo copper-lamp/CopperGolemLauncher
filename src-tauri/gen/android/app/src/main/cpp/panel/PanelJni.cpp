@@ -5,6 +5,7 @@
 #include <android/log.h>
 
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -82,6 +83,7 @@ jobject g_activity = nullptr;
 std::mutex g_mutex;
 ClassCache g_classes;
 bool g_classesReady = false;
+bool g_classesFailed = false;
 
 jobject g_paint = nullptr;
 jobject g_scratchBitmap = nullptr;
@@ -162,9 +164,42 @@ jfieldID Field(JNIEnv *env, jclass owner, const char *name, const char *signatur
     return id;
 }
 
+void ReleaseDrawingCache(JNIEnv *env) {
+    if (g_scratchPixels != nullptr) {
+        env->DeleteGlobalRef(g_scratchPixels);
+        g_scratchPixels = nullptr;
+    }
+    if (g_scratchCanvas != nullptr) {
+        env->DeleteGlobalRef(g_scratchCanvas);
+        g_scratchCanvas = nullptr;
+    }
+    if (g_scratchBitmap != nullptr) {
+        env->DeleteGlobalRef(g_scratchBitmap);
+        g_scratchBitmap = nullptr;
+    }
+    if (g_paint != nullptr) {
+        env->DeleteGlobalRef(g_paint);
+        g_paint = nullptr;
+    }
+    ClassCache &classes = g_classes;
+    const jclass owned[] = {classes.paint,         classes.canvas,   classes.bitmap,  classes.bitmapConfig,
+                            classes.typeface,      classes.bitmapFactory, classes.bitmapFactoryOptions,
+                            classes.resources,     classes.drawable, classes.bitmapDrawable, classes.fontMetrics};
+    for (jclass item : owned) {
+        if (item != nullptr) {
+            env->DeleteGlobalRef(item);
+        }
+    }
+    g_classes = ClassCache{};
+    g_classesReady = false;
+}
+
 bool EnsureClasses(JNIEnv *env) {
     if (g_classesReady) {
         return true;
+    }
+    if (g_classesFailed) {
+        return false;
     }
     ClassCache &classes = g_classes;
     classes.paint = FindGlobalClass(env, "android/graphics/Paint");
@@ -183,7 +218,7 @@ bool EnsureClasses(JNIEnv *env) {
     classes.setTypeface = Method(env, classes.paint, "setTypeface", "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;");
     classes.setTextSize = Method(env, classes.paint, "setTextSize", "(F)V");
     classes.setAntiAlias = Method(env, classes.paint, "setAntiAlias", "(Z)V");
-    classes.setSubpixel = Method(env, classes.paint, "setSubpixel", "(Z)V");
+    classes.setSubpixel = Method(env, classes.paint, "setSubpixelText", "(Z)V");
     classes.setColor = Method(env, classes.paint, "setColor", "(I)V");
     classes.measureText = Method(env, classes.paint, "measureText", "(Ljava/lang/String;)F");
     classes.getFontMetrics = Method(env, classes.paint, "getFontMetrics", "()Landroid/graphics/Paint$FontMetrics;");
@@ -220,8 +255,9 @@ bool EnsureClasses(JNIEnv *env) {
                                           "(I)Landroid/graphics/drawable/Drawable;");
     classes.drawableGetBitmap = Method(env, classes.bitmapDrawable, "getBitmap", "()Landroid/graphics/Bitmap;");
 
-    classes.configArgb8888 = env->GetStaticFieldID(classes.bitmapConfig, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
-    if (classes.configArgb8888 == nullptr) {
+    if (classes.bitmapConfig != nullptr) {
+        classes.configArgb8888 = env->GetStaticFieldID(classes.bitmapConfig, "ARGB_8888",
+                                                      "Landroid/graphics/Bitmap$Config;");
         ClearException(env);
     }
     classes.metricsAscent = Field(env, classes.fontMetrics, "ascent", "F");
@@ -231,58 +267,60 @@ bool EnsureClasses(JNIEnv *env) {
     classes.metricsLeading = Field(env, classes.fontMetrics, "leading", "F");
     classes.optionsInScaled = Field(env, classes.bitmapFactoryOptions, "inScaled", "Z");
 
-    const bool ready = classes.paint != nullptr && classes.canvas != nullptr && classes.bitmap != nullptr &&
-                       classes.typeface != nullptr && classes.paintCtor != nullptr && classes.canvasCtor != nullptr &&
-                       classes.bitmapCreate != nullptr && classes.configArgb8888 != nullptr &&
-                       classes.measureText != nullptr && classes.getFontMetrics != nullptr;
-    if (!ready) {
-        log::Error("panel JNI class cache incomplete; text rendering disabled");
+    const auto fail = [&] {
+        ClearException(env);
+        ReleaseDrawingCache(env);
+        g_classesFailed = true;
+        log::Error("panel JNI drawing unavailable; skipping JNI drawing");
         return false;
+    };
+    if (!classes.paintCtor || !classes.setTypeface || !classes.setTextSize || !classes.setAntiAlias ||
+        !classes.setColor || !classes.measureText || !classes.getFontMetrics || !classes.canvasCtor ||
+        !classes.canvasSave || !classes.canvasRestore || !classes.canvasClipRect || !classes.canvasDrawText ||
+        !classes.bitmapCreate || !classes.bitmapEraseColor || !classes.bitmapGetPixels ||
+        !classes.configArgb8888 || !classes.metricsAscent || !classes.metricsDescent || !classes.metricsTop ||
+        !classes.metricsBottom || !classes.metricsLeading) {
+        return fail();
     }
 
     jobject paint = env->NewObject(classes.paint, classes.paintCtor);
-    if (paint == nullptr) {
-        ClearException(env);
-        log::Error("failed to allocate Paint");
-        return false;
-    }
+    if (!paint || env->ExceptionCheck()) return fail();
     g_paint = env->NewGlobalRef(paint);
     env->DeleteLocalRef(paint);
+    if (!g_paint || env->ExceptionCheck()) return fail();
+
     env->CallVoidMethod(g_paint, classes.setAntiAlias, JNI_TRUE);
-    env->CallVoidMethod(g_paint, classes.setSubpixel, JNI_TRUE);
+    if (env->ExceptionCheck()) return fail();
+    if (classes.setSubpixel) {
+        env->CallVoidMethod(g_paint, classes.setSubpixel, JNI_TRUE);
+        ClearException(env); // Subpixel text is optional.
+    }
     env->CallVoidMethod(g_paint, classes.setColor, static_cast<jint>(0xFFFFFFFF));
-    ClearException(env);
+    if (env->ExceptionCheck()) return fail();
 
     jobject config = env->GetStaticObjectField(classes.bitmapConfig, classes.configArgb8888);
-    jobject bitmap = env->CallStaticObjectMethod(classes.bitmap, classes.bitmapCreate, kScratchWidth, kScratchHeight,
-                                                 config);
-    if (config != nullptr) {
-        env->DeleteLocalRef(config);
-    }
-    if (bitmap == nullptr) {
-        ClearException(env);
-        log::Error("failed to allocate scratch bitmap");
-        return false;
-    }
+    if (!config || env->ExceptionCheck()) return fail();
+    jobject bitmap = env->CallStaticObjectMethod(classes.bitmap, classes.bitmapCreate, kScratchWidth,
+                                               kScratchHeight, config);
+    env->DeleteLocalRef(config);
+    if (!bitmap || env->ExceptionCheck()) return fail();
     g_scratchBitmap = env->NewGlobalRef(bitmap);
+    if (!g_scratchBitmap || env->ExceptionCheck()) {
+        env->DeleteLocalRef(bitmap);
+        return fail();
+    }
     jobject canvas = env->NewObject(classes.canvas, classes.canvasCtor, bitmap);
     env->DeleteLocalRef(bitmap);
-    if (canvas == nullptr) {
-        ClearException(env);
-        log::Error("failed to allocate scratch canvas");
-        return false;
-    }
+    if (!canvas || env->ExceptionCheck()) return fail();
     g_scratchCanvas = env->NewGlobalRef(canvas);
     env->DeleteLocalRef(canvas);
+    if (!g_scratchCanvas || env->ExceptionCheck()) return fail();
 
     jintArray pixels = env->NewIntArray(kScratchWidth * kScratchHeight);
-    if (pixels == nullptr) {
-        ClearException(env);
-        log::Error("failed to allocate scratch pixel buffer");
-        return false;
-    }
+    if (!pixels || env->ExceptionCheck()) return fail();
     g_scratchPixels = static_cast<jintArray>(env->NewGlobalRef(pixels));
     env->DeleteLocalRef(pixels);
+    if (!g_scratchPixels || env->ExceptionCheck()) return fail();
     g_pixelBuffer.resize(static_cast<std::size_t>(kScratchWidth) * static_cast<std::size_t>(kScratchHeight));
 
     g_classesReady = true;
@@ -291,15 +329,42 @@ bool EnsureClasses(JNIEnv *env) {
 
 void ConfigurePaint(JNIEnv *env, int fontHandle, float sizePx) {
     if (fontHandle > 0 && static_cast<std::size_t>(fontHandle) <= g_fonts.size()) {
-        env->CallObjectMethod(g_paint, g_classes.setTypeface, g_fonts[static_cast<std::size_t>(fontHandle) - 1].typeface);
+        jobject oldTypeface = env->CallObjectMethod(g_paint, g_classes.setTypeface,
+                                                      g_fonts[static_cast<std::size_t>(fontHandle) - 1].typeface);
+        ClearException(env);
+        if (oldTypeface) env->DeleteLocalRef(oldTypeface);
     }
     env->CallVoidMethod(g_paint, g_classes.setTextSize, sizePx);
     ClearException(env);
 }
 
 jstring MakeString(JNIEnv *env, std::string_view text) {
+    // NewStringUTF expects modified UTF-8, not the UTF-8 used by panel and mod text.
     const std::string sanitized = SanitizeUtf8(text);
-    return env->NewStringUTF(sanitized.c_str());
+    std::vector<jchar> units;
+    units.reserve(sanitized.size());
+    for (std::size_t i = 0; i < sanitized.size();) {
+        const auto lead = static_cast<unsigned char>(sanitized[i++]);
+        std::uint32_t point = lead;
+        if (lead >= 0x80u) {
+            const int count = lead < 0xE0u ? 1 : (lead < 0xF0u ? 2 : 3);
+            point &= 0x7Fu >> (count + 1);
+            for (int j = 0; j < count; ++j) {
+                point = (point << 6u) | (static_cast<unsigned char>(sanitized[i++]) & 0x3Fu);
+            }
+            if (count == 3 && (point < 0x10000u || point > 0x10FFFFu)) point = 0xFFFDu;
+        }
+        if (point > 0xFFFFu) {
+            point -= 0x10000u;
+            units.push_back(static_cast<jchar>(0xD800u + (point >> 10u)));
+            units.push_back(static_cast<jchar>(0xDC00u + (point & 0x3FFu)));
+        } else {
+            units.push_back(static_cast<jchar>(point));
+        }
+    }
+    if (units.size() > static_cast<std::size_t>(std::numeric_limits<jsize>::max())) return nullptr;
+    const jchar empty = 0;
+    return env->NewString(units.empty() ? &empty : units.data(), static_cast<jsize>(units.size()));
 }
 
 bool ReadBitmapPixels(JNIEnv *env, jobject bitmap, int width, int height, std::vector<std::uint8_t> *rgba) {
@@ -370,6 +435,7 @@ void Jni::Shutdown() {
     JNIEnv *env = nullptr;
     if (g_vm == nullptr || g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || env == nullptr) {
         g_classesReady = false;
+        g_classesFailed = false;
         g_paint = nullptr;
         g_scratchBitmap = nullptr;
         g_scratchCanvas = nullptr;
@@ -388,33 +454,8 @@ void Jni::Shutdown() {
     g_fonts.clear();
     g_metrics.clear();
     g_fontFiles.clear();
-    if (g_scratchPixels != nullptr) {
-        env->DeleteGlobalRef(g_scratchPixels);
-        g_scratchPixels = nullptr;
-    }
-    if (g_scratchCanvas != nullptr) {
-        env->DeleteGlobalRef(g_scratchCanvas);
-        g_scratchCanvas = nullptr;
-    }
-    if (g_scratchBitmap != nullptr) {
-        env->DeleteGlobalRef(g_scratchBitmap);
-        g_scratchBitmap = nullptr;
-    }
-    if (g_paint != nullptr) {
-        env->DeleteGlobalRef(g_paint);
-        g_paint = nullptr;
-    }
-    ClassCache &classes = g_classes;
-    const jclass owned[] = {classes.paint,         classes.canvas,   classes.bitmap,  classes.bitmapConfig,
-                            classes.typeface,      classes.bitmapFactory, classes.bitmapFactoryOptions,
-                            classes.resources,     classes.drawable, classes.bitmapDrawable, classes.fontMetrics};
-    for (jclass item : owned) {
-        if (item != nullptr) {
-            env->DeleteGlobalRef(item);
-        }
-    }
-    g_classes = ClassCache{};
-    g_classesReady = false;
+    ReleaseDrawingCache(env);
+    g_classesFailed = false;
     if (g_activity != nullptr) {
         env->DeleteGlobalRef(g_activity);
         g_activity = nullptr;
@@ -483,13 +524,17 @@ int Jni::FontHandle(const std::string &fontId, int weight) {
 
     jobject typeface = nullptr;
     if (path.empty()) {
+        if (!g_classes.typefaceCreate) return 0;
         jstring name = env->NewStringUTF(family);
+        if (!name) { ClearException(env); return 0; }
         typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreate, name, 0);
         if (name != nullptr) {
             env->DeleteLocalRef(name);
         }
     } else {
-        jstring file = env->NewStringUTF(path.c_str());
+        if (!g_classes.typefaceCreateFromFile) return 0;
+        jstring file = MakeString(env, path);
+        if (!file) { ClearException(env); return 0; }
         typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateFromFile, file);
         if (file != nullptr) {
             env->DeleteLocalRef(file);
@@ -507,6 +552,7 @@ int Jni::FontHandle(const std::string &fontId, int weight) {
     entry.key = key;
     entry.typeface = env->NewGlobalRef(typeface);
     env->DeleteLocalRef(typeface);
+    if (!entry.typeface) { ClearException(env); return 0; }
     g_fonts.push_back(entry);
     return static_cast<int>(g_fonts.size());
 }
@@ -531,7 +577,9 @@ bool Jni::LoadTypefaceFromFile(const std::string &path, int *handle) {
     if (!EnsureClasses(env)) {
         return false;
     }
-    jstring file = env->NewStringUTF(path.c_str());
+    if (!g_classes.typefaceCreateFromFile) return false;
+    jstring file = MakeString(env, path);
+    if (!file) { ClearException(env); return false; }
     jobject typeface = env->CallStaticObjectMethod(g_classes.typeface, g_classes.typefaceCreateFromFile, file);
     if (file != nullptr) {
         env->DeleteLocalRef(file);
@@ -547,6 +595,7 @@ bool Jni::LoadTypefaceFromFile(const std::string &path, int *handle) {
     entry.key = "file:" + path;
     entry.typeface = env->NewGlobalRef(typeface);
     env->DeleteLocalRef(typeface);
+    if (!entry.typeface) { ClearException(env); return false; }
     g_fonts.push_back(entry);
     *handle = static_cast<int>(g_fonts.size());
     return true;
@@ -685,15 +734,29 @@ bool Jni::RasterizeText(int fontHandle, float sizePx, std::string_view text, std
     }
 
     env->CallVoidMethod(g_scratchBitmap, g_classes.bitmapEraseColor, static_cast<jint>(0));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(value);
+        return false;
+    }
     env->CallIntMethod(g_scratchCanvas, g_classes.canvasSave);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(value);
+        return false;
+    }
     env->CallBooleanMethod(g_scratchCanvas, g_classes.canvasClipRect, 0, 0, bitmapWidth, bitmapHeight);
-    const float baseline = static_cast<float>(kPadding) - localMetrics.ascent;
-    env->CallVoidMethod(g_scratchCanvas, g_classes.canvasDrawText, value, static_cast<jfloat>(kPadding),
-                        static_cast<jfloat>(baseline), g_paint);
+    if (!env->ExceptionCheck()) {
+        const float baseline = static_cast<float>(kPadding) - localMetrics.ascent;
+        env->CallVoidMethod(g_scratchCanvas, g_classes.canvasDrawText, value, static_cast<jfloat>(kPadding),
+                            static_cast<jfloat>(baseline), g_paint);
+    }
+    const bool drawFailed = env->ExceptionCheck();
+    ClearException(env);
     env->CallVoidMethod(g_scratchCanvas, g_classes.canvasRestore);
     env->DeleteLocalRef(value);
-    if (env->ExceptionCheck() != JNI_FALSE) {
-        env->ExceptionClear();
+    if (drawFailed || env->ExceptionCheck()) {
+        ClearException(env);
         return false;
     }
 
@@ -738,12 +801,21 @@ bool Jni::DecodeImage(const std::uint8_t *data, std::size_t size, std::vector<st
     if (!EnsureClasses(env)) {
         return false;
     }
+    if (!g_classes.decodeByteArray || !g_classes.bitmapGetWidth || !g_classes.bitmapGetHeight ||
+        size > static_cast<std::size_t>(std::numeric_limits<jsize>::max())) {
+        return false;
+    }
     jbyteArray bytes = env->NewByteArray(static_cast<jsize>(size));
     if (bytes == nullptr) {
         ClearException(env);
         return false;
     }
     env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte *>(data));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(bytes);
+        return false;
+    }
     jobject bitmap = env->CallStaticObjectMethod(g_classes.bitmapFactory, g_classes.decodeByteArray, bytes, 0,
                                                  static_cast<jint>(size));
     env->DeleteLocalRef(bytes);
@@ -755,7 +827,7 @@ bool Jni::DecodeImage(const std::uint8_t *data, std::size_t size, std::vector<st
         return false;
     }
     const jint bitmapWidth = env->CallIntMethod(bitmap, g_classes.bitmapGetWidth);
-    const jint bitmapHeight = env->CallIntMethod(bitmap, g_classes.bitmapGetHeight);
+    const jint bitmapHeight = env->ExceptionCheck() ? 0 : env->CallIntMethod(bitmap, g_classes.bitmapGetHeight);
     if (env->ExceptionCheck() != JNI_FALSE) {
         env->ExceptionClear();
         env->DeleteLocalRef(bitmap);
@@ -783,6 +855,15 @@ bool Jni::DecodeResource(const std::string &name, std::vector<std::uint8_t> *rgb
     if (!EnsureClasses(env) || g_activity == nullptr) {
         return false;
     }
+    if (!g_classes.resourcesGetIdentifier || !g_classes.bitmapGetWidth || !g_classes.bitmapGetHeight ||
+        env->PushLocalFrame(8) != JNI_OK) {
+        ClearException(env);
+        return false;
+    }
+    struct LocalFrame {
+        JNIEnv *env;
+        ~LocalFrame() { env->PopLocalFrame(nullptr); }
+    } frame{env};
     jclass activityClass = env->GetObjectClass(g_activity);
     if (activityClass == nullptr) {
         ClearException(env);
@@ -795,8 +876,11 @@ bool Jni::DecodeResource(const std::string &name, std::vector<std::uint8_t> *rgb
         return false;
     }
     jobject resources = env->CallObjectMethod(g_activity, g_classes.contextGetResources);
+    if (!resources || env->ExceptionCheck()) { ClearException(env); return false; }
     jstring packageName = static_cast<jstring>(env->CallObjectMethod(g_activity, g_classes.contextGetPackageName));
-    jstring drawableName = env->NewStringUTF(name.c_str());
+    if (!packageName || env->ExceptionCheck()) { ClearException(env); return false; }
+    jstring drawableName = MakeString(env, name);
+    if (!drawableName) { ClearException(env); return false; }
     jstring drawableType = env->NewStringUTF("drawable");
     if (resources == nullptr || packageName == nullptr || drawableName == nullptr || drawableType == nullptr) {
         ClearException(env);
@@ -820,21 +904,26 @@ bool Jni::DecodeResource(const std::string &name, std::vector<std::uint8_t> *rgb
         return false;
     }
 
-    jobject options = env->NewObject(g_classes.bitmapFactoryOptions, g_classes.optionsCtor);
-    if (options != nullptr) {
-        env->SetBooleanField(options, g_classes.optionsInScaled, JNI_FALSE);
-    }
-    jobject bitmap = env->CallStaticObjectMethod(g_classes.bitmapFactory, g_classes.decodeResource, resources, identifier,
-                                                 options);
-    if (options != nullptr) {
-        env->DeleteLocalRef(options);
-    }
-    if (env->ExceptionCheck() != JNI_FALSE) {
-        env->ExceptionClear();
-        bitmap = nullptr;
+    jobject bitmap = nullptr;
+    if (g_classes.decodeResource) {
+        jobject options = nullptr;
+        if (g_classes.optionsCtor && g_classes.optionsInScaled) {
+            options = env->NewObject(g_classes.bitmapFactoryOptions, g_classes.optionsCtor);
+            ClearException(env);
+            if (options != nullptr) {
+                env->SetBooleanField(options, g_classes.optionsInScaled, JNI_FALSE);
+                ClearException(env);
+            }
+        }
+        bitmap = env->CallStaticObjectMethod(g_classes.bitmapFactory, g_classes.decodeResource, resources,
+                                             identifier, options);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            bitmap = nullptr;
+        }
     }
 
-    if (bitmap == nullptr) {
+    if (!bitmap && g_classes.resourcesGetDrawable && g_classes.drawableGetBitmap) {
         jobject drawable = env->CallObjectMethod(resources, g_classes.resourcesGetDrawable, identifier);
         if (env->ExceptionCheck() != JNI_FALSE) {
             env->ExceptionClear();
@@ -858,7 +947,7 @@ bool Jni::DecodeResource(const std::string &name, std::vector<std::uint8_t> *rgb
         return false;
     }
     const jint bitmapWidth = env->CallIntMethod(bitmap, g_classes.bitmapGetWidth);
-    const jint bitmapHeight = env->CallIntMethod(bitmap, g_classes.bitmapGetHeight);
+    const jint bitmapHeight = env->ExceptionCheck() ? 0 : env->CallIntMethod(bitmap, g_classes.bitmapGetHeight);
     if (env->ExceptionCheck() != JNI_FALSE) {
         env->ExceptionClear();
         env->DeleteLocalRef(bitmap);
