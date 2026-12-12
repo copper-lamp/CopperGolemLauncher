@@ -30,7 +30,7 @@ import {
 } from "@lucide/vue";
 
 import { useI18n } from "../../i18n";
-import { showToast } from "../../composables/useToast";
+import { showToast, showActionToast } from "../../composables/useToast";
 import { useSettings } from "../../composables/useSettings";
 import { flyToDownloads } from "../../composables/useDownloadFeedback";
 import { packSubmit } from "../../api/download";
@@ -623,6 +623,11 @@ async function downloadWithoutArke() {
  * **必须每次都问一次**——内容没进游戏，用户不知道就会一直以为装好了。
  * 确认后把 `plan` 解析出的版本钉住下发，避免两次调用之间用户改了开始页选择。
  */
+function showInstallError(error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error);
+  showActionToast(t(`${KB}.installRequestFailed`) + "\n" + reason.replace(/^无效参数:\s*/, ""), { kind: "error" });
+}
+
 async function downloadFile(
   file: ContentFile,
   origin?: { x: number; y: number },
@@ -656,7 +661,7 @@ async function downloadFile(
     flyToDownloads(origin);
     showToast(t(`${KB}.downloadStarted`), "success");
   } catch (e) {
-    showToast(String(e).replace(/^Error:\s*/, ""), "error");
+    showInstallError(e);
   }
 }
 
@@ -675,7 +680,7 @@ async function confirmDownloadOnly() {
     flyToDownloads(origin);
     showToast(t(`${KB}.downloadedTo`, { dir: downloadOnlyDir.value }), "info");
   } catch (e) {
-    showToast(String(e).replace(/^Error:\s*/, ""), "error");
+    showInstallError(e);
   }
 }
 
@@ -738,7 +743,7 @@ async function confirmInstall() {
     flyToDownloads(pendingOrigin.value);
     pendingOrigin.value = undefined;
   } catch (e) {
-    showToast(String(e).replace(/^Error:\s*/, ""), "error");
+    showInstallError(e);
   } finally {
     installRunning.value = false;
   }

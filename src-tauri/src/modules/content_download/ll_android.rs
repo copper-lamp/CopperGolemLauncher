@@ -1296,7 +1296,10 @@ pub fn resolve_install_target(
         {
             return Err((
                 ERR_LLA_INCOMPATIBLE,
-                format!("该模组版本不支持当前实例的 Minecraft 版本 {instance_version}"),
+                format!(
+                    "当前实例的 Minecraft 版本 {instance_version} 不兼容。发布方声明支持：{}",
+                    game_versions.join("、")
+                ),
             ));
         }
     }
