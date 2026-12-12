@@ -251,7 +251,7 @@ fn user_document(auth: &BedrockAuth, msa_user_id: &str, device_id: &str, now: i6
         ("Utoken", "http://auth.xboxlive.com", &auth.xbl_user),
     ] {
         if ticket_is_valid(ticket, now) {
-            tokens.push(token_envelope(identity_type, relying_party, msa_user_id, ticket));
+            tokens.push(token_envelope(identity_type, relying_party, msa_user_id, ticket, now));
         } else {
             log::warn!(
                 "[xal] 跳过已过期票据：rp={relying_party} expires_at={}",
@@ -270,9 +270,22 @@ fn token_envelope(
     relying_party: &str,
     msa_user_id: &str,
     ticket: &XboxTicket,
+    now: i64,
 ) -> Value {
     let xuid = ticket.xuid.clone().unwrap_or_default();
     let gamertag = ticket.gamertag.clone().unwrap_or_default();
+    // 优先用 Xbox/XSTS 响应里的真实时间。JWE 票据解析不到 exp 时，
+    // expires_at_ms 只是本地估算；若继续用 expires_at_ms - 8h 伪造
+    // IssueInstant，它会落到未来，严格的 XAL 会判为尚未生效。
+    let not_after = ticket
+        .not_after
+        .clone()
+        .unwrap_or_else(|| format_utc_ms(ticket.expires_at_ms));
+    let issue_instant = ticket.issue_instant.clone().unwrap_or_else(|| {
+        // 旧凭证没有真实签发时间：用估算再夹到“现在之前”，
+        // 绝不能因为本地估算把 IssueInstant 写到未来。
+        format_utc_ms((ticket.expires_at_ms - 8 * 60 * 60 * 1000).min(now - 60_000))
+    });
     json!({
         "MsaUserId": msa_user_id,
         "HasSignInDisplayClaims": true,
@@ -284,8 +297,8 @@ fn token_envelope(
         "SubRelyingParty": "",
         "TokenData": {
             "Token": ticket.token,
-            "NotAfter": format_utc_ms(ticket.expires_at_ms),
-            "IssueInstant": format_utc_ms(ticket.expires_at_ms - 8 * 60 * 60 * 1000),
+            "NotAfter": not_after,
+            "IssueInstant": issue_instant,
             "ClientAttested": false,
             "DisplayClaims": {
                 "xui": [{
@@ -391,6 +404,8 @@ mod tests {
             uhs: "uhs".into(),
             xuid: Some("2535".into()),
             gamertag: Some("Steve".into()),
+            issue_instant: None,
+            not_after: None,
             expires_at_ms: now_ms() + 3_600_000,
         };
         BedrockAuth {

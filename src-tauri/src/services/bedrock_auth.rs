@@ -97,7 +97,13 @@ pub struct XboxTicket {
     pub xuid: Option<String>,
     #[serde(default)]
     pub gamertag: Option<String>,
-    /// Unix 毫秒。
+    /// 响应里的真实签发时间（RFC3339）。旧凭证可缺失。
+    #[serde(default)]
+    pub issue_instant: Option<String>,
+    /// 响应里的真实过期时间（RFC3339）。旧凭证可缺失。
+    #[serde(default)]
+    pub not_after: Option<String>,
+    /// Unix 毫秒。无法从响应解析时退化为本地估算，仅用于刷新判定。
     pub expires_at_ms: i64,
 }
 
@@ -316,12 +322,21 @@ async fn authenticate_xbox(client: &Client, msa_access: &str) -> Result<XboxTick
         .and_then(|claims| claims.get("xui"))
         .and_then(Value::as_array)
         .and_then(|items| items.first());
+    let issue_instant = value.get("IssueInstant").and_then(Value::as_str).map(str::to_string);
+    let not_after = value.get("NotAfter").and_then(Value::as_str).map(str::to_string);
+    let expires_at_ms = not_after
+        .as_deref()
+        .and_then(parse_rfc3339_ms)
+        .or_else(|| jwt_exp_ms(&token))
+        .unwrap_or_else(|| now_ms() + 12 * 60 * 60 * 1000);
     Ok(XboxTicket {
         token: token.clone(),
         uhs: claim(display, "uhs").unwrap_or_default(),
         xuid: claim(display, "xid"),
         gamertag: claim(display, "gtg").or_else(|| claim(display, "gt")),
-        expires_at_ms: jwt_exp_ms(&token).unwrap_or_else(|| now_ms() + 12 * 60 * 60 * 1000),
+        issue_instant,
+        not_after,
+        expires_at_ms,
     })
 }
 
@@ -366,12 +381,21 @@ async fn authorize_xsts(
         .and_then(|claims| claims.get("xui"))
         .and_then(Value::as_array)
         .and_then(|items| items.first());
+    let issue_instant = value.get("IssueInstant").and_then(Value::as_str).map(str::to_string);
+    let not_after = value.get("NotAfter").and_then(Value::as_str).map(str::to_string);
+    let expires_at_ms = not_after
+        .as_deref()
+        .and_then(parse_rfc3339_ms)
+        .or_else(|| jwt_exp_ms(&token))
+        .unwrap_or_else(|| now_ms() + 12 * 60 * 60 * 1000);
     Ok(XboxTicket {
         token: token.clone(),
         uhs: claim(display, "uhs").unwrap_or_default(),
         xuid: claim(display, "xid"),
         gamertag: claim(display, "gtg").or_else(|| claim(display, "gt")),
-        expires_at_ms: jwt_exp_ms(&token).unwrap_or_else(|| now_ms() + 12 * 60 * 60 * 1000),
+        issue_instant,
+        not_after,
+        expires_at_ms,
     })
 }
 
@@ -418,6 +442,54 @@ fn jwt_exp_ms(token: &str) -> Option<i64> {
         .map(|seconds| seconds * 1000)
 }
 
+/// 解析 Xbox/XSTS 响应里的 RFC3339 UTC 时间（`yyyy-MM-ddTHH:mm:ss[.SSS]Z`）。
+///
+/// XSTS 票据是 JWE，`jwt_exp_ms` 读不到 `exp`，因此必须用响应顶层
+/// `IssueInstant` / `NotAfter`，否则只能按本地 `now + 12h` 估算，
+/// 导出的 `IssueInstant` 会落到未来，严格校验的 XAL 会判为尚未生效。
+fn parse_rfc3339_ms(value: &str) -> Option<i64> {
+    let text = value.trim();
+    if text.len() < 20 || !text.ends_with('Z') {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = text.get(0..4)?.parse::<i64>().ok()?;
+    let month = text.get(5..7)?.parse::<i64>().ok()?;
+    let day = text.get(8..10)?.parse::<i64>().ok()?;
+    let hour = text.get(11..13)?.parse::<i64>().ok()?;
+    let minute = text.get(14..16)?.parse::<i64>().ok()?;
+    let second = text.get(17..19)?.parse::<i64>().ok()?;
+    let millis = if bytes.len() > 20 && bytes[19] == b'.' {
+        text.get(20..23)?.parse::<i64>().ok()?
+    } else {
+        0
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis)
+}
+
+/// Howard Hinnant 的 civil → days since epoch，与 xal_export 的格式化互逆。
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +508,8 @@ mod tests {
             uhs: "u".into(),
             xuid: Some("1".into()),
             gamertag: Some("Steve".into()),
+            issue_instant: None,
+            not_after: None,
             expires_at_ms,
         }
     }

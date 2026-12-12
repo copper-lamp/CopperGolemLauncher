@@ -62,6 +62,9 @@ class CopperGamePackageManager private constructor(
         "libPlayFabMultiplayer.so",
         "libmaesdk.so",
         "libgxcore.so",
+        // 1.26.70+ 引擎把 mimalloc shim 列为第一个 DT_NEEDED。这里用启动器自带的空实现
+        // 顶替游戏包里的真实 shim，让引擎与 libc++_shared 的 malloc/free 统一回落到 bionic。
+        "libMallocRedirect.so",
     )
 
     data class LibraryLoadResult(
@@ -365,6 +368,7 @@ class CopperGamePackageManager private constructor(
     }
 
     fun loadLibrary(name: String): Boolean = loadLibraryDetailed(name).loaded
+
 
     /**
      * 批量加载库并按进度回调。

@@ -104,6 +104,7 @@ private:
     std::unique_ptr<PanelShell> mShell;
 
     bool mGlReady = false;
+    bool mFirstPresentLogged = false;
     bool mHasFrame = false;
     std::int64_t mLastFrameNanos = 0;
     std::int64_t mLastPresentNanos = 0;

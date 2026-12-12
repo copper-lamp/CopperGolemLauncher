@@ -132,13 +132,13 @@ object CopperGameRuntimePreparer {
         val strategy = if (allocatorFirst) "allocator-first" else "legacy"
         listener.onLog("加载策略: $strategy maesdk=$maesdk httpClient=$httpClient version=$version")
 
-        if (allocatorFirst && manager.resolveLibraryPath("MallocRedirect") == null) {
-            throw IllegalStateException("游戏引擎声明依赖 libMallocRedirect.so，但当前 ARM64 游戏包缺少该库")
-        }
         requireLibrary(manager, "c++_shared", 44, listener)
         if (allocatorFirst) {
-            // Our gxcore has no native graph-loading entry point. Initialize only the
-            // allocator early, before the bundled SDKs; keep their JNI order intact.
+            // 1.26.70 起引擎把 libMallocRedirect.so（mimalloc shim）列为第一个 DT_NEEDED。
+            // 游戏包里的真实实现会让引擎的 malloc/free 落到 mimalloc，而 libc++_shared 的
+            // free 仍绑定 bionic，释放未打 tag 的指针即触发 `Pointer tag ... was truncated`
+            // 的 SIGABRT。这里加载启动器自带的空实现（见 systemLoadedLibs），使两侧
+            // malloc/free 统一回落到 bionic，与 1.26.62（无该库）行为一致。
             requireLibrary(manager, "MallocRedirect", 46, listener)
         }
         if (httpClient || manager.resolveLibraryPath("HttpClient.Android") != null) {

@@ -22,10 +22,11 @@ pub const TYPE_PACK: &str = "pack";
 /// 内容来源。
 pub const SOURCE_CURSEFORGE: &str = "curseforge";
 pub const SOURCE_LIP: &str = "lip";
-/// 安卓 LL 模组（LeviModHub 目录，`.so` / `.levipack` 直装）。
+/// 安卓 LL 模组（LeviMC 官方 v5 目录，`.mcmod` / `.levipack` / `.so` 直装）。
 ///
 /// 与 [`SOURCE_LIP`] 分开的原因见 `ll_android.rs` 模块文档：lip 依赖 lipd +
-/// BDS，且 lipr 资产全为 `win-x64`，安卓上既不可执行也无产物。
+/// BDS，且 lipr 资产全为 `win-x64`，安卓上既不可执行也无产物；安卓改从与桌面
+/// 同源的 v5 目录按 `client + android-arm64` 过滤，并从包清单解析直链。
 pub const SOURCE_LL_ANDROID: &str = "lla";
 /// BedrockMod 官方整合包目录（BePack V2 registry 的 catalog 分支）。
 pub const SOURCE_BEDROCKMOD: &str = "bedrockmod";

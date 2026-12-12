@@ -43,7 +43,7 @@ use self::model::{
 pub use self::install_target::{ArkeStatus, Placement as ContentPlacement};
 pub use self::lip_install::LipInstallOutcome;
 
-/// 安卓平台的 LL 模组来源（LeviModHub 目录 `.so` 直装）。
+/// 安卓平台的 LL 模组来源（LeviMC 官方 v5 目录 `.mcmod` / `.so` 直装）。
 ///
 /// lipr 索引的资产面向桌面运行环境，内置 LIP 引擎在安卓端不启用；
 /// 详见 [`ll_android`] 模块文档。用函数而非 `cfg!` 常量，是为了让**同一份
@@ -181,7 +181,7 @@ fn proxy_icons(kernel: &KernelContext, items: &mut [ContentItem]) {
     }
 }
 
-/// LL 模组列表：安卓走 LeviModHub 目录，桌面走 lipr 索引导。
+/// LL 模组列表：安卓走 LeviMC 官方 v5 目录，桌面走 lipr 索引。
 async fn ll_list(
     kernel: &KernelContext,
     query: &ContentListQuery,
@@ -401,7 +401,7 @@ impl ContentDownloadModule {
     ///
     /// - `cf:` → CurseForge 项目描述（HTML 片段）。
     /// - `lip:` → 对应 GitHub 仓库的 readme（Markdown 原文），按 `locale` 优先匹配语言变体。
-    /// - `lla:` → 同 `lip:`；目录条目的 `homepage_url` 指向发布方 GitHub 仓库，
+    /// - `lla:` → 同 `lip:`；v5 详情的 `repository` 指向发布方 GitHub 仓库，
     ///   复用同一抓取器（镜像优先、直连回退）。
     ///
     /// 返回的是「原文」而非渲染结果：CF 为 HTML、lip 为 Markdown，两者都需前端

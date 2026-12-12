@@ -1,66 +1,107 @@
-//! 内容下载模块 · 安卓 LL 模组提供器（LeviModHub 目录）。
+//! 内容下载模块 · 安卓 LL 模组提供器（LeviMC 官方 v5 目录）。
 //!
 //! # 为什么安卓不能走 lip
 //!
-//! lip（`lipd`）依赖 .NET 10 运行时与 BDS 环境，且 lipr 索引里的资产**全部**是
-//! `win-x64` 的 `zip`（`placements.dest = "plugins/<Mod>"`）。逐包抽样解`tooth.json`
-//! 确认无`android` / `arm64` 资产，因此安卓既跑不了 lipd、也下不到能用的包。
+//! lip（lipd）依赖 .NET 10 运行时与 BDS 环境，且 lipr 索引里的资产全部是
+//! win-x64 的 zip（placements.dest = 「plugins/<Mod>」）。逐包抽样解 tooth.json
+//! 确认无 android / arm64 资产，因此安卓既跑不了 lipd、也下不到能用的包。
 //!
 //! # 安卓的真实来源
 //!
-//! LeviModHub 目录 `https://qycottage.github.io/LeviModHub/catalog.json`
-//! （即 LeviLaunchroid 的 mod 目录源）。资产是 `.levipack`（zip），内含
-//! `manifest.json` + 唯一的 `lib<id>.so`，并声明 `minecraft_versions` /
-//! `sha256` / `size` / `published_at`。
+//! 旧目录 https://qycottage.github.io/LeviModHub/catalog.json 已 404、仓库亦不存在；
+//! 上游 LeviLaunchroid 已移除外部目录（changelog: "Removed the External Mods download
+//! catalog. Native mods will now be published on LeviMC"）。现在安卓与桌面同源：
+//! https://levimc.org/api/v5/mods/index.json 。
+//!
+//! v5 是 lip 包目录，本身不含下载直链：
+//! - 索引 mods[] 提供 id / name / description / owner / logo / tags /
+//!   side / platform / gameVersions / downloads / updated 等；
+//! - 详情 mods/<id>/index.json 提供逐版本 variants（side + platform）、
+//!   games.client、manifestUrl、releaseUrl、prerelease 等；
+//! - 真正的资产地址在版本的 lip.toml（format 4）或 tooth.json（format 3）里，
+//!   manifestUrl 指向该文件。安卓只取该清单中 side=client +
+//!   platform=android-arm64 条目的 mcmod 资产（无 place 展开的 zip 次之），
+//!   由此得到 GitHub Release 直链。
+//!
+//! 安卓可用性过滤（对齐 LeviLaunchroid Catalog.Client.clientPackages 与
+//! Catalog.Index.variantsOf）：
+//! 1. 索引：side 含 client 且 platform 含 android-arm64；
+//! 2. 详情：只保留「某变体存在 side=client + platform=android-arm64 条目」的版本。
+//!    只有 win-x64 条目的版本在安卓端不得出现；
+//! 3. format 3（tooth.json）版本的 client / client_<x> 变体先按
+//!    LegacyVariants.fold 折叠（v5 通常已折叠，再折叠无副作用），再参与第 2 步。
 //!
 //! # 落点
 //!
-//! 对齐 `CopperGameLayout.kt` 与 LeviLaunchroid `LauncherStorage`：
-//! `<versions>/<name>/mods/<modId>/`，一 mod 一目录。mods 与游戏内容根
-//! `<versions>/<name>/game/files/games/com.mojang/` 是**平行兄弟目录**——
-//! `com.mojang` 是游戏 addon 机制的地盘，模组 `.so` 不会被它扫描。
+//! 对齐 CopperGameLayout.kt 与 LeviLaunchroid LauncherStorage：
+//! <versions>/<name>/mods/<modDir>/，一 mod 一目录。mods 与游戏内容根
+//! <versions>/<name>/game/files/games/com.mojang/ 是平行兄弟目录——
+//! com.mojang 是游戏 addon 机制的地盘，模组 .so 不会被它扫描。
+//!
+//! v5 的 id 是模块路径（github.com/owner/repo），不能直接当目录名；
+//! mod_dir_name 把它稳定映射为合法目录名（owner-repo，超长时追加哈希后缀）。
+//!
+//! # 缓存与失败回退
+//!
+//! 索引、每个模组详情、每个版本的资产解析都走 metadata_cache：成功才写入；
+//! 刷新失败时沿用 72 小时内的上次成功值；从未成功过才向调用方报错。
+//! 不伪造空目录，也不把「解析失败」缓存成「没有安卓版本」。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
+use crate::modules::lip::{manifest, Environment};
 use crate::state::KernelContext;
 
 use super::model::{
-    normalize_sort, ContentDetail, ContentFile, ContentItem, ContentListPage, ContentListQuery,
-    PAGE_SIZE, SORT_NAME_ASC, SORT_UPDATED_DESC, SOURCE_LL_ANDROID, TYPE_LL_MOD,
+    normalize_sort, ContentDependency, ContentDetail, ContentFile, ContentItem, ContentListPage,
+    ContentListQuery, PAGE_SIZE, SORT_DOWNLOADS_ASC, SORT_NAME_ASC, SORT_UPDATED_DESC,
+    SOURCE_LL_ANDROID, TYPE_LL_MOD,
 };
 
-/// LeviModHub 目录地址（与 LeviLaunchroid `ModCatalogRepository.REMOTE_URL` 一致）。
-const CATALOG_URL: &str = "https://qycottage.github.io/LeviModHub/catalog.json";
-/// 目录缓存刷新间隔（秒）：超过后下次访问联网刷新，失败则沿用旧目录。
+/// LeviMC 官方 mod 目录索引（与桌面 lip.rs 同一份 v5 文档）。
+const INDEX_URL: &str = "https://levimc.org/api/v5/mods/index.json";
+/// 包详情地址前缀（追加 <id>/index.json）。
+const DETAIL_BASE: &str = "https://levimc.org/api/v5/mods/";
+/// 安卓 64 位 RID（lip 的 .NET RID 命名，lip::Environment::default_platform 同值）。
+const ANDROID_PLATFORM: &str = "android-arm64";
+const CLIENT_SIDE: &str = "client";
+/// 目录 / 详情 / 资产解析的缓存刷新间隔（秒）。失败时由 metadata_cache 回退旧值。
 const CATALOG_TTL_SECS: u64 = 1800;
+/// 单个候选地址的请求上限。
+const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// 包清单文本上限：lip.toml / tooth.json 都只有几 KB。
+const MANIFEST_MAX_BYTES: usize = 512 * 1024;
 
 /// 未设置默认版本 / 默认版本目录不存在。
 pub const ERR_LLA_TARGET_NOT_FOUND: &str = "ERR_LLA_TARGET_NOT_FOUND";
-/// 选中版本不是安卓实例（缺 `version.json` 的 `android` 元数据）。
+/// 选中版本不是安卓实例（缺 version.json 的 android 元数据）。
 pub const ERR_LLA_TARGET_NOT_ANDROID: &str = "ERR_LLA_TARGET_NOT_ANDROID";
-/// 该发布没有可直连下载的资产（`browser` / `ad` 或资产非法）。
+/// 该发布没有可直连下载的资产。
 pub const ERR_LLA_NO_DIRECT_ASSET: &str = "ERR_LLA_NO_DIRECT_ASSET";
 /// 资产与目标 MC 版本不兼容。
 pub const ERR_LLA_INCOMPATIBLE: &str = "ERR_LLA_INCOMPATIBLE";
-/// 归档结构非法（缺 manifest / 无唯一 `.so` / 路径逃逸）。
+/// 归档结构非法（缺 manifest / 无唯一 .so / 路径逃逸）。
 pub const ERR_LLA_BAD_ARCHIVE: &str = "ERR_LLA_BAD_ARCHIVE";
 /// 落盘失败（IO）。
 pub const ERR_LLA_INSTALL_FAILED: &str = "ERR_LLA_INSTALL_FAILED";
 
-/// mod 目录名（与 LeviLaunchroid `ModCatalogRepository.ID_PATTERN` 一致）。
+/// mod 目录名（与 LeviLaunchroid ModCatalogRepository.ID_PATTERN 一致）。
 const MOD_ID_MAX_LEN: usize = 64;
 
 // ---------------------------------------------------------------- 目录模型
 
-/// 目录顶层。
+/// 目录顶层（只保留安卓可用项）。
 #[derive(Debug, Clone, Default)]
 struct Catalog {
     mods: Vec<CatalogMod>,
 }
 
+/// 索引里的一个模组，已通过「client + android-arm64」过滤。
 #[derive(Debug, Clone)]
 struct CatalogMod {
     id: String,
@@ -70,69 +111,157 @@ struct CatalogMod {
     icon_url: Option<String>,
     homepage_url: Option<String>,
     tags: Vec<String>,
-    releases: Vec<CatalogRelease>,
+    download_count: u64,
+    /// 最近更新时间（ISO8601），用于「最近更新」排序。
+    updated: String,
+    /// 索引聚合的 MCBE 版本（可能为空：表示未声明，不表示不兼容）。
+    game_versions: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-struct CatalogRelease {
-    version: String,
-    minecraft_versions: Vec<String>,
-    download_type: String,
-    assets: Vec<CatalogAsset>,
-    published_at: String,
-}
-
-#[derive(Debug, Clone)]
-struct CatalogAsset {
+/// 详情文档（v5 mods/<id>/index.json）的安卓视角。
+#[derive(Debug, Clone, Default)]
+struct CatalogDetail {
+    id: String,
     name: String,
-    download_url: String,
-    size: u64,
-    sha256: Option<String>,
+    description: String,
+    author: String,
+    icon_url: Option<String>,
+    project_url: Option<String>,
+    repo_url: Option<String>,
+    tags: Vec<String>,
+    download_count: u64,
+    updated: String,
+    /// 索引聚合的 MCBE 版本。
+    game_versions: Vec<String>,
+    /// 只包含「client + android-arm64」可安装的版本，按版本号倒序。
+    versions: Vec<DetailVersion>,
+}
+
+/// 一个可安装到安卓的版本。
+#[derive(Debug, Clone)]
+struct DetailVersion {
+    version: String,
+    released: String,
+    prerelease: bool,
+    /// https://github.com/<owner>/<repo>/blob/<ref>/lip.toml（或 tooth.json）。
+    manifest_url: Option<String>,
+    release_url: Option<String>,
+    /// 4 = lip.toml，缺省 / 更早 = tooth.json。
+    format: Option<u64>,
+    /// 该版本 games.client 声明的 MCBE 版本。
+    game_versions: Vec<String>,
+    /// 选中的变体名（折叠后，供清单内查找）。
+    variant: String,
+    dependencies: Vec<ContentDependency>,
+}
+
+/// 详情版本在折叠前的变体条目（只用于平台判定与依赖收集）。
+#[derive(Debug, Clone, Default)]
+struct RawEntry {
+    is_client: bool,
+    platform: String,
+    deps: BTreeMap<String, String>,
+}
+
+/// 折叠后真正可用的「client + android-arm64」条目。
+#[derive(Debug, Clone, Default)]
+struct ClientEntry {
+    deps: BTreeMap<String, String>,
+}
+
+/// 解析后的单个版本（资产尚未解析）。
+#[derive(Debug, Clone)]
+struct VersionDoc {
+    version: String,
+    released: String,
+    prerelease: bool,
+    manifest_url: Option<String>,
+    release_url: Option<String>,
+    format: Option<u64>,
+    game_versions: Vec<String>,
+    /// 变体名 → 该变体中 client + android-arm64 的条目。
+    variants: BTreeMap<String, Vec<ClientEntry>>,
+}
+
+/// 一个版本的直连资产（可缓存；None 表示清单里没有安卓可安装资产）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResolvedAsset {
+    filename: String,
+    url: String,
+    /// mcmod / zip，仅用于日志与诊断。
+    kind: String,
 }
 
 // ---------------------------------------------------------------- 缓存
 
-/// 目录落盘缓存键（目录与平台、语言无关；`v1` 是缓存载荷语义版本）。
-const CATALOG_CACHE_KEY: &str = r#"["content","levimodhub","catalog-v1"]"#;
-/// 单个候选地址的请求上限。目录只有几十 KB，超时意味着该线路不可用，应尽快换下一个。
-const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// 索引落盘缓存键（与平台、语言无关；v1 是缓存载荷语义版本）。
+const INDEX_CACHE_KEY: &str = "content/levimc/android-v5-index-v1";
 
-/// 拉取目录。
+/// 模组详情缓存键：一个模组一份，互不覆盖。
+fn detail_cache_key(id: &str) -> String {
+    format!("content/levimc/android-v5-detail-v1/{}", id.to_ascii_lowercase())
+}
+
+/// 版本资产缓存键：变体也进 key，避免解析口径变化后读到旧结果。
+fn asset_cache_key(id: &str, version: &str, variant: &str) -> String {
+    format!(
+        "content/levimc/android-v5-asset-v1/{}/{}/{}",
+        id.to_ascii_lowercase(),
+        version,
+        variant
+    )
+}
+
+/// 拉取索引。
 ///
-/// 成功结果写入内核元数据缓存（`metadata.sqlite`）：TTL 内直接复用，不再每次列表、
-/// 详情、标签、投递都联网；刷新失败时沿用缓存里最近一次成功的目录（硬上限 72 小时，
-/// 由 `metadata_cache` 统一约束）。从未成功过且网络失败时如实返回错误，不伪造空目录。
+/// 成功结果写入内核元数据缓存（metadata.sqlite）：TTL 内直接复用；刷新失败时沿用
+/// 缓存里最近一次成功的目录（硬上限 72 小时，由 metadata_cache 统一约束）。
+/// 从未成功过且网络失败时如实返回错误，不伪造空目录。
 async fn catalog(kernel: &KernelContext) -> Result<Catalog, KernelError> {
     let json: Value = crate::services::metadata_cache::load(
         kernel.paths().cache_dir(),
-        CATALOG_CACHE_KEY,
+        INDEX_CACHE_KEY,
         CATALOG_TTL_SECS,
-        || fetch_catalog_json(kernel),
+        || fetch_index_json(kernel),
     )
     .await?;
-    Ok(parse_catalog(&json))
+    Ok(parse_index(&json))
 }
 
-/// 按内核 GitHub 代理服务给出的候选链依次拉取目录。
+async fn fetch_index_json(kernel: &KernelContext) -> Result<Value, KernelError> {
+    fetch_json_through_proxy(kernel, INDEX_URL, index_json_valid).await
+}
+
+/// 按内核 GitHub 代理服务给出的候选链依次拉取，首个通过结构校验的响应获胜。
 ///
-/// 目录托管在 GitHub Pages；代理服务对不支持的地址只返回原始地址，
-/// 将来若节点支持 Pages，无需再改这里。
-async fn fetch_catalog_json(kernel: &KernelContext) -> Result<Value, KernelError> {
+/// levimc.org 不是 GitHub 地址，代理服务对它只返回原始地址；raw.githubusercontent.com
+/// 与 Release 资产才会展开成镜像候选。
+async fn fetch_json_through_proxy<F>(
+    kernel: &KernelContext,
+    url: &str,
+    valid: F,
+) -> Result<Value, KernelError>
+where
+    F: Fn(&Value) -> bool,
+{
     let mut last: Option<KernelError> = None;
-    for url in kernel.github_proxy().candidates_for(CATALOG_URL) {
-        match fetch_catalog_from(&url).await {
+    for candidate in kernel.github_proxy().candidates_for(url) {
+        match fetch_checked_json(&candidate, &valid).await {
             Ok(json) => return Ok(json),
             Err(error) => {
-                log::warn!("[content-download] LeviModHub 目录拉取失败 {url}: {error}");
+                log::warn!("[content-download] LeviMC 目录拉取失败 {candidate}: {error}");
                 last = Some(error);
             }
         }
     }
-    Err(last.unwrap_or_else(|| KernelError::Module("levimodhub_catalog_unavailable".into())))
+    Err(last.unwrap_or_else(|| KernelError::Module("levimc_catalog_unavailable".into())))
 }
 
 /// 拉取并做结构校验；校验不过的响应不会进入缓存。
-async fn fetch_catalog_from(url: &str) -> Result<Value, KernelError> {
+async fn fetch_checked_json<F>(url: &str, valid: &F) -> Result<Value, KernelError>
+where
+    F: Fn(&Value) -> bool,
+{
     let json: Value = super::http::client()
         .get(url)
         .timeout(CATALOG_REQUEST_TIMEOUT)
@@ -141,172 +270,566 @@ async fn fetch_catalog_from(url: &str) -> Result<Value, KernelError> {
         .error_for_status()?
         .json()
         .await?;
-    if !catalog_json_valid(&json) {
-        return Err(KernelError::Module("levimodhub_catalog_invalid".into()));
+    if !valid(&json) {
+        return Err(KernelError::Module("levimc_catalog_invalid".into()));
     }
     Ok(json)
 }
 
-/// 目录顶层必须是已知 schema 且带 `mods` 数组。
-fn catalog_json_valid(json: &Value) -> bool {
-    matches!(json.get("schema_version").and_then(Value::as_i64), Some(1) | Some(2))
-        && json.get("mods").and_then(Value::as_array).is_some()
+/// 索引顶层必须是 mods 非空数组，且至少有一行带合法模块路径 id。
+///
+/// 只校验「文档像目录」，不要求「一定有安卓项」：合法目录可能当前没有安卓模组，
+/// 那是真实结果；而 HTML 错误页 / 空文档不能写进缓存冒充目录。
+fn index_json_valid(json: &Value) -> bool {
+    json.get("mods").and_then(Value::as_array).is_some_and(|rows| {
+        !rows.is_empty()
+            && rows.iter().any(|row| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| catalog_parts(id).is_some())
+            })
+    })
 }
 
-// ---------------------------------------------------------------- 解析（可单测）
+/// 详情顶层 id 必须与请求一致，且带 versions 数组。
+fn detail_json_valid(json: &Value, expected: &str) -> bool {
+    json.get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.trim().eq_ignore_ascii_case(expected))
+        && json.get("versions").and_then(Value::as_array).is_some()
+}
 
-/// 解析目录 JSON。逐字段校验并丢弃非法条目，缺字段容错。
-///
-/// 校验规则对齐 `ModCatalogRepository.parse`：schema 只接受 1 / 2；
-/// `download_type` 只接受 `direct` / `browser` / `ad`；资产必须是 https 且
-/// 后缀为 `.levipack` / `.zip` / `.so`，`sha256` 若给出必须是 64 位十六进制。
-fn parse_catalog(json: &Value) -> Catalog {
+// ---------------------------------------------------------------- 索引解析（可单测）
+
+/// 解析索引并只保留安卓可用项。逐字段容错，非法条目丢弃。
+fn parse_index(json: &Value) -> Catalog {
     let mut out = Catalog::default();
-    let Some(root) = json.as_object() else {
+    let Some(rows) = json.get("mods").and_then(Value::as_array) else {
         return out;
     };
-    match root.get("schema_version").and_then(Value::as_i64) {
-        Some(1) | Some(2) => {}
-        _ => return out,
-    }
-    let Some(mods) = root.get("mods").and_then(Value::as_array) else {
-        return out;
-    };
-
-    for raw in mods {
-        let Some(mod_) = parse_mod(raw) else {
-            continue;
-        };
-        if mod_.releases.is_empty() {
+    for row in rows {
+        let Some(parsed) = parse_mod(row) else { continue };
+        // 索引可能重复列同一 id：保留第一条（对齐 Catalog.Index.build 的去重语义）。
+        if out.mods.iter().any(|m| m.id.eq_ignore_ascii_case(&parsed.id)) {
             continue;
         }
-        out.mods.push(mod_);
+        out.mods.push(parsed);
     }
     out
 }
 
 fn parse_mod(raw: &Value) -> Option<CatalogMod> {
     let id = str_field(raw, "id")?;
-    if !valid_mod_id(&id) {
-        return None;
-    }
-    let name = str_field(raw, "name")?;
+    let (host, owner, repo) = catalog_parts(&id)?;
+    let name = str_field(raw, "name").unwrap_or_else(|| repo.to_string());
     // 加载器本体不属于内容市场。
     if super::is_levilamina_identifier(&id) || super::is_levilamina_name(&name) {
         return None;
     }
-    let author = str_field(raw, "author")?;
-    let description = str_field(raw, "description")?;
-    let releases = raw
-        .get("releases")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(parse_release).collect::<Vec<_>>())
-        .unwrap_or_default();
-
+    // 与 LeviLaunchroid clientPackages 一致：side 含 client 且 platform 含 android-arm64。
+    if !array_has_ci(raw.get("side"), CLIENT_SIDE)
+        || !array_has_ci(raw.get("platform"), ANDROID_PLATFORM)
+    {
+        return None;
+    }
+    let author = str_field(raw, "owner").unwrap_or_else(|| owner.to_string());
+    let homepage_url = project_homepage(host, owner, repo);
     Some(CatalogMod {
+        author,
+        homepage_url: Some(homepage_url),
+        icon_url: https_field(raw, "logo"),
+        tags: string_array(raw.get("tags")),
+        download_count: u64_field(raw, "downloads"),
+        updated: str_field(raw, "updated").unwrap_or_default(),
+        game_versions: string_array(raw.get("gameVersions")),
+        description: str_field(raw, "description").unwrap_or_default(),
         id,
         name,
-        author,
-        description,
-        icon_url: https_field(raw, "icon_url"),
-        homepage_url: https_field(raw, "homepage_url"),
-        tags: raw
-            .get("tags")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        // 按发布时间倒序（对齐 `ModCatalogRepository.parse`）。
-        releases,
     })
 }
 
-fn parse_release(raw: &Value) -> Option<CatalogRelease> {
-    let version = str_field(raw, "version")?;
-    let minecraft_versions = raw
-        .get("minecraft_versions")
+// ---------------------------------------------------------------- 详情解析（可单测）
+
+/// 解析 v5 详情。只有存在 client + android-arm64 条目的版本会被保留。
+fn parse_detail(json: &Value, expected: &str) -> Result<CatalogDetail, KernelError> {
+    if !detail_json_valid(json, expected) {
+        return Err(KernelError::Module("levimc_catalog_invalid".into()));
+    }
+    let id = str_field(json, "id").unwrap_or_else(|| expected.to_string());
+    let (host, owner, repo) = catalog_parts(&id)
+        .ok_or_else(|| KernelError::Module("levimc_catalog_invalid".into()))?;
+    let name = str_field(json, "name").unwrap_or_else(|| repo.to_string());
+    if super::is_levilamina_name(&name) {
+        return Err(KernelError::InvalidArgument(
+            super::LEVILAMINA_MANAGED_ERROR.into(),
+        ));
+    }
+    let docs: Vec<VersionDoc> = json
+        .get("versions")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
+        .into_iter()
+        .flatten()
+        .filter_map(parse_version_doc)
+        .collect();
+    if docs.is_empty() {
+        return Err(KernelError::InvalidArgument(format!(
+            "模组 {id} 没有安卓可用版本"
+        )));
+    }
+    // 站点口径：最新版本里可用的「首选变体」优先，其余版本沿用同名变体，缺失时按
+    // client → 默认变体 → 名称排序取本版本最优（对齐 Catalog.Index.compareVariantNames）。
+    let preferred = preferred_variant(&docs);
+    let versions = docs
+        .into_iter()
+        .map(|doc| {
+            let variant = choose_variant(preferred.as_deref(), &doc.variants);
+            let dependencies = merged_dependencies(doc.variants.get(&variant));
+            DetailVersion {
+                version: doc.version,
+                released: doc.released,
+                prerelease: doc.prerelease,
+                manifest_url: doc.manifest_url,
+                release_url: doc.release_url,
+                format: doc.format,
+                game_versions: doc.game_versions,
+                variant,
+                dependencies,
+            }
         })
-        .unwrap_or_default();
-    // 无MC 版本声明的发布无法判定兼容性，不予采纳（避免装上必然失效的包）。
-    if minecraft_versions.is_empty() {
-        return None;
-    }
-    let download_type = raw
-        .get("download_type")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    if !matches!(download_type.as_str(), "direct" | "browser" | "ad") {
-        return None;
-    }
-
-    let assets = if download_type == "direct" {
-        raw.get("assets")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(parse_asset).collect::<Vec<_>>())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if download_type == "direct" && assets.is_empty() {
-        return None;
-    }
-
-    Some(CatalogRelease {
-        version,
-        minecraft_versions,
-        download_type,
-        assets,
-        published_at: raw
-            .get("published_at")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+        .collect();
+    let author = str_field(json, "owner").unwrap_or_else(|| owner.to_string());
+    let repo_url = https_field(json, "repository").or_else(|| {
+        host.eq_ignore_ascii_case("github.com")
+            .then(|| format!("https://github.com/{owner}/{repo}"))
+    });
+    Ok(CatalogDetail {
+        id,
+        name,
+        description: str_field(json, "description").unwrap_or_default(),
+        author,
+        icon_url: https_field(json, "logo"),
+        project_url: https_field(json, "url"),
+        repo_url,
+        tags: string_array(json.get("tags")),
+        download_count: u64_field(json, "downloads"),
+        updated: str_field(json, "updated").unwrap_or_default(),
+        game_versions: string_array(json.get("gameVersions")),
+        versions,
     })
 }
 
-fn parse_asset(raw: &Value) -> Option<CatalogAsset> {
-    let download_url = https_field(raw, "download_url")?;
-    let name = str_field(raw, "name")
-        .or_else(|| file_name_from_url(&download_url))?;
-    if !valid_asset_name(&name) {
+fn parse_version_doc(raw: &Value) -> Option<VersionDoc> {
+    let version = str_field(raw, "version")?;
+    let format = raw.get("format").and_then(Value::as_u64);
+    let variants = fold_client_entries(format, raw.get("variants")?);
+    // 没有任何 client + android-arm64 条目的版本（例如只有 win-x64 构包）不进入安卓目录。
+    if variants.is_empty() {
         return None;
     }
-    let size = raw.get("size").and_then(Value::as_u64).unwrap_or(0);
-    let sha256 = raw
-        .get("sha256")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_lowercase());
-    if let Some(digest) = &sha256 {
-        if !valid_sha256(digest) {
-            return None;
+    Some(VersionDoc {
+        version,
+        released: str_field(raw, "released").unwrap_or_default(),
+        prerelease: raw.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
+        manifest_url: https_field(raw, "manifestUrl"),
+        release_url: https_field(raw, "releaseUrl"),
+        format,
+        game_versions: string_array(raw.pointer("/games/client")),
+        variants,
+    })
+}
+
+/// 折叠版本变体，并只保留 client + android-arm64 的条目。
+///
+/// 移植 LegacyVariants.fold：format 3 及更早的 tooth.json 把客户端构包放在
+/// client / client_<x> 变体里，需要并回 "" / <x>；format 4（lip.toml）
+/// 以及 v5 已折叠过的文档原样使用（再折叠无副作用）。
+fn fold_client_entries(
+    format: Option<u64>,
+    variants: &Value,
+) -> BTreeMap<String, Vec<ClientEntry>> {
+    let Some(map) = variants.as_object() else {
+        return BTreeMap::new();
+    };
+    let mut raw: BTreeMap<String, Vec<RawEntry>> = BTreeMap::new();
+    for (name, entries) in map {
+        let Some(items) = entries.as_array() else { continue };
+        let parsed: Vec<RawEntry> = items.iter().filter_map(parse_raw_entry).collect();
+        if !parsed.is_empty() {
+            raw.insert(name.clone(), parsed);
         }
     }
-    Some(CatalogAsset {
-        name,
-        download_url,
-        size,
-        sha256,
+
+    let mut folded = raw.clone();
+    if format.map(|value| value < 4).unwrap_or(true) {
+        let names: Vec<String> = raw.keys().cloned().collect();
+        for name in names {
+            let Some(base) = legacy_variant_base(&name) else { continue };
+            let client: Vec<RawEntry> = raw
+                .get(&name)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.is_client)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if client.is_empty() {
+                continue;
+            }
+            // 平台级替换：base 变体同平台的客户端构包让位给旧 client 变体。
+            let platforms: Vec<String> = client.iter().map(|entry| entry.platform.clone()).collect();
+            let mut merged: Vec<RawEntry> = folded
+                .get(&base)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| !(entry.is_client && platforms.contains(&entry.platform)))
+                .collect();
+            merged.extend(client);
+            folded.insert(base, merged);
+            folded.remove(&name);
+        }
+    }
+
+    folded
+        .into_iter()
+        .filter_map(|(name, entries)| {
+            let kept: Vec<ClientEntry> = entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.is_client && entry.platform.eq_ignore_ascii_case(ANDROID_PLATFORM)
+                })
+                .map(|entry| ClientEntry { deps: entry.deps })
+                .collect();
+            (!kept.is_empty()).then_some((name, kept))
+        })
+        .collect()
+}
+
+fn parse_raw_entry(value: &Value) -> Option<RawEntry> {
+    let side = str_field(value, "side")?;
+    let platform = str_field(value, "platform")?;
+    Some(RawEntry {
+        is_client: side.eq_ignore_ascii_case(CLIENT_SIDE),
+        platform,
+        deps: parse_deps(value.get("deps")),
     })
 }
+
+/// 解析条目依赖：去掉 #variant、丢弃空值 / 虚拟依赖 / 重复键（首个获胜）。
+fn parse_deps(value: Option<&Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(map) = value.and_then(Value::as_object) else {
+        return out;
+    };
+    for (raw_key, raw_range) in map {
+        let key = raw_key.split('#').next().unwrap_or("").trim();
+        let range = raw_range.as_str().unwrap_or("").trim();
+        if key.is_empty() || key.starts_with('@') || range.is_empty() {
+            continue;
+        }
+        out.entry(key.to_string()).or_insert_with(|| range.to_string());
+    }
+    out
+}
+
+/// client → ""；client_<x> → <x>；其它名称不是旧变体。
+fn legacy_variant_base(name: &str) -> Option<String> {
+    if name == CLIENT_SIDE {
+        return Some(String::new());
+    }
+    let rest = name.strip_prefix("client_")?;
+    valid_variant_name(rest).then(|| rest.to_string())
+}
+
+fn valid_variant_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// 站点口径的变体优先级：client → 默认变体 → 其它按名称。
+fn variant_order(name: &str) -> (u8, &str) {
+    match name {
+        "client" => (0, name),
+        "" => (1, name),
+        _ => (2, name),
+    }
+}
+
+fn best_variant(variants: &BTreeMap<String, Vec<ClientEntry>>) -> Option<String> {
+    variants
+        .keys()
+        .min_by(|left, right| variant_order(left.as_str()).cmp(&variant_order(right.as_str())))
+        .cloned()
+}
+
+/// 最新版本里可用的首选变体；没有可安装版本时返回 None。
+fn preferred_variant(docs: &[VersionDoc]) -> Option<String> {
+    let mut order: Vec<&VersionDoc> = docs.iter().collect();
+    order.sort_by(|left, right| compare_versions_desc(&left.version, &right.version));
+    order
+        .first()
+        .and_then(|doc| best_variant(&doc.variants))
+}
+
+fn choose_variant(preferred: Option<&str>, variants: &BTreeMap<String, Vec<ClientEntry>>) -> String {
+    if let Some(name) = preferred {
+        if variants.contains_key(name) {
+            return name.to_string();
+        }
+    }
+    best_variant(variants).unwrap_or_default()
+}
+
+/// 合并同一变体多个条目的依赖（键序，首个获胜，对齐 Catalog.Index.mergedDeps）。
+fn merged_dependencies(entries: Option<&Vec<ClientEntry>>) -> Vec<ContentDependency> {
+    let mut merged: BTreeMap<String, String> = BTreeMap::new();
+    for entry in entries.into_iter().flatten() {
+        for (key, range) in &entry.deps {
+            merged.entry(key.clone()).or_insert_with(|| range.clone());
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(key, range)| ContentDependency {
+            ref_id: format!("lla:{key}"),
+            name: format!("{key} {range}"),
+            kind: "required".to_string(),
+        })
+        .collect()
+}
+
+/// 版本号倒序：可解析的 semver 按语义比较，否则退回字典序（不伪造顺序）。
+fn compare_versions_desc(left: &str, right: &str) -> std::cmp::Ordering {
+    let parse = |value: &str| semver::Version::parse(value.trim().trim_start_matches('v')).ok();
+    match (parse(left), parse(right)) {
+        (Some(left), Some(right)) => right.cmp(&left),
+        _ => right.cmp(left),
+    }
+}
+
+// ---------------------------------------------------------------- 资产解析
+
+/// 解析一个版本的安卓直连资产；成功才缓存，失败由调用方降级为「无直链」。
+async fn resolve_asset(
+    kernel: &KernelContext,
+    mod_id: &str,
+    version: &DetailVersion,
+) -> Option<ResolvedAsset> {
+    let manifest_url = raw_manifest_url(version)?;
+    let key = asset_cache_key(mod_id, &version.version, &version.variant);
+    let variant = version.variant.clone();
+    let result = crate::services::metadata_cache::load(
+        kernel.paths().cache_dir(),
+        &key,
+        CATALOG_TTL_SECS,
+        || fetch_resolved_asset(kernel, manifest_url, variant),
+    )
+    .await;
+    match result {
+        Ok(asset) => asset,
+        Err(error) => {
+            log::warn!(
+                "[content-download] LeviMC 模组清单解析失败 {mod_id}@{}: {error}",
+                version.version
+            );
+            None
+        }
+    }
+}
+
+async fn fetch_resolved_asset(
+    kernel: &KernelContext,
+    manifest_url: String,
+    variant: String,
+) -> Result<Option<ResolvedAsset>, KernelError> {
+    let text = fetch_manifest_text(kernel, &manifest_url).await?;
+    let environment = Environment::new(CLIENT_SIDE, ANDROID_PLATFORM);
+    let file = parse_manifest_text(&text, &environment)?;
+    Ok(select_asset(&file, &variant, &environment))
+}
+
+/// 依次尝试候选地址（镜像优先、直连兜底）拉取清单文本，限制大小。
+async fn fetch_manifest_text(kernel: &KernelContext, url: &str) -> Result<String, KernelError> {
+    let mut last: Option<KernelError> = None;
+    for candidate in kernel.github_proxy().candidates_for(url) {
+        match fetch_text(&candidate).await {
+            Ok(text) => return Ok(text),
+            Err(error) => {
+                log::warn!("[content-download] LeviMC 清单拉取失败 {candidate}: {error}");
+                last = Some(error);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| KernelError::Module("levimc_manifest_unavailable".into())))
+}
+
+async fn fetch_text(url: &str) -> Result<String, KernelError> {
+    let mut response = super::http::client()
+        .get(url)
+        .timeout(CATALOG_REQUEST_TIMEOUT)
+        .send()
+        .await?
+        .error_for_status()?;
+    if response
+        .content_length()
+        .is_some_and(|length| length as usize > MANIFEST_MAX_BYTES)
+    {
+        return Err(KernelError::Module("levimc_manifest_too_large".into()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > MANIFEST_MAX_BYTES {
+            return Err(KernelError::Module("levimc_manifest_too_large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).map_err(|_| KernelError::Module("levimc_manifest_invalid".into()))
+}
+
+/// 解析 lip.toml（format 4）或 tooth.json（format 3）。
+fn parse_manifest_text(
+    text: &str,
+    environment: &Environment,
+) -> Result<manifest::PackageFile, KernelError> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') {
+        let mut json: Value = serde_json::from_str(text)
+            .map_err(|_| KernelError::Module("levimc_manifest_invalid".into()))?;
+        render_tooth_templates(&mut json);
+        manifest::from_tooth_json(&json, environment)
+            .map_err(|error| KernelError::Module(format!("levimc_manifest_invalid: {error}")))?
+            .ok_or_else(|| KernelError::Module("levimc_manifest_invalid".into()))
+    } else {
+        manifest::parse_package_file(text)
+            .map(|(file, _)| file)
+            .map_err(|error| KernelError::Module(format!("levimc_manifest_invalid: {error}")))
+    }
+}
+
+/// tooth.json 的模板变量由包自身字段提供（与 LIP 引擎一致）。
+fn render_tooth_templates(json: &mut Value) {
+    let tooth = json
+        .get("tooth")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let version = json
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    fn walk(value: &mut Value, tooth: &str, version: &str) {
+        match value {
+            Value::String(text) => {
+                if text.contains("{{") {
+                    *text = text
+                        .replace("{{tooth}}", tooth)
+                        .replace("{{version}}", version)
+                        .replace("{{path}}", tooth);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, tooth, version)),
+            Value::Object(map) => map.values_mut().for_each(|item| walk(item, tooth, version)),
+            _ => {}
+        }
+    }
+    walk(json, &tooth, &version);
+}
+
+/// 在清单里选出安卓可直装的资产。
+///
+/// 只接受 mcmod：它是 .mcmod / .levipack 归档（zip 根有 manifest.json + .so），
+/// 正是本模块的解包落位格式。zip 资产生效依赖 place 展开（桌面 LeviLamina 布局），
+/// 安卓端不执行该语义，因此仅在 place 为空时才接受。
+fn select_asset(
+    file: &manifest::PackageFile,
+    variant: &str,
+    environment: &Environment,
+) -> Option<ResolvedAsset> {
+    let mut order: Vec<&String> = Vec::new();
+    for preferred in [variant, CLIENT_SIDE, ""] {
+        if let Some(name) = file
+            .variants
+            .keys()
+            .find(|key| key.as_str() == preferred)
+        {
+            if !order.contains(&name) {
+                order.push(name);
+            }
+        }
+    }
+    let mut rest: Vec<&String> = file
+        .variants
+        .keys()
+        .filter(|key| !order.contains(key))
+        .collect();
+    rest.sort();
+    order.extend(rest);
+
+    for name in order {
+        let Some(entries) = file.variants.get(name) else {
+            continue;
+        };
+        for entry in entries.iter().filter(|entry| {
+            entry.side == environment.side && entry.platform == environment.platform
+        }) {
+            for asset in &entry.assets {
+                if let Some(resolved) = resolved_asset(asset) {
+                    return Some(resolved);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolved_asset(asset: &manifest::Asset) -> Option<ResolvedAsset> {
+    let (urls, kind) = match asset {
+        manifest::Asset::Mcmod { urls } => (urls, "mcmod"),
+        manifest::Asset::Zip { urls, place } if place.is_empty() => (urls, "zip"),
+        _ => return None,
+    };
+    let url = urls
+        .iter()
+        .map(|url| url.trim())
+        .find(|url| url.to_ascii_lowercase().starts_with("https://"))?;
+    let filename = file_name_from_url(url)?;
+    if !valid_asset_name(&filename) {
+        return None;
+    }
+    Some(ResolvedAsset {
+        filename,
+        url: url.to_string(),
+        kind: kind.to_string(),
+    })
+}
+
+/// 把 manifestUrl（GitHub blob 页）换成 raw 地址；缺失时按 releaseUrl + format 回退。
+fn raw_manifest_url(version: &DetailVersion) -> Option<String> {
+    if let Some(url) = version.manifest_url.as_deref() {
+        if let Some(raw) = github_blob_to_raw(url) {
+            return Some(raw);
+        }
+    }
+    let release = version.release_url.as_deref()?;
+    let (owner, repo, tag) = github_release(release)?;
+    let file = if version.format == Some(4) {
+        manifest::PACKAGE_FILE
+    } else {
+        manifest::LEGACY_PACKAGE_FILE
+    };
+    Some(format!(
+        "https://raw.githubusercontent.com/{owner}/{repo}/{tag}/{file}"
+    ))
+}
+
+// ---------------------------------------------------------------- 通用字段与标识
 
 fn str_field(raw: &Value, key: &str) -> Option<String> {
     let text = raw.get(key).and_then(Value::as_str)?.trim();
@@ -322,12 +845,55 @@ fn https_field(raw: &Value, key: &str) -> Option<String> {
     Some(text.to_string())
 }
 
+fn u64_field(raw: &Value, key: &str) -> u64 {
+    raw.get(key)
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            raw.get(key)
+                .and_then(Value::as_str)
+                .and_then(|text| text.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// JSON 字符串数组：去空白、丢空串、保序去重。
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in value.and_then(Value::as_array).into_iter().flatten() {
+        let Some(text) = item.as_str().map(str::trim).filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        if !out.iter().any(|existing| existing.as_str() == text) {
+            out.push(text.to_string());
+        }
+    }
+    out
+}
+
+fn array_has_ci(value: Option<&Value>, want: &str) -> bool {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|item| item.trim().eq_ignore_ascii_case(want))
+}
+
+fn project_homepage(host: &str, owner: &str, repo: &str) -> String {
+    if host.eq_ignore_ascii_case("github.com") {
+        format!("https://github.com/{owner}/{repo}")
+    } else {
+        format!("https://{host}/{owner}/{repo}")
+    }
+}
+
 fn file_name_from_url(url: &str) -> Option<String> {
-    url.rsplit('/')
+    let path = url.split(|ch| ch == '?' || ch == '#').next().unwrap_or(url);
+    path.rsplit('/')
         .next()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .filter(|name| !name.is_empty())
+        .map(|name| name.to_string())
 }
 
 fn valid_mod_id(id: &str) -> bool {
@@ -339,10 +905,84 @@ fn valid_mod_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
+/// 模块路径单段：非空、非 . / ..、仅 ASCII 字母数字与 . _ -。
+fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// 解析 v5 的模块路径 id（host/owner/repo）。
+fn catalog_parts(id: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = id.trim().split('/');
+    let host = parts.next()?;
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some()
+        || !valid_segment(host)
+        || !valid_segment(owner)
+        || !valid_segment(repo)
+        || !host.contains('.')
+    {
+        return None;
+    }
+    Some((host, owner, repo))
+}
+
+/// 把 v5 模块路径稳定映射为实例内的 mod 目录名。
+///
+/// 合法目录名（本地导入 / 旧目录）原样返回；模块路径取 owner-repo 并小写，
+/// 超过 64 字节时截断并追加 8 位 FNV-1a 哈希——目录名必须跨版本稳定，
+/// 否则升级会装出第二个目录。
+pub fn mod_dir_name(id: &str) -> Option<String> {
+    let id = id.trim();
+    if valid_mod_id(id) {
+        return Some(id.to_string());
+    }
+    let (_, owner, repo) = catalog_parts(id)?;
+    let raw = format!("{owner}-{repo}");
+    let slug: String = raw
+        .chars()
+        .map(|ch| {
+            let lower = ch.to_ascii_lowercase();
+            if lower.is_ascii_lowercase() || lower.is_ascii_digit() || matches!(lower, '.' | '_' | '-')
+            {
+                lower
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches(|ch| matches!(ch, '.' | '_' | '-')).to_string();
+    if slug.is_empty() {
+        return None;
+    }
+    if slug.len() <= MOD_ID_MAX_LEN {
+        return valid_mod_id(&slug).then_some(slug);
+    }
+    let hash = format!("{:08x}", fnv1a_32(id.as_bytes()));
+    let head: String = slug.chars().take(MOD_ID_MAX_LEN - 9).collect();
+    let head = head.trim_end_matches(|ch| matches!(ch, '.' | '_' | '-'));
+    let candidate = format!("{head}-{hash}");
+    valid_mod_id(&candidate).then_some(candidate)
+}
+
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash
+}
+
 /// 本地导入目录名：把文件名 / 清单名规范成合法 mod id。
 ///
 /// 非 ASCII 或非法字符被丢弃；两端的分隔符被裁掉；结果必须满足
-/// [`valid_mod_id`]，否则返回 `None` 由调用方回退到稳定兜底名。
+/// valid_mod_id，否则返回 None 由调用方回退到稳定兜底名。
 pub fn normalize_mod_id(value: &str) -> Option<String> {
     let mut out = String::new();
     for ch in value.chars() {
@@ -359,11 +999,67 @@ pub fn normalize_mod_id(value: &str) -> Option<String> {
 
 fn valid_asset_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".levipack") || lower.ends_with(".zip") || lower.ends_with(".so")
+    lower.ends_with(".mcmod")
+        || lower.ends_with(".levipack")
+        || lower.ends_with(".zip")
+        || lower.ends_with(".so")
 }
 
 fn valid_sha256(digest: &str) -> bool {
     digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// github.com/<owner>/<repo>/blob/<ref...>/<file> → raw.githubusercontent.com。
+fn github_blob_to_raw(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str()? != "github.com"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let parts: Vec<&str> = parsed.path_segments()?.collect();
+    let [owner, repo, "blob", rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    if rest.len() < 2 || !valid_segment(owner) || !valid_segment(repo) {
+        return None;
+    }
+    let (file, reference) = rest.split_last()?;
+    if !valid_segment(file) || reference.iter().any(|segment| !valid_segment(segment)) {
+        return None;
+    }
+    let reference = reference.join("/");
+    Some(format!(
+        "https://raw.githubusercontent.com/{owner}/{repo}/{reference}/{file}"
+    ))
+}
+
+/// github.com/<owner>/<repo>/releases/tag/<tag> → (owner, repo, tag)。
+fn github_release(url: &str) -> Option<(String, String, String)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str()? != "github.com"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let parts: Vec<&str> = parsed.path_segments()?.collect();
+    let [owner, repo, "releases", "tag", tag] = parts.as_slice() else {
+        return None;
+    };
+    if !valid_segment(owner) || !valid_segment(repo) || !valid_segment(tag) {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string(), tag.to_string()))
 }
 
 /// 对目录中有 SHA-256 的标准 GitHub Release 直链，优先尝试官方资产 API。
@@ -554,48 +1250,20 @@ fn match_from(pattern: &[char], pi: usize, version: &[char], vi: usize) -> bool 
     }
 }
 
-/// 发布是否兼容给定 MC 版本（`minecraft_versions` 为空视为全兼容）。
-fn release_supports(release: &CatalogRelease, minecraft_version: &str) -> bool {
-    if release.minecraft_versions.is_empty() {
-        return true;
-    }
-    release
-        .minecraft_versions
-        .iter()
-        .any(|pattern| matches_minecraft_version(pattern, minecraft_version))
-}
+// ---------------------------------------------------------------- 落点解析
 
-// ---------------------------------------------------------------- 资产选择
-
-/// 选出可直连下载的资产。
-///
-/// 优先保留发布方清单及附属文件，只有缺少归档时才使用裸 `.so`。
-fn pick_asset(release: &CatalogRelease) -> Option<&CatalogAsset> {
-    if release.download_type != "direct" {
-        return None;
-    }
-    release
-        .assets
-        .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".levipack"))
-        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".zip")))
-        .or_else(|| release.assets.first())
-}
-
-/// 解析后的安卓安装目标（供 `mod.rs` 落盘与前端提示复用）。
+/// 解析后的安卓安装目标（供 mod.rs 落盘与前端提示复用）。
 #[derive(Debug, Clone)]
 pub struct InstallTarget {
-    /// 模组最终目录 `<versions>/<name>/mods/<modId>`。
+    /// 模组最终目录 <versions>/<name>/mods/<modDir>。
     pub mod_dir: PathBuf,
     /// 目标实例名（写入下载记录，用于完成后定位落点）。
     pub version: String,
 }
 
-// ---------------------------------------------------------------- 落点解析
-
-/// 解析安卓 LL 模组落点：`<versions>/<name>/mods/<modId>`。
+/// 解析安卓 LL 模组落点：<versions>/<name>/mods/<modDir>。
 ///
-/// 与桌面「无选中版本就回退缓存」**刻意不同**：安卓 mods 目录与游戏目录平行，
+/// 与桌面「无选中版本就回退缓存」刻意不同：安卓 mods 目录与游戏目录平行，
 /// 下错位置 mod 不会生效且用户无感，因此目标不可用时直接报错。
 pub fn resolve_install_target(
     kernel: &KernelContext,
@@ -603,43 +1271,46 @@ pub fn resolve_install_target(
     mod_id: &str,
     game_versions: &[String],
 ) -> Result<InstallTarget, (&'static str, String)> {
-    if !valid_mod_id(mod_id) {
-        return Err((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id `{mod_id}`")));
-    }
+    let mod_dir = mod_dir_name(mod_id)
+        .ok_or((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id {mod_id}")))?;
     let dir = crate::modules::home::meta::resolve_version_dir(&kernel.versions_root(), version)
         .map_err(|e| (ERR_LLA_TARGET_NOT_FOUND, e.payload()))?;
     let meta = crate::modules::home::meta::VersionMeta::read(&dir).ok_or((
         ERR_LLA_TARGET_NOT_FOUND,
-        format!("版本 `{version}` 元数据缺失"),
+        format!("版本 {version} 元数据缺失"),
     ))?;
-    let android = meta.android.as_ref().ok_or_else(|| (
-        ERR_LLA_TARGET_NOT_ANDROID,
-        format!("版本 `{version}` 不是安卓实例，无法安装安卓原生模组"),
-    ))?;
+    let android = meta.android.as_ref().ok_or_else(|| {
+        (
+            ERR_LLA_TARGET_NOT_ANDROID,
+            format!("版本 {version} 不是安卓实例，无法安装安卓原生模组"),
+        )
+    })?;
     let instance_version = [android.version_name.as_str(), meta.game_version.as_str()]
         .into_iter()
         .map(str::trim)
         .find(|value| !value.is_empty() && *value != "0");
     if let (false, Some(instance_version)) = (game_versions.is_empty(), instance_version) {
-        if !game_versions.iter().any(|pattern| matches_minecraft_version(pattern, instance_version)) {
+        if !game_versions
+            .iter()
+            .any(|pattern| matches_minecraft_version(pattern, instance_version))
+        {
             return Err((
                 ERR_LLA_INCOMPATIBLE,
-                format!("该模组版本不支持当前实例的 Minecraft 版本 `{instance_version}`"),
+                format!("该模组版本不支持当前实例的 Minecraft 版本 {instance_version}"),
             ));
         }
     }
     Ok(InstallTarget {
-        mod_dir: dir.join("mods").join(mod_id),
+        mod_dir: dir.join("mods").join(mod_dir),
         version: version.to_string(),
     })
 }
 
 // ---------------------------------------------------------------- 对外接口
 
-/// 列表：关键字搜索 + 排序 + 页码分页；`game_version` 按 `minecraft_versions` 过滤。
 /// 目录里出现过的全部标签（升序去重），供前端平铺筛选栏。
-pub async fn tags(_kernel: &KernelContext) -> Result<Vec<String>, KernelError> {
-    let data = catalog(_kernel).await?;
+pub async fn tags(kernel: &KernelContext) -> Result<Vec<String>, KernelError> {
+    let data = catalog(kernel).await?;
     let mut out: Vec<String> = data
         .mods
         .iter()
@@ -650,17 +1321,24 @@ pub async fn tags(_kernel: &KernelContext) -> Result<Vec<String>, KernelError> {
     Ok(out)
 }
 
+/// 列表：关键字搜索 + 标签 / 游戏版本过滤 + 排序 + 页码分页。
 pub async fn list(
-    _kernel: &KernelContext,
+    kernel: &KernelContext,
     query: &ContentListQuery,
 ) -> Result<ContentListPage, KernelError> {
-    let data = catalog(_kernel).await?;
+    let data = catalog(kernel).await?;
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
     let game_version = query
         .game_version
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty());
+        .filter(|value| !value.is_empty());
+    let tag = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_lowercase);
 
     let mut matched: Vec<ContentItem> = data
         .mods
@@ -671,30 +1349,42 @@ pub async fn list(
                 || m.id.to_lowercase().contains(&search)
                 || m.description.to_lowercase().contains(&search)
         })
+        // 空 gameVersions 是「未声明」，按兼容处理（与旧目录 release_supports 一致），
+        // 不因为元数据缺失把安卓模组整体筛掉。
         .filter(|m| match game_version {
-            Some(version) => m.releases.iter().any(|r| release_supports(r, version)),
+            Some(version) => {
+                m.game_versions.is_empty()
+                    || m.game_versions
+                        .iter()
+                        .any(|pattern| matches_minecraft_version(pattern, version))
+            }
             None => true,
         })
-        .filter(|m| match query.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            Some(want) => {
-                let want = want.to_lowercase();
-                m.tags.iter().any(|t| t.to_lowercase() == want)
-            }
+        .filter(|m| match tag.as_deref() {
+            Some(want) => m.tags.iter().any(|value| value.to_lowercase() == want),
             None => true,
         })
         .map(mod_to_item)
         .collect();
 
     match normalize_sort(query.sort.as_deref()) {
+        SORT_DOWNLOADS_ASC => matched.sort_by(|a, b| {
+            a.download_count
+                .cmp(&b.download_count)
+                .then_with(|| a.name.cmp(&b.name))
+        }),
         SORT_NAME_ASC => matched.sort_by(|a, b| a.name.cmp(&b.name)),
         SORT_UPDATED_DESC => matched.sort_by(|a, b| {
             b.latest_published_at
                 .cmp(&a.latest_published_at)
                 .then_with(|| a.name.cmp(&b.name))
         }),
-        // 目录既无下载量也无可靠发布时间可比：升序按名称倒序返回，
-        // 降序（默认）按名称升序，**不伪造下载量数字**。
-        _ => matched.sort_by(|a, b| b.name.cmp(&a.name)),
+        // 默认下载量降序（索引真实 downloads，不是伪造热度）。
+        _ => matched.sort_by(|a, b| {
+            b.download_count
+                .cmp(&a.download_count)
+                .then_with(|| a.name.cmp(&b.name))
+        }),
     }
 
     let total = matched.len() as u64;
@@ -713,93 +1403,180 @@ pub async fn list(
     })
 }
 
-/// 详情：mod id → 全部发布（按发布时间倒序）。
-pub async fn detail(_kernel: &KernelContext, id: &str) -> Result<ContentDetail, KernelError> {
+/// 详情：v5 模组详情 → 安卓可安装版本与 GitHub Release 直链。
+///
+/// 只有存在 client + android-arm64 条目的版本会进入 files；只有 win-x64 条目的
+/// 版本直接消失。详情里的资产解析失败时保留该版本但直链为空，由投递入口给出
+/// 「未提供安卓直链」的明确错误，不伪造 URL。
+pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, KernelError> {
     let mod_id = id.trim();
+    if mod_id.is_empty() {
+        return Err(KernelError::InvalidArgument("模组 id 不能为空".into()));
+    }
     if super::is_levilamina_identifier(mod_id) {
-        return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
+        return Err(KernelError::InvalidArgument(
+            super::LEVILAMINA_MANAGED_ERROR.into(),
+        ));
     }
-    let data = catalog(_kernel).await?;
-    let found = data
-        .mods
-        .iter()
-        .find(|m| m.id.eq_ignore_ascii_case(mod_id))
-        .ok_or_else(|| KernelError::InvalidArgument(format!("模组 `lla:{mod_id}` 不存在")))?;
+    let url = detail_url(mod_id).ok_or_else(|| {
+        KernelError::InvalidArgument(format!("无效的安卓模组 id {mod_id}"))
+    })?;
+    let cache_key = detail_cache_key(mod_id);
+    let raw = crate::services::metadata_cache::load(
+        kernel.paths().cache_dir(),
+        &cache_key,
+        CATALOG_TTL_SECS,
+        || fetch_detail_json(kernel, url, mod_id.to_string()),
+    )
+    .await?;
+    let detail = parse_detail(&raw, mod_id)?;
 
-    let item = mod_to_item(found);
     let mut files: Vec<ContentFile> = Vec::new();
-    let mut game_versions: Vec<String> = Vec::new();
-
-    for release in &found.releases {
-        for version in &release.minecraft_versions {
-            if !game_versions.iter().any(|v| v == version) {
-                game_versions.push(version.clone());
-            }
-        }
-        // 无可直连资产（browser / ad）时仍列出该版本，前端据此显示「需前往发布页」。
-        let asset = pick_asset(release);
-        files.push(ContentFile {
-            id: format!("lla-f:{}:{}", found.id, release.version),
-            version: release.version.clone(),
-            filename: asset
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| format!("{}.levipack", found.id)),
-            download_url: asset.map(|a| a.download_url.clone()).unwrap_or_default(),
-            size: asset.map(|a| a.size).unwrap_or(0),
-            sha256: asset.and_then(|a| a.sha256.clone()),
-            game_versions: release.minecraft_versions.clone(),
-            dependencies: Vec::new(),
-            release_type: release_type_of(&release.version),
-            // 安卓链路不使用 lip variant 字段。
-            variant: None,
-            published_at_hint: release.published_at.clone(),
-        });
+    for version in &detail.versions {
+        let asset = resolve_asset(kernel, &detail.id, version).await;
+        files.push(content_file(&detail.id, &detail.name, version, asset));
     }
-    // 目录内`releases` 已是发布时间倒序，保留该顺序（版本号本身不可比）。
-    game_versions.sort_by(|a, b| match compare_minecraft_versions(b, a) {
-        Some(-1) => std::cmp::Ordering::Less,
-        Some(1) => std::cmp::Ordering::Greater,
-        // 含非数字段（如 `1.26.5X.X`）时不可比，退回字典序而非伪造顺序。
-        _ => std::cmp::Ordering::Equal,
+    // v5 的 versions 已按时间倒序；这里再按版本号倒序，避免上游顺序变化影响 UI。
+    files.sort_by(|left, right| compare_versions_desc(&left.version, &right.version));
+    let latest_version = files.first().map(|file| file.version.clone()).unwrap_or_default();
+
+    let mut game_versions: Vec<String> = files
+        .iter()
+        .flat_map(|file| file.game_versions.iter().cloned())
+        .collect();
+    game_versions.sort_by(|left, right| match compare_minecraft_versions(left, right) {
+        Some(1) => std::cmp::Ordering::Less,
+        Some(-1) => std::cmp::Ordering::Greater,
+        // 含非数字段（如 1.26.5X.X）时不可比，退回字典序而非伪造顺序。
+        _ => right.cmp(left),
     });
+    game_versions.dedup();
 
     Ok(ContentDetail {
-        item,
-        project_url: found.homepage_url.clone(),
-        repo_url: found.homepage_url.clone(),
-        authors: vec![found.author.clone()],
+        item: detail_item(&detail, latest_version),
+        project_url: detail.project_url.clone(),
+        repo_url: detail.repo_url.clone(),
+        authors: if detail.author.is_empty() {
+            Vec::new()
+        } else {
+            vec![detail.author.clone()]
+        },
         files,
         game_versions,
         pack: None,
     })
 }
 
+fn detail_url(id: &str) -> Option<String> {
+    let id = id.trim();
+    catalog_parts(id)?;
+    Some(format!("{DETAIL_BASE}{id}/index.json"))
+}
+
+async fn fetch_detail_json(
+    kernel: &KernelContext,
+    url: String,
+    expected: String,
+) -> Result<Value, KernelError> {
+    fetch_json_through_proxy(kernel, &url, move |json: &Value| {
+        detail_json_valid(json, &expected)
+    })
+    .await
+}
+
+fn content_file(
+    id: &str,
+    name: &str,
+    version: &DetailVersion,
+    asset: Option<ResolvedAsset>,
+) -> ContentFile {
+    ContentFile {
+        id: format!("lla-f:{id}:{}", version.version),
+        version: version.version.clone(),
+        filename: asset
+            .as_ref()
+            .map(|asset| asset.filename.clone())
+            .unwrap_or_else(|| format!("{name}.mcmod")),
+        download_url: asset.map(|asset| asset.url).unwrap_or_default(),
+        // v5 不提供资产大小与摘要；下载引擎会在完成后记录真实大小。
+        size: 0,
+        sha256: None,
+        game_versions: version.game_versions.clone(),
+        dependencies: version.dependencies.clone(),
+        release_type: release_type_for(&version.version, version.prerelease),
+        // 安卓链路不使用 lip variant 字段。
+        variant: None,
+        published_at_hint: version.released.clone(),
+    }
+}
+
 // ---------------------------------------------------------------- 内部工具
 
-fn mod_to_item(m: &CatalogMod) -> ContentItem {
+fn mod_to_item(mod_: &CatalogMod) -> ContentItem {
+    let (min_game_version, max_game_version) = version_bounds(&mod_.game_versions);
     ContentItem {
-        id: format!("{}:{}", SOURCE_LL_ANDROID_PREFIX, m.id),
+        id: format!("{}:{}", SOURCE_LL_ANDROID_PREFIX, mod_.id),
         source: SOURCE_LL_ANDROID.to_string(),
         content_type: TYPE_LL_MOD.to_string(),
-        name: m.name.clone(),
-        description: m.description.clone(),
-        author: Some(m.author.clone()).filter(|a| !a.is_empty()),
-        icon_url: m.icon_url.clone(),
-        categories: m.tags.clone(),
-        min_game_version: None,
-        max_game_version: None,
-        latest_version: m
-            .releases
-            .first()
-            .map(|r| r.version.clone())
-            .unwrap_or_default(),
-        download_count: 0,
-        // 排序辅助字段：最近发布时间（目录无下载量，用发布时间代表新鲜度）。
-        latest_published_at: m
-            .releases
-            .first()
-            .map(|r| r.published_at.clone())
-            .unwrap_or_default(),
+        name: mod_.name.clone(),
+        description: mod_.description.clone(),
+        author: Some(mod_.author.clone()).filter(|author| !author.is_empty()),
+        icon_url: mod_.icon_url.clone(),
+        categories: mod_.tags.clone(),
+        min_game_version,
+        max_game_version,
+        // 索引不含版本号；详情会把最新版本回填到 ContentDetail.item。
+        latest_version: String::new(),
+        download_count: mod_.download_count,
+        latest_published_at: mod_.updated.clone(),
+    }
+}
+
+fn detail_item(detail: &CatalogDetail, latest_version: String) -> ContentItem {
+    let (min_game_version, max_game_version) = version_bounds(&detail.game_versions);
+    ContentItem {
+        id: format!("{}:{}", SOURCE_LL_ANDROID_PREFIX, detail.id),
+        source: SOURCE_LL_ANDROID.to_string(),
+        content_type: TYPE_LL_MOD.to_string(),
+        name: detail.name.clone(),
+        description: detail.description.clone(),
+        author: Some(detail.author.clone()).filter(|author| !author.is_empty()),
+        icon_url: detail.icon_url.clone(),
+        categories: detail.tags.clone(),
+        min_game_version,
+        max_game_version,
+        latest_version,
+        download_count: detail.download_count,
+        latest_published_at: detail.updated.clone(),
+    }
+}
+
+/// 版本区间：可比较时取最小 / 最大，不可比较时退回字典序；空集合返回 None。
+fn version_bounds(versions: &[String]) -> (Option<String>, Option<String>) {
+    let mut sorted: Vec<&String> = versions.iter().collect();
+    sorted.sort_by(|left, right| {
+        match compare_minecraft_versions(left.as_str(), right.as_str()) {
+            Some(order) if order > 0 => std::cmp::Ordering::Greater,
+            Some(order) if order < 0 => std::cmp::Ordering::Less,
+            Some(_) => std::cmp::Ordering::Equal,
+            None => left.cmp(right),
+        }
+    });
+    (
+        sorted.first().map(|value| (*value).clone()),
+        sorted.last().map(|value| (*value).clone()),
+    )
+}
+
+/// 版本号 + 发布标记 → 发布渠道。
+fn release_type_for(version: &str, prerelease: bool) -> String {
+    let by_name = release_type_of(version);
+    if by_name != "release" {
+        by_name
+    } else if prerelease {
+        "beta".to_string()
+    } else {
+        "release".to_string()
     }
 }
 
@@ -1245,81 +2022,220 @@ pub fn parse_mod_id(content_id: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    fn sample_catalog() -> Value {
+    /// 真实 v5 索引的字段形态（取自 levimc.org/api/v5/mods/index.json 的实测响应）。
+    fn sample_index() -> Value {
         serde_json::json!({
-            "schema_version": 2,
+            "url": "https://levimc.org/mods/",
+            "stats": { "projects": 232, "authors": 89, "versions": 2085 },
             "mods": [
                 {
-                    "id": "chickpet",
-                    "name": "ChickPet",
-                    "author": "someone",
-                    "description": "宠物",
-                    "icon_url": "https://example.com/i.png",
-                    "homepage_url": "https://example.com/repo",
-                    "tags": ["Cosmetic"],
-                    "releases": [
-                        {
-                            "version": "1.0.0",
-                            "minecraft_versions": ["1.21.*"],
-                            "download_type": "direct",
-                            "assets": [{
-                                "name": "ChickPet.levipack",
-                                "download_url": "https://example.com/ChickPet.levipack",
-                                "size": 1024,
-                                "sha256": "a".repeat(64)
-                            }],
-                            "published_at": "2026-01-02T00:00:00Z"
-                        },
-                        {
-                            "version": "0.9.0",
-                            "minecraft_versions": ["1.20.*"],
-                            "download_type": "browser",
-                            "download_url": "https://example.com/page",
-                            "assets": [],
-                            "published_at": "2025-01-02T00:00:00Z"
-                        }
-                    ]
+                    "id": "github.com/QYCottage/BedrockTools",
+                    "name": "BedrockTools",
+                    "description": "Utility, HUD, player, and visual modules for Minecraft Bedrock on Android.",
+                    "owner": "QYCottage",
+                    "logo": "https://raw.githubusercontent.com/QYCottage/BedrockTools/main/icon.png",
+                    "tags": ["utility", "hud", "visual"],
+                    "side": ["client"],
+                    "platform": ["android-arm64"],
+                    "gameVersions": [],
+                    "games": {},
+                    "downloads": 51977,
+                    "updated": "2026-12-09T18:11:37Z",
+                    "url": "https://levimc.org/mods/github.com/QYCottage/BedrockTools/",
+                    "requiredBy": 0
                 },
-                { "id": "BAD ID", "name": "x", "author": "y", "description": "z", "releases": [] },
                 {
-                    "id": "nomcver",
-                    "name": "NoMc",
-                    "author": "y",
-                    "description": "z",
-                    "releases": [{
-                        "version": "1.0.0",
-                        "minecraft_versions": [],
-                        "download_type": "direct",
-                        "assets": [{ "name": "a.zip", "download_url": "https://e.com/a.zip" }]
-                    }]
+                    "id": "github.com/LiteLDev/LegacyScriptEngine",
+                    "name": "LegacyScriptEngine",
+                    "description": "A plugin engine for running LLSE plugins on LeviLamina",
+                    "owner": "LiteLDev",
+                    "tags": ["library"],
+                    "side": ["server", "client"],
+                    "platform": ["win-x64"],
+                    "gameVersions": ["1.26.60"],
+                    "downloads": 59874,
+                    "updated": "2026-12-10T08:34:04Z"
+                },
+                {
+                    "id": "github.com/superx101/CALL",
+                    "name": "CALL",
+                    "description": "server only android build",
+                    "owner": "superx101",
+                    "tags": [],
+                    "side": ["server"],
+                    "platform": ["android-arm64", "win-x64"],
+                    "gameVersions": ["1.26.60"],
+                    "downloads": 1,
+                    "updated": "2026-12-01T00:00:00Z"
+                },
+                {
+                    "id": "github.com/LiteLDev/LeviLamina",
+                    "name": "LeviLamina",
+                    "description": "loader",
+                    "owner": "LiteLDev",
+                    "tags": ["loader"],
+                    "side": ["server", "client"],
+                    "platform": ["android-arm64"],
+                    "downloads": 9,
+                    "updated": "2026-12-01T00:00:00Z"
+                },
+                {
+                    "id": "github.com/QYCottage/BedrockTools",
+                    "name": "BedrockTools duplicate",
+                    "owner": "QYCottage",
+                    "side": ["client"],
+                    "platform": ["android-arm64"],
+                    "downloads": 1
+                },
+                {
+                    "id": "not a module path",
+                    "name": "bad",
+                    "side": ["client"],
+                    "platform": ["android-arm64"]
+                }
+            ]
+        })
+    }
+
+    /// 真实 v5 详情的字段形态：现代 lip.toml（format 4）+ 旧 tooth.json（format 3）。
+    fn sample_detail() -> Value {
+        serde_json::json!({
+            "url": "https://levimc.org/mods/github.com/QYCottage/BedrockTools/",
+            "id": "github.com/QYCottage/BedrockTools",
+            "name": "BedrockTools",
+            "description": "Utility, HUD, player, and visual modules.",
+            "owner": "QYCottage",
+            "logo": "https://raw.githubusercontent.com/QYCottage/BedrockTools/main/icon.png",
+            "repository": "https://github.com/QYCottage/BedrockTools",
+            "stars": 64,
+            "downloads": 51977,
+            "updated": "2026-12-09T18:11:37Z",
+            "side": ["client"],
+            "platform": ["android-arm64"],
+            "gameVersions": [],
+            "games": {},
+            "tags": ["utility", "hud"],
+            "versions": [
+                {
+                    "version": "1.5.16",
+                    "prerelease": false,
+                    "released": "2026-12-09T18:11:37Z",
+                    "releaseUrl": "https://github.com/QYCottage/BedrockTools/releases/tag/v1.5.16",
+                    "manifestUrl": "https://github.com/QYCottage/BedrockTools/blob/v1.5.16/lip.toml",
+                    "format": 4,
+                    "variants": {
+                        "": [
+                            { "side": "client", "platform": "android-arm64", "deps": {} },
+                            { "side": "client", "platform": "win-x64", "deps": { "github.com/LiteLDev/LeviLamina": "26.*" } }
+                        ]
+                    },
+                    "games": {},
+                    "deeplinks": { "": { "client": "levimc://install/github.com/QYCottage/BedrockTools?version=1.5.16&side=client" } }
+                },
+                {
+                    "version": "1.0.0",
+                    "prerelease": false,
+                    "released": "2026-01-02T00:00:00Z",
+                    "releaseUrl": "https://github.com/QYCottage/BedrockTools/releases/tag/v1.0.0",
+                    "manifestUrl": "https://github.com/QYCottage/BedrockTools/blob/v1.0.0/tooth.json",
+                    "variants": {
+                        "client": [
+                            { "side": "client", "platform": "android-arm64", "deps": { "github.com/LiteLDev/LeviLamina#client": "26.*" } }
+                        ]
+                    },
+                    "games": { "client": ["1.21.0"] }
+                },
+                {
+                    "version": "0.9.0",
+                    "prerelease": false,
+                    "released": "2025-12-01T00:00:00Z",
+                    "releaseUrl": "https://github.com/QYCottage/BedrockTools/releases/tag/v0.9.0",
+                    "manifestUrl": "https://github.com/QYCottage/BedrockTools/blob/v0.9.0/lip.toml",
+                    "format": 4,
+                    "variants": {
+                        "": [ { "side": "client", "platform": "win-x64", "deps": {} } ]
+                    },
+                    "games": {}
+                },
+                {
+                    "version": "0.8.0",
+                    "prerelease": false,
+                    "released": "2025-11-01T00:00:00Z",
+                    "releaseUrl": "https://github.com/QYCottage/BedrockTools/releases/tag/v0.8.0",
+                    "manifestUrl": "https://github.com/QYCottage/BedrockTools/blob/v0.8.0/tooth.json",
+                    "variants": {
+                        "": [ { "side": "server", "platform": "android-arm64", "deps": {} } ]
+                    },
+                    "games": {}
                 }
             ]
         })
     }
 
     #[test]
-    fn parse_catalog_filters_invalid_entries() {
-        let catalog = parse_catalog(&sample_catalog());
-        assert_eq!(catalog.mods.len(), 1, "非法 id 与无MC 版本声明的条目应被丢弃");
-        let chickpet = &catalog.mods[0];
-        assert_eq!(chickpet.id, "chickpet");
-        assert_eq!(chickpet.releases.len(), 2);
-        assert_eq!(chickpet.tags, vec!["Cosmetic".to_string()]);
+    fn android_v5_index_keeps_only_client_android_and_skips_loader() {
+        let catalog = parse_index(&sample_index());
+        assert_eq!(catalog.mods.len(), 1, "只有 client + android-arm64 且非加载器的一条应保留");
+        let item = &catalog.mods[0];
+        assert_eq!(item.id, "github.com/QYCottage/BedrockTools");
+        assert_eq!(item.name, "BedrockTools");
+        assert_eq!(item.author, "QYCottage");
+        assert_eq!(item.download_count, 51977);
+        assert_eq!(item.updated, "2026-12-09T18:11:37Z");
+        assert_eq!(item.tags, vec!["utility".to_string(), "hud".to_string(), "visual".to_string()]);
+        assert_eq!(item.homepage_url.as_deref(), Some("https://github.com/QYCottage/BedrockTools"));
+        // win-x64 包、server-only 包、LeviLamina 与非法 id 都不得进入安卓目录。
+        assert!(!catalog.mods.iter().any(|m| m.id.contains("LegacyScriptEngine")));
+        assert!(!catalog.mods.iter().any(|m| m.id.contains("CALL")));
+        assert!(!catalog.mods.iter().any(|m| m.id.contains("LeviLamina")));
     }
 
     #[test]
-    fn catalog_json_validation_gates_cache() {
-        assert!(catalog_json_valid(&sample_catalog()));
-        assert!(!catalog_json_valid(&serde_json::json!({ "schema_version": 3, "mods": [] })));
-        assert!(!catalog_json_valid(&serde_json::json!({ "schema_version": 2 })));
-        assert!(!catalog_json_valid(&serde_json::json!("<html>404</html>")));
+    fn android_v5_index_validation_gates_cache() {
+        assert!(index_json_valid(&sample_index()));
+        assert!(!index_json_valid(&serde_json::json!({ "mods": [] })));
+        assert!(!index_json_valid(&serde_json::json!({ "mods": [{ "name": "x" }] })));
+        assert!(!index_json_valid(&serde_json::json!("<html>404</html>")));
     }
 
     #[test]
-    fn parse_catalog_rejects_unknown_schema() {
-        let mut json = sample_catalog();
-        json["schema_version"] = serde_json::json!(9);
-        assert!(parse_catalog(&json).mods.is_empty());
+    fn android_v5_detail_filters_win_only_versions_and_folds_legacy_client_variant() {
+        let detail =
+            parse_detail(&sample_detail(), "github.com/QYCottage/BedrockTools").expect("应有安卓版本");
+        assert_eq!(detail.name, "BedrockTools");
+        assert_eq!(detail.author, "QYCottage");
+        assert_eq!(detail.repo_url.as_deref(), Some("https://github.com/QYCottage/BedrockTools"));
+        assert_eq!(
+            detail.versions.iter().map(|v| v.version.as_str()).collect::<Vec<_>>(),
+            vec!["1.5.16", "1.0.0"],
+            "只有 win-x64 / server 条目的版本必须被丢弃"
+        );
+        let modern = &detail.versions[0];
+        assert_eq!(modern.variant, "");
+        assert!(modern.dependencies.is_empty());
+        let legacy = &detail.versions[1];
+        assert_eq!(legacy.variant, "", "旧 client 变体应折叠进默认变体");
+        assert_eq!(legacy.game_versions, vec!["1.21.0".to_string()]);
+        assert_eq!(legacy.dependencies.len(), 1);
+        assert_eq!(
+            legacy.dependencies[0].ref_id,
+            "lla:github.com/LiteLDev/LeviLamina"
+        );
+        assert_eq!(legacy.dependencies[0].kind, "required");
+    }
+
+    #[test]
+    fn android_v5_detail_without_android_entry_is_rejected() {
+        let win_only = serde_json::json!({
+            "id": "github.com/LiteLDev/LegacyScriptEngine",
+            "name": "LegacyScriptEngine",
+            "versions": [{
+                "version": "1.0.0",
+                "format": 4,
+                "variants": { "": [{ "side": "client", "platform": "win-x64", "deps": {} }] }
+            }]
+        });
+        assert!(parse_detail(&win_only, "github.com/LiteLDev/LegacyScriptEngine").is_err());
     }
 
     /// 构造一个最小可安装的 `.levipack`（zip）：`manifest.json` + 唯一 `.so`。
@@ -1568,34 +2484,165 @@ mod tests {
     }
 
     #[test]
-    fn pick_asset_prefers_archive_with_manifest() {
-        let release = CatalogRelease {
-            version: "1.0.0".into(),
-            minecraft_versions: vec!["1.21.*".into()],
-            download_type: "direct".into(),
-            assets: vec![
-                CatalogAsset {
-                    name: "a.levipack".into(),
-                    download_url: "https://e.com/a.levipack".into(),
-                    size: 1,
-                    sha256: None,
-                },
-                CatalogAsset {
-                    name: "libx.so".into(),
-                    download_url: "https://e.com/libx.so".into(),
-                    size: 2,
-                    sha256: None,
-                },
-            ],
-            published_at: String::new(),
-        };
-        assert_eq!(pick_asset(&release).unwrap().name, "a.levipack");
+    fn android_v5_lip_manifest_selects_android_mcmod() {
+        let environment = Environment::new(CLIENT_SIDE, ANDROID_PLATFORM);
+        let text = r#"format = 4
+id = "github.com/LiteLDev/Arke"
+version = "0.2.0"
 
-        let browser = CatalogRelease {
-            download_type: "browser".into(),
+[info]
+name = "Arke"
+description = "Shaders"
+tags = ["visual", "shader"]
+logo = "https://raw.githubusercontent.com/LiteLDev/Arke/main/assets/ARKE_logo.png"
+
+[[variants.""]]
+side = "client"
+platform = "win-x64"
+
+[[variants."".assets]]
+type = "zip"
+urls = ["https://github.com/LiteLDev/Arke/releases/download/v{{version}}/Arke-client-windows-x64.zip"]
+place = [{ src = "arke/", dest = "mods/arke/" }]
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://github.com/LiteLDev/Arke/releases/download/v{{version}}/Arke-client-android-arm64.mcmod"]
+"#;
+        let file = parse_manifest_text(text, &environment).expect("lip.toml 应可解析");
+        let asset = select_asset(&file, "", &environment).expect("应命中安卓资产");
+        assert_eq!(asset.kind, "mcmod");
+        assert_eq!(asset.filename, "Arke-client-android-arm64.mcmod");
+        assert_eq!(
+            asset.url,
+            "https://github.com/LiteLDev/Arke/releases/download/v0.2.0/Arke-client-android-arm64.mcmod"
+        );
+        assert!(!asset.url.contains("windows"), "win-x64 资产不得被选中");
+    }
+
+    #[test]
+    fn android_v5_lip_manifest_rejects_placement_zip() {
+        let environment = Environment::new(CLIENT_SIDE, ANDROID_PLATFORM);
+        let text = r#"format = 4
+id = "github.com/example/Placed"
+version = "1.0.0"
+
+[info]
+name = "Placed"
+description = "layout zip"
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+
+[[variants."".assets]]
+type = "zip"
+urls = ["https://github.com/example/Placed/releases/download/v{{version}}/Placed.zip"]
+place = [{ src = "mods/", dest = "mods/" }]
+"#;
+        let file = parse_manifest_text(text, &environment).expect("lip.toml 应可解析");
+        assert!(
+            select_asset(&file, "", &environment).is_none(),
+            "带 place 的 zip 依赖桌面布局展开，安卓端不能当可解包归档"
+        );
+    }
+
+    #[test]
+    fn android_v5_tooth_manifest_renders_templates() {
+        let environment = Environment::new(CLIENT_SIDE, ANDROID_PLATFORM);
+        let text = r#"{
+  "format_version": 3,
+  "format_uuid": "289f771f-2c9a-4d73-9f3f-8492495a924d",
+  "tooth": "github.com/RealBatu20/Example",
+  "version": "1.2.0",
+  "info": { "name": "Example", "description": "legacy android mod" },
+  "variants": [
+    {
+      "label": "client",
+      "platform": "android-arm64",
+      "assets": [
+        {
+          "type": "zip",
+          "urls": ["https://github.com/{{tooth}}/releases/download/v{{version}}/Example.mcmod"]
+        }
+      ]
+    }
+  ]
+}"#;
+        let file = parse_manifest_text(text, &environment).expect("tooth.json 应可解析");
+        let asset = select_asset(&file, "", &environment).expect("折叠后应命中 client 变体");
+        assert_eq!(asset.kind, "zip");
+        assert_eq!(asset.filename, "Example.mcmod");
+        assert_eq!(
+            asset.url,
+            "https://github.com/RealBatu20/Example/releases/download/v1.2.0/Example.mcmod"
+        );
+    }
+
+    #[test]
+    fn android_v5_manifest_url_conversion() {
+        assert_eq!(
+            github_blob_to_raw("https://github.com/QYCottage/BedrockTools/blob/v1.5.16/lip.toml")
+                .as_deref(),
+            Some("https://raw.githubusercontent.com/QYCottage/BedrockTools/v1.5.16/lip.toml")
+        );
+        assert!(github_blob_to_raw(
+            "https://example.com/QYCottage/BedrockTools/blob/v1.5.16/lip.toml"
+        )
+        .is_none());
+        assert!(github_blob_to_raw(
+            "https://github.com/QYCottage/BedrockTools/raw/v1.5.16/lip.toml"
+        )
+        .is_none());
+
+        let release = DetailVersion {
+            version: "0.2.0".to_string(),
+            released: String::new(),
+            prerelease: false,
+            manifest_url: None,
+            release_url: Some(
+                "https://github.com/LiteLDev/Arke/releases/tag/v0.2.0".to_string(),
+            ),
+            format: Some(4),
+            game_versions: Vec::new(),
+            variant: String::new(),
+            dependencies: Vec::new(),
+        };
+        assert_eq!(
+            raw_manifest_url(&release).as_deref(),
+            Some("https://raw.githubusercontent.com/LiteLDev/Arke/v0.2.0/lip.toml")
+        );
+        let legacy = DetailVersion {
+            format: None,
             ..release
         };
-        assert!(pick_asset(&browser).is_none());
+        assert_eq!(
+            raw_manifest_url(&legacy).as_deref(),
+            Some("https://raw.githubusercontent.com/LiteLDev/Arke/v0.2.0/tooth.json")
+        );
+    }
+
+    #[test]
+    fn android_v5_mod_dir_name_is_stable_and_safe() {
+        assert_eq!(mod_dir_name("chickpet").as_deref(), Some("chickpet"));
+        assert_eq!(
+            mod_dir_name("github.com/QYCottage/BedrockTools").as_deref(),
+            Some("qycottage-bedrocktools")
+        );
+        assert!(mod_dir_name("not a module path").is_none());
+        let long = format!("github.com/{}/{}", "a".repeat(40), "b".repeat(40));
+        let first = mod_dir_name(&long).expect("超长 id 也应得到目录名");
+        assert!(valid_mod_id(&first));
+        assert_eq!(first.len(), MOD_ID_MAX_LEN);
+        assert_eq!(
+            Some(first.clone()),
+            mod_dir_name(&long),
+            "目录名必须跨调用稳定，否则升级会装出第二个目录"
+        );
     }
 
     #[test]
@@ -1640,16 +2687,80 @@ mod tests {
         assert!(!matches_minecraft_version("1.21.0", ""));
     }
 
-    #[test]
-    fn release_supports_empty_patterns_means_all() {
-        let release = CatalogRelease {
-            version: "1.0.0".into(),
-            minecraft_versions: vec![],
-            download_type: "direct".into(),
-            assets: vec![],
-            published_at: String::new(),
-        };
-        assert!(release_supports(&release, "1.21.0"));
+    /// 真实 URL 单点验收（默认忽略）：
+    /// cargo test -p copper-core --lib real_levimc_v5_android_catalog_parses -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "network: levimc.org + raw.githubusercontent.com"]
+    async fn real_levimc_v5_android_catalog_parses() {
+        let client = super::super::http::client();
+        let index: Value = client
+            .get(INDEX_URL)
+            .timeout(CATALOG_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .expect("索引请求应成功")
+            .error_for_status()
+            .expect("索引状态码应正常")
+            .json()
+            .await
+            .expect("索引应是 JSON");
+        assert!(index_json_valid(&index), "真实索引应通过结构校验");
+        let catalog = parse_index(&index);
+        assert!(
+            catalog
+                .mods
+                .iter()
+                .any(|item| item.id == "github.com/QYCottage/BedrockTools"),
+            "安卓目录应包含 BedrockTools，实际 {} 条",
+            catalog.mods.len()
+        );
+        assert!(
+            catalog
+                .mods
+                .iter()
+                .all(|item| !item.id.contains("LegacyScriptEngine")),
+            "只有 win-x64 的包不得进入安卓目录"
+        );
+
+        let url = detail_url("github.com/QYCottage/BedrockTools").expect("详情地址");
+        let detail: Value = client
+            .get(&url)
+            .timeout(CATALOG_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .expect("详情请求应成功")
+            .error_for_status()
+            .expect("详情状态码应正常")
+            .json()
+            .await
+            .expect("详情应是 JSON");
+        let parsed = parse_detail(&detail, "github.com/QYCottage/BedrockTools")
+            .expect("BedrockTools 应有安卓版本");
+        let version = parsed.versions.first().expect("至少一个安卓版本");
+        let manifest = raw_manifest_url(version).expect("应能定位到清单");
+        assert!(
+            manifest.starts_with("https://raw.githubusercontent.com/"),
+            "清单应转换为 raw 地址，实际 {manifest}"
+        );
+
+        let environment = Environment::new(CLIENT_SIDE, ANDROID_PLATFORM);
+        let text = fetch_text(&manifest).await.expect("清单应可下载");
+        let file = parse_manifest_text(&text, &environment).expect("清单应可解析");
+        let asset = select_asset(&file, &version.variant, &environment).expect("应有安卓直链资产");
+        assert!(
+            asset.url.starts_with("https://github.com/"),
+            "直链应是 GitHub Release 资产，实际 {}",
+            asset.url
+        );
+        assert!(
+            asset.filename.ends_with(".mcmod"),
+            "安卓资产应是 mcmod 归档，实际 {}",
+            asset.filename
+        );
+        println!(
+            "real v5: {} {} -> {} ({})",
+            parsed.id, version.version, asset.filename, asset.url
+        );
     }
 
     #[test]
@@ -1695,6 +2806,7 @@ mod tests {
 
     #[test]
     fn asset_name_suffix_gate() {
+        assert!(valid_asset_name("a.mcmod"));
         assert!(valid_asset_name("a.levipack"));
         assert!(valid_asset_name("a.ZIP"));
         assert!(valid_asset_name("libx.so"));

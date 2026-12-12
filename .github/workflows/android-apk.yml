@@ -51,9 +51,10 @@ jobs:
             -DANDROID_PLATFORM=android-26 \
             -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/preloader --target preloader -j"$(nproc)"
+          cmake --build build/preloader --target preloader copper_malloc_redirect -j"$(nproc)"
           mkdir -p dist/preloader
           cp build/preloader/preloader/libpreloader.so dist/preloader/libpreloader-arm64-v8a.so
+          cp build/preloader/preloader/libMallocRedirect.so dist/preloader/
           cp "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" dist/preloader/
           ls -l dist/preloader
 
@@ -155,6 +156,7 @@ jobs:
           # Gradle 检测到该文件存在时不再走 CMake，直接复用本 job 的产物。
           cp preloader-libs/libpreloader-arm64-v8a.so "$lib_dir/libpreloader.so"
           cp preloader-libs/libc++_shared.so "$lib_dir/libc++_shared.so"
+          cp preloader-libs/libMallocRedirect.so "$lib_dir/libMallocRedirect.so"
           ls -l "$lib_dir"
 
       - name: 检查 Android 游戏运行库输入
@@ -220,7 +222,7 @@ jobs:
         run: |
           set -euo pipefail
           apk=dist/CopperGolem-android-arm64-debug.apk
-          for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so libpreloader.so libc++_shared.so; do
+          for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so libpreloader.so libc++_shared.so libMallocRedirect.so; do
             entry="lib/arm64-v8a/$lib"
             if ! size=$(unzip -p "$apk" "$entry" | wc -c) || [ "$size" -eq 0 ]; then
               echo "::error file=$apk::APK 缺少有效的 $entry"

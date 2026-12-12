@@ -231,9 +231,12 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
         return;
     }
 
-    EGLint surfaceType = 0;
-    if (eglQuerySurface(display, surface, EGL_SURFACE_TYPE, &surfaceType) != EGL_TRUE ||
-        (surfaceType & EGL_WINDOW_BIT) == 0) {
+    // `EGL_SURFACE_TYPE` is a *config* attribute: `eglQuerySurface` only accepts
+    // surface attributes and answers EGL_BAD_ATTRIBUTE (EGL_FALSE) for anything
+    // else, so the old surface-type probe rejected every frame and the panel
+    // never rendered. Only draw into the surface this context actually renders
+    // to; the size queries validate the surface itself.
+    if (eglGetCurrentSurface(EGL_DRAW) != surface) {
         return;
     }
     EGLint width = 0;
@@ -244,6 +247,12 @@ void OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface) {
     }
     if (width <= 0 || height <= 0) {
         return;
+    }
+    // One-shot proof in `logs/inject.log` that the present hook is live; without
+    // it a missing panel looks identical to a hook that never fires.
+    if (!mFirstPresentLogged) {
+        mFirstPresentLogged = true;
+        log::Info("panel first present %dx%d", static_cast<int>(width), static_cast<int>(height));
     }
     if (eglGetCurrentContext() == EGL_NO_CONTEXT) {
         return;

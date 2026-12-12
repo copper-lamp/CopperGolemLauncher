@@ -70,3 +70,9 @@ set(COPPER_PANEL_SOURCES
 
 target_sources(preloader PRIVATE ${COPPER_PANEL_SOURCES})
 target_include_directories(preloader PRIVATE "${CMAKE_CURRENT_LIST_DIR}/panel")
+
+# 1.26.70+ 引擎把 mimalloc shim 列为第一个 DT_NEEDED；启动器自带一个不导出
+# malloc/free 的空实现顶替它（详见 malloc_redirect_stub.cpp）。SONAME 必须是
+# libMallocRedirect.so，链接器才能按引擎的 DT_NEEDED 解析到它。
+add_library(copper_malloc_redirect SHARED "${CMAKE_CURRENT_LIST_DIR}/malloc_redirect_stub.cpp")
+set_target_properties(copper_malloc_redirect PROPERTIES OUTPUT_NAME "MallocRedirect")
