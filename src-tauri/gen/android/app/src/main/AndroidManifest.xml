@@ -120,7 +120,7 @@
                 <data android:pathPattern=".*\\.mcmod" />
                 <data android:pathPattern=".*\\.levipack" />
             </intent-filter>
-            
+
             <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
@@ -196,6 +196,24 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="@string/xal_token" android:host="auth" />
             </intent-filter>
+            <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:pathPattern=".*\\.mcpack" />
+                <data android:pathPattern=".*\\.mcaddon" />
+                <data android:pathPattern=".*\\.addon" />
+                <data android:pathPattern=".*\\.mcworld" />
+                <data android:pathPattern=".*\\.mctemplate" />
+                <data android:pathPattern=".*\\.cglm" />
+                <data android:pathPattern=".*\\.cgl" />
+                <data android:pathPattern=".*\\.bepack" />
+                <data android:pathPattern=".*\\.mcmod" />
+                <data android:pathPattern=".*\\.levipack" />
+            </intent-filter>
+
+            <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
         <!--
@@ -221,5 +239,17 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-    </application>
+
+        <!--
+            游戏原生代码会调用 Google Play Games；SDK 未初始化时抛
+            IllegalStateException，CheckJNI 随即 abort 整个 :game 进程。
+            官方 PlayGamesInitProvider 只在主进程生效，而游戏跑在 :game 进程，
+            所以用本工程的 CopperPlayGamesInitProvider 在任意进程启动时初始化。
+        -->
+        <provider
+            android:name=".CopperPlayGamesInitProvider"
+            android:authorities="${applicationId}.playgamesinitprovider"
+            android:exported="false"
+            android:initOrder="99" />
+</application>
 </manifest>
