@@ -3,7 +3,7 @@
 //! 数据来源都是磁盘事实：
 //! - 世界：每个实例内容根目录下的 `minecraftWorlds/<目录>`，名字取
 //!   `levelname.txt`，封面取 `world_icon.jpeg`（缺失则没有图）；
-//! - 服务器：`com.mojang/external_servers.txt`。
+//! - 服务器：`com.mojang/minecraftpe/external_servers.txt`（兼容根目录旧位置）。
 //!
 //! 服务器文件没有官方 schema，实际见过 `名称:地址:端口` 与 `地址:端口` 两种写法，
 //! 解析器按**从右往左**认字段：末尾纯数字当端口，再前一段当地址，剩下的当地址 /
@@ -174,7 +174,17 @@ fn world_images(dir: &Path) -> Vec<String> {
 }
 
 fn collect_servers(com_mojang: &Path, version: &str, out: &mut Vec<DashboardEntry>) {
-    let Ok(text) = std::fs::read_to_string(com_mojang.join("external_servers.txt")) else {
+    // 真机实测（1.26.52.3）：文件在 `com.mojang/minecraftpe/external_servers.txt`，
+    // 不在 com.mojang 根。根目录那份是早期/移植写法的兼容位置，两个都读，
+    // 优先游戏自己写的那份。
+    let candidates = [
+        com_mojang.join("minecraftpe").join("external_servers.txt"),
+        com_mojang.join("external_servers.txt"),
+    ];
+    let Some(text) = candidates
+        .iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+    else {
         return;
     };
     for (index, server) in parse_external_servers(&text).into_iter().enumerate() {
@@ -324,6 +334,15 @@ mod tests {
         assert_eq!(list[0].port, 19133);
     }
 
+    #[test]
+    fn parses_real_device_server_line() {
+        // 真机 1.26.52.3 实际内容：1:哈哈哈:mc.217.im:443:1797098202
+        let list = parse_external_servers("1:哈哈哈:mc.217.im:443:1797098202\n");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "哈哈哈");
+        assert_eq!(list[0].address, "mc.217.im");
+        assert_eq!(list[0].port, 443);
+    }
     #[test]
     fn maps_image_extensions_to_mime() {
         assert_eq!(image_mime("a.PNG"), Some("image/png"));
