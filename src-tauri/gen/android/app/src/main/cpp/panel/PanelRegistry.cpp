@@ -249,6 +249,19 @@ void Registry::SyncButtons() {
 }
 
 void Registry::SyncModules() {
+    // 原生模组是否真的加载成功、是否注册出按键，只能靠这里的计数确认：
+    // 模组数来自 PLMod_Load 期间的注册，按钮数来自模组声明的 HUD 按键。
+    {
+        static int lastModules = -1;
+        static int lastButtons = -1;
+        const int modules = pl::runtime::GetRegisteredModuleCount();
+        const int buttons = pl::runtime::GetRegisteredButtonCount();
+        if (modules != lastModules || buttons != lastButtons) {
+            lastModules = modules;
+            lastButtons = buttons;
+            log::Info("panel registry synced (modules=%d, buttons=%d)", modules, buttons);
+        }
+    }
     std::vector<pl::runtime::RegisteredModule> source;
     pl::runtime::GetRegisteredModulesInfo(source);
 
