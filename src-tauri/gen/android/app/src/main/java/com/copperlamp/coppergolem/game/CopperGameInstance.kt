@@ -99,14 +99,23 @@ data class CopperGameInstance(
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
             try {
                 System.load(cachedLibrary.absolutePath)
-                // 传给 preloader 的必须是「目录名 == 模组自报 ID」的目录：
-                // 它用目录名当 modId，与模组注册的 mod_id 严格比对。
-                val modRoot = moduleRootForPreloader(module, cacheRoot)
-                if (!CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, modRoot.absolutePath)) {
+                // preloader 用目录名当模组 ID，与模组注册的 mod_id 比对；
+                // 清单 name 与注册 ID 可能差空格或大小写，逐个候选重试，
+                // 全部失败才算这个模组加载不了。
+                var accepted = false
+                for (candidate in moduleRootCandidates(module)) {
+                    val modRoot = moduleRootForPreloader(module, candidate, cacheRoot)
+                    if (CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, modRoot.absolutePath)) {
+                        accepted = true
+                        Log.i("CopperNativeMods", "loaded ${module.dir.name} as $candidate")
+                        break
+                    }
+                }
+                if (accepted) {
+                    loaded++
+                } else {
                     Log.w("CopperNativeMods", "load index=$index rejectedByPreloader")
                     listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
-                } else {
-                    loaded++
                 }
             } catch (error: Throwable) {
                 Log.w("CopperNativeMods", "load index=$index error=${error.javaClass.simpleName}")
@@ -205,14 +214,22 @@ data class CopperGameInstance(
     }
 
     /**
+     * preloader 把目录名当模组 ID，而模组注册的 ID 可能是清单 name 的多种写法。
+     * 按「原样 / 去空格 / 去空格并小写」生成候选，逐个尝试。
+     */
+    private fun moduleRootCandidates(module: NativeModule): List<String> {
+        val raw = module.manifestName.ifEmpty { module.dir.name }
+        val compact = raw.filterNot { it.isWhitespace() }
+        return listOf(module.dir.name, raw, compact, compact.lowercase()).distinct().filter { it.isNotEmpty() }
+    }
+    /**
      * 给 preloader 用的模组根目录：目录名必须是模组自报的 `name`。
      *
      * 市场按 `owner-repo` 命名目录，模组内部却用清单 `name` 注册模块与按键；
      * preloader 拿目录名当 modId 严格比对，不一致就把整块注册丢弃。这里复制
      * 一份清单与入口到 `name` 目录下，保证两边一致；名字已经相同就直接用原目录。
      */
-    private fun moduleRootForPreloader(module: NativeModule, cacheRoot: File): File {
-        val wanted = module.manifestName.ifEmpty { module.dir.name }
+    private fun moduleRootForPreloader(module: NativeModule, wanted: String, cacheRoot: File): File {
         if (wanted == module.dir.name) return module.dir
         val root = File(cacheRoot, "roots/$wanted")
         if (root.exists()) root.deleteRecursively()
