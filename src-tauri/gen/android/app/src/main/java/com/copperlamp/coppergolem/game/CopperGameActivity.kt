@@ -75,6 +75,11 @@ class CopperGameActivity : MainActivity() {
         runtime = prepared
         // 注册早于父类初始化：授权回调可能在本界面刚可见时就到达。
         GameRedirectBridge.register(redirectHandler)
+        // Play Games 的初始化状态是进程级的。游戏原生代码会通过 JNI 取
+        // AchievementsClient；SDK 未初始化就抛 IllegalStateException，异常留在
+        // JNI 上没被清掉，CheckJNI 直接 abort 整个 :game 进程。
+        // 这里在父类初始化之前显式初始化，确保原生第一次调用前已完成。
+        CopperPlayGames.initialize(this)
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             trace.mark("开始游戏父类初始化")

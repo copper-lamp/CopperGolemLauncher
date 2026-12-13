@@ -251,5 +251,13 @@
             android:authorities="${applicationId}.playgamesinitprovider"
             android:exported="false"
             android:initOrder="99" />
+        <!--
+            Play Games 必须用游戏自己的 Game services application id 初始化；
+            值取自原版 APK 的 resources.arsc（与 LL 声明的一致），
+            缺失时 PlayGamesSdk.initialize() 无法真正生效。
+        -->
+        <meta-data
+            android:name="com.google.android.gms.games.APP_ID"
+            android:value="486187589451" />
 </application>
 </manifest>
