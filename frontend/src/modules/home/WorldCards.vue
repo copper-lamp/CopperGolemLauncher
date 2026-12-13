@@ -247,7 +247,7 @@ let pressStartX = 0;
 let pressStartY = 0;
 let pressEvent: PointerEvent | null = null;
 let longPressTriggered = false;
-let touchGuardAttached = false;
+let touchGuardElement: HTMLElement | null = null;
 /** 长按或拖拽结束后，浏览器补发的 click 不能改变展开状态。 */
 let suppressClickUntil = 0;
 
@@ -278,15 +278,22 @@ function blockTouchScroll(event: TouchEvent) {
 }
 
 function attachTouchGuard() {
-  if (touchGuardAttached) return;
-  window.addEventListener("touchmove", blockTouchScroll, { passive: false });
-  touchGuardAttached = true;
+  // 仅阻止当前被长按的卡片上的滚动手势，不能在 window 上全局拦截：
+  // 若某些 Android WebView 未发送对应 pointerup/cancel，全局守卫会连页面滚动一起禁掉。
+  if (!touchGuardElement) return;
+  touchGuardElement.addEventListener("touchmove", blockTouchScroll, { passive: false });
+  touchGuardElement.addEventListener("touchend", detachTouchGuard, { once: true });
+  touchGuardElement.addEventListener("touchcancel", detachTouchGuard, { once: true });
 }
 
 function detachTouchGuard() {
-  if (!touchGuardAttached) return;
-  window.removeEventListener("touchmove", blockTouchScroll);
-  touchGuardAttached = false;
+  window.removeEventListener("blur", detachTouchGuard);
+  const element = touchGuardElement;
+  if (!element) return;
+  element.removeEventListener("touchmove", blockTouchScroll);
+  element.removeEventListener("touchend", detachTouchGuard);
+  element.removeEventListener("touchcancel", detachTouchGuard);
+  touchGuardElement = null;
 }
 
 function releasePressListeners() {
@@ -340,11 +347,13 @@ function onCardPointerDown(entry: DashboardEntry, event: PointerEvent) {
   pressStartY = event.clientY;
   pressEvent = event;
   longPressTriggered = false;
+  touchGuardElement = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 
   // 用 window 监听移动/松手：指针移出卡片、移出窗口也能正确收尾。
   window.addEventListener("pointermove", onPressMove, { passive: true });
   window.addEventListener("pointerup", onPressEnd);
   window.addEventListener("pointercancel", onPressEnd);
+  window.addEventListener("blur", detachTouchGuard, { once: true });
 
   pressTimer = window.setTimeout(() => {
     pressTimer = 0;
