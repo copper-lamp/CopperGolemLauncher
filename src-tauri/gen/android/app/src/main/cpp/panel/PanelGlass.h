@@ -26,7 +26,7 @@ struct GlassStyle {
     /** 0 = clear, 1 = frosted. */
     float frost = 0.6f;
     /** Edge refraction displacement in pixels. */
-    float refraction = 14.0f;
+    float refraction = 10.0f;
     /** Lens bevel width in pixels. */
     float bevel = 16.0f;
     float dispersion = 0.25f;

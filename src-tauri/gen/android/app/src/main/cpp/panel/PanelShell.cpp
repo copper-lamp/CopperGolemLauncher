@@ -66,8 +66,8 @@ void PanelShell::Initialize(const std::string &filesDirectory) {
     mTheme.Update(mPrefs, mSystemDark);
     mHud.GetFonts().SetCacheDirectory(root + "/fonts");
 
-    log::Info("panel initialized (prefs=%s, accent=%d, theme=%d)", root.c_str(), mPrefs.accentSource,
-              mPrefs.themeMode);
+    log::Info("panel initialized (prefs=%s, accent=%d, blur=%d, brightness=%d, refraction=%d)", root.c_str(),
+              mPrefs.accentSource, mPrefs.glassBlur, mPrefs.glassBrightness, mPrefs.glassOpacity);
 }
 
 void PanelShell::Shutdown() {

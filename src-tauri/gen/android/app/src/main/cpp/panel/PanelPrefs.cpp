@@ -77,7 +77,9 @@ void PanelPrefs::ToggleFavorite(const std::string &moduleId) {
 }
 
 void PanelPrefs::ResetAppearance() {
-    themeMode = 1;
+    glassBlur = 60;
+    glassBrightness = 100;
+    glassOpacity = 100;
     accentSource = 0;
     customAccent = 0xFF737380u;
     palette = 0;
@@ -106,7 +108,9 @@ void PanelPrefs::ResetLayout() {
 }
 
 void PanelPrefs::ClampValues() {
-    themeMode = ClampInt(themeMode, 0, 2);
+    glassBlur = ClampInt(glassBlur, 0, 100);
+    glassBrightness = ClampInt(glassBrightness, 0, 100);
+    glassOpacity = ClampInt(glassOpacity, 0, 100);
     accentSource = ClampInt(accentSource, 0, 1);
     palette = ClampInt(palette, 0, 8);
     elementRadius = ClampInt(elementRadius, 3, 14);
@@ -146,7 +150,9 @@ bool ParsePrefs(const std::string &text, PanelPrefs &out) {
 
     PanelPrefs prefs;
     prefs.enabled = ReadBool(root, "enabled", true);
-    prefs.themeMode = ReadInt(root, "theme_mode", 1, 0, 2);
+    prefs.glassBlur = ReadInt(root, "glass_blur", 60, 0, 100);
+    prefs.glassBrightness = ReadInt(root, "glass_brightness", 100, 0, 100);
+    prefs.glassOpacity = ReadInt(root, "glass_opacity", 100, 0, 100);
     prefs.accentSource = ReadInt(root, "accent_source", 0, 0, 1);
     prefs.customAccent = ReadColor(root, "custom_accent", 0xFF737380u);
     prefs.palette = ReadInt(root, "palette", 0, 0, 8);
@@ -207,7 +213,9 @@ std::string SerializePrefs(const PanelPrefs &prefs) {
     JsonWriter writer;
     writer.BeginObject();
     writer.KeyBool("enabled", prefs.enabled);
-    writer.KeyNumber("theme_mode", prefs.themeMode);
+    writer.KeyNumber("glass_blur", prefs.glassBlur);
+    writer.KeyNumber("glass_brightness", prefs.glassBrightness);
+    writer.KeyNumber("glass_opacity", prefs.glassOpacity);
     writer.KeyNumber("accent_source", prefs.accentSource);
     WriteColor(writer, "custom_accent", prefs.customAccent);
     writer.KeyNumber("palette", prefs.palette);

@@ -60,10 +60,18 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
     } else {
         mHasBackdropChoice = false;
     }
-    const bool light = prefs.themeMode == 2 ||
-                       (prefs.themeMode == 0 && (mHasBackdropChoice ? mBackdropLight : !systemDark));
+    // 不再有明暗模式：文字黑白只由背景亮度决定。
+    // 背景偏亮用深色字，偏暗用白色字；没有采样时退回系统明暗，避免闪烁。
+    const bool light = mHasBackdropChoice ? mBackdropLight : !systemDark;
+    (void)systemDark;
     mContentIsLight = light;
 
+    // 背景亮度：100 不改变背景；越小越压深（暗色 tint），越大略微提亮。
+    const float brightness = static_cast<float>(prefs.glassBrightness) / 100.0f;
+    // 不透明度为 0 时完全不做背景采样（省掉模糊与折射），改用深灰实底。
+    const bool opaqueFallback = prefs.glassOpacity <= 0;
+    const float glassAlpha = static_cast<float>(prefs.glassOpacity) / 100.0f;
+    const float dimAmount = brightness < 1.0f ? (1.0f - brightness) * 0.55f : 0.0f;
     // ---- content area.
     Tokens content;
     if (light) {
@@ -75,11 +83,12 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
         content.surfacePressed = Color{0.0f, 0.0f, 0.0f, 0.12f};
         content.divider = Color{0.0f, 0.0f, 0.0f, 0.10f};
         content.glass.radius = mRadius;
-        content.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.29f};
+        content.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.05f};
+        if (opaqueFallback) content.glass.tint = Color{0.16f, 0.17f, 0.19f, glassAlpha};
         content.glass.minLuma = 0.76f;
-        content.glass.saturation = 1.1f;
-        content.glass.frost = 0.27f;
-        content.glass.refraction = 24.0f;
+        content.glass.saturation = 1.0f;
+        content.glass.frost = static_cast<float>(prefs.glassBlur) / 100.0f;
+        content.glass.refraction = 10.0f;
         content.glass.bevel = 23.0f;
         content.glass.dispersion = 0.22f;
         content.glass.highlight = 0.8f;
@@ -93,11 +102,12 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
         content.surfacePressed = Color{1.0f, 1.0f, 1.0f, 0.14f};
         content.divider = Color{1.0f, 1.0f, 1.0f, 0.10f};
         content.glass.radius = mRadius;
-        content.glass.tint = WithAlpha(darkBase, 0.28f);
+        content.glass.tint = Color{0.0f, 0.0f, 0.0f, dimAmount};
+        if (opaqueFallback) content.glass.tint = Color{0.16f, 0.17f, 0.19f, 1.0f};
         content.glass.maxLuma = 0.30f;
-        content.glass.saturation = 1.25f;
-        content.glass.frost = 0.36f;
-        content.glass.refraction = 24.0f;
+        content.glass.saturation = 1.0f;
+        content.glass.frost = static_cast<float>(prefs.glassBlur) / 100.0f;
+        content.glass.refraction = 10.0f;
         content.glass.bevel = 23.0f;
         content.glass.dispersion = 0.25f;
         content.glass.highlight = 0.9f;

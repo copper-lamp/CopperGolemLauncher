@@ -22,7 +22,9 @@ enum class SettingKind {
 };
 
 enum class SettingKey {
-    ThemeMode,
+    GlassBlur,
+    GlassBrightness,
+    GlassOpacity,
     Palette,
     AccentSource,
     CustomAccent,
@@ -69,8 +71,12 @@ struct SettingRow {
 void ApplyInt(ViewContext &context, SettingKey key, int value) {
     PanelPrefs &prefs = context.prefs;
     switch (key) {
-    case SettingKey::ThemeMode:
-        prefs.themeMode = ClampInt(value, 0, 2);
+    case SettingKey::GlassBlur:
+    case SettingKey::GlassBrightness:
+    case SettingKey::GlassOpacity:
+        if (key == SettingKey::GlassBlur) prefs.glassBlur = ClampInt(value, 0, 100);
+        if (key == SettingKey::GlassBrightness) prefs.glassBrightness = ClampInt(value, 0, 100);
+        if (key == SettingKey::GlassOpacity) prefs.glassOpacity = ClampInt(value, 0, 100);
         break;
     case SettingKey::Palette:
         prefs.palette = ClampInt(value, 0, Theme::PaletteCount() - 1);
@@ -249,7 +255,10 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
     std::vector<SettingRow> rows;
     switch (prefs.settingsPage) {
     case 0:
-        rows.push_back(MakeSegmented(SettingKey::ThemeMode, "颜色模式", {"跟随系统", "深色", "浅色"}, prefs.themeMode));
+        // 玻璃外观：只有这三个可调项，不再有明暗模式。
+        rows.push_back(MakeSlider(SettingKey::GlassBlur, "背景模糊", static_cast<float>(prefs.glassBlur), 0.0f, 100.0f, 5.0f, true));
+        rows.push_back(MakeSlider(SettingKey::GlassBrightness, "背景亮度", static_cast<float>(prefs.glassBrightness), 0.0f, 100.0f, 5.0f, true));
+        rows.push_back(MakeSlider(SettingKey::GlassOpacity, "不透明度", static_cast<float>(prefs.glassOpacity), 0.0f, 100.0f, 5.0f, true));
         rows.push_back(MakeGrid(SettingKind::PaletteGrid, SettingKey::Palette, "调色板"));
         rows.push_back(MakeSegmented(SettingKey::AccentSource, "强调色来源", {"调色板", "自定义"}, prefs.accentSource));
         rows.push_back(MakeGrid(SettingKind::AccentGrid, SettingKey::CustomAccent, "强调色"));

@@ -24,7 +24,12 @@ struct PanelPrefs {
     bool enabled = true;
 
     // Appearance
-    int themeMode = 1;        // 0 system, 1 dark, 2 light
+    // 玻璃外观：不再有明暗模式切换。文字黑白由背景亮度自动决定，
+    // 下面三项是用户唯一可调的外观参数。
+    int glassBlur = 60;       // 背景模糊强度，0..100
+    int glassBrightness = 100;// 背景亮度：100 保持原样，越小越压深
+    // 不透明度：0 时不做背景采样，直接显示深灰底板，用来省性能。
+    int glassOpacity = 100;   // 0..100
     int accentSource = 0;     // 0 palette accent, 1 custom accent
     std::uint32_t customAccent = 0xFF737380u;
     int palette = 0;          // 0..8
