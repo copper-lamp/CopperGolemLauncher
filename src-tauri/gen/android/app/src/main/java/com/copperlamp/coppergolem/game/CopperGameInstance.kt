@@ -139,11 +139,6 @@ data class CopperGameInstance(
         listener.onLog("原生模组已加载，进入游戏后启用")
     }
 
-    private companion object {
-        /** 模组包名校验认的启动器进程名；只在 :game 进程内生效。 */
-        const val LEVI_PROCESS_NAME = "org.levimc.launcher"
-    }
-
     private data class NativeModule(
         val dir: File,
         val entry: String,
@@ -295,6 +290,9 @@ data class CopperGameInstance(
     }
 
     companion object {
+        /** 模组包名校验认的启动器进程名；只在 :game 进程内生效。 */
+        const val LEVI_PROCESS_NAME = "org.levimc.launcher"
+
         const val EXTRA_INSTANCE = "com.copperlamp.coppergolem.extra.INSTANCE"
 
         /**
