@@ -151,7 +151,7 @@ function importModule() {
     <template #aside>
       <!-- 搜索与导入同一排；导入只留图标，文字改由 title/aria 提供。 -->
       <div class="aside-toolbar">
-        <InstanceSearchBox v-model="search" :placeholder="t('module.home.native_modules.search_placeholder')" />
+        <InstanceSearchBox compact v-model="search" :placeholder="t('module.home.native_modules.search_placeholder')" />
         <CoButton
           variant="primary"
           class="import-button"
@@ -190,7 +190,20 @@ function importModule() {
 .version { display: flex; gap: var(--copper-space-2); flex: none; }
 .off { padding: 1px 6px; border-radius: var(--copper-radius-full); background: color-mix(in srgb,var(--copper-text) 7%,transparent); }
 .state-icon { flex: none; color: var(--copper-text-disabled); }
-.aside-toolbar { display: flex; align-items: center; gap: var(--copper-space-2); }
-.aside-toolbar :deep(.instance-search) { flex: 1; min-width: 0; }
-.import-button { flex: none; width: 44px; min-height: 44px; padding: 0; justify-content: center; }.import-button :deep(span) { display: inline-flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar {
+  display: flex;
+  /* 搜索与导入严格同一排、同一高度：都取控件高度变量，不用固定 px。 */
+  align-items: center;
+  gap: var(--copper-space-2);
+}
+.aside-toolbar :deep(.search-box),
+.aside-toolbar :deep(.content__search) { flex: 1; min-width: 0; }
+.import-button {
+  flex: none;
+  width: var(--copper-control-h);
+  height: var(--copper-control-h);
+  min-height: var(--copper-control-h);
+  padding: 0;
+  border-radius: var(--copper-radius-control);
+}.import-button :deep(span) { display: inline-flex; align-items: center; gap: var(--copper-space-2); }
 </style>

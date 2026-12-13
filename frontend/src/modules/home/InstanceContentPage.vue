@@ -169,6 +169,7 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
         <div class="content__search">
           <InstanceSearchBox
             v-model="search"
+            compact
             :placeholder="t('module.home.content.search_placeholder')"
           />
         </div>
@@ -310,13 +311,19 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
 }
 
 /* 搜索与导入同一排；导入只留图标，触屏命中区不小于 44px。 */
-.aside-toolbar { display: flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar {
+  display: flex;
+  /* 搜索与导入严格同一排、同一高度：都取控件高度变量，不用固定 px。 */
+  align-items: center;
+  gap: var(--copper-space-2);
+}
 .aside-toolbar .content__search { flex: 1; min-width: 0; }
 .import-button {
   flex: none;
-  width: 44px;
-  min-height: 44px;
+  width: var(--copper-control-h);
+  height: var(--copper-control-h);
+  min-height: var(--copper-control-h);
   padding: 0;
-  justify-content: center;
+  border-radius: var(--copper-radius-control);
 }
 </style>

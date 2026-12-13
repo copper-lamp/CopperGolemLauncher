@@ -142,10 +142,14 @@ defineExpose({ bodyEl });
 }
 
 html[data-form-factor="mobile"] .co-page__header {
-  padding: var(--copper-space-4) var(--copper-space-4) 0;
+  /*
+   * 移动端顶部安全区已经由 .app-shell 的 padding-top 让出，标题栏本身也有高度；
+   * 这里再加一次上内边距就是用户看到的「多出来的一截空白」，只保留左右。
+   */
+  padding: 0 var(--copper-space-4);
 }
 
 html[data-form-factor="mobile"] .co-page__body {
-  padding: var(--copper-space-4) var(--copper-space-4);
+  padding: var(--copper-space-3) var(--copper-space-4) var(--copper-space-4);
 }
 </style>

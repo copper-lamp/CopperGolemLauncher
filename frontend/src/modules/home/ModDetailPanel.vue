@@ -226,16 +226,18 @@ const description = computed(() => {
 }
 
 .detail__actions {
-  /* 随内容滚动到最后，不再吸底：用户读完介绍才看到停用/删除。 */
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: var(--copper-space-2);
-  padding: var(--copper-space-3) var(--copper-space-4) var(--copper-space-4);
+  padding-top: var(--copper-space-2);
 }
 
 .detail__actions :deep(.co-btn) {
-  width: 100%;
-  min-height: 44px;
-  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  /* 次要操作用轻量底：不再两块厚重实心块。 */
+  height: var(--copper-control-h-sm);
+  padding: 0 var(--copper-space-3);
+  font-size: var(--copper-font-size-sm);
 }
 </style>
