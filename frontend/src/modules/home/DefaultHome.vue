@@ -39,6 +39,7 @@ import {
   homeDashboardEntries,
   homeModsList,
   homeModsUpdates,
+  androidNativeModulesList,
   type ClientView,
   type DashboardEntry,
   type ModView,
@@ -151,6 +152,13 @@ async function launchEntry(entry: DashboardEntry) {
 // ---------------------------------------------------------------- 模组小组件
 
 const mods = ref<ModView[]>([]);
+/**
+ * 安卓原版实例没有加载器，卡片要换成「原生模块」：
+ * 列的是启动器侧 Android 原生模块，入口也必须是原生模块页，
+ * 不能和加载器模组页共用同一个入口（两边数据源完全不同）。
+ */
+const currentMode = computed(() => props.versions.find((v) => v.name === props.selectedName)?.mode ?? "");
+const showsNativeModules = computed(() => isAndroid.value && currentMode.value === "original");
 const modsLoading = ref(false);
 const modsError = ref(false);
 const updates = ref<Record<string, string>>({});
@@ -169,6 +177,15 @@ async function loadMods() {
   modsLoading.value = true;
   modsError.value = false;
   try {
+    // 原版实例没有加载器：列启动器侧原生模块，避免显示“未安装模组”而误导。
+    if (showsNativeModules.value) {
+      const list = await androidNativeModulesList(name);
+      if (name !== props.selectedName) return;
+      mods.value = list;
+      updates.value = {};
+      if (name === props.selectedName) modsLoading.value = false;
+      return;
+    }
     const result = await homeModsList(name);
     if (name !== props.selectedName) return;
     mods.value = result.mods;
@@ -193,7 +210,10 @@ async function loadMods() {
 
 function openMods() {
   if (!props.selectedName) return;
-  void router.push({ path: "/version-settings/mods", query: { name: props.selectedName } });
+  void router.push({
+    path: showsNativeModules.value ? "/version-settings/native-modules" : "/version-settings/mods",
+    query: { name: props.selectedName },
+  });
 }
 
 watch(
@@ -325,16 +345,16 @@ watch(
     <aside v-if="modsLoading || modsError || mods.length" class="dash__widgets">
       <section class="widget">
         <header class="widget__head">
-          <h3 class="widget__title">{{ t("module.home.widget.mods.title") }}</h3>
+          <h3 class="widget__title">{{ t(showsNativeModules ? "module.home.widget.mods.native_title" : "module.home.widget.mods.title") }}</h3>
           <button type="button" class="widget__enter" @click="openMods">
-            <span>{{ t("module.home.widget.mods.enter") }}</span>
+            <span>{{ t(showsNativeModules ? "module.home.widget.mods.native_enter" : "module.home.widget.mods.enter") }}</span>
             <ChevronRight :size="14" />
           </button>
         </header>
 
         <CoSkeleton v-if="modsLoading && mods.length === 0" variant="list" :rows="2" :label="t('common.loading')" />
         <div v-else-if="modsError" class="widget__state widget__state--error" role="alert">
-          <span>{{ t("module.home.widget.mods.load_error") }}</span>
+          <span>{{ t(showsNativeModules ? "module.home.widget.mods.native_load_error" : "module.home.widget.mods.load_error") }}</span>
           <button type="button" class="widget__retry" :disabled="modsLoading" @click="loadMods">
             <RefreshCw :size="13" :class="{ spin: modsLoading }" />
             <span>{{ t("common.retry") }}</span>
@@ -347,7 +367,7 @@ watch(
         <ul v-else class="widget__list">
           <li v-for="mod in mods" :key="mod.folder" class="mod">
             <span class="mod__icon">
-              <Puzzle :size="15" />
+              <component :is="showsNativeModules ? Syringe : Puzzle" :size="15" />
             </span>
             <span class="mod__main">
               <span class="mod__name"><McText :text="mod.name" /></span>

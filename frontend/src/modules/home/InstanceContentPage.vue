@@ -165,16 +165,24 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
     </div>
 
     <template #aside>
-      <div class="content__search">
-        <InstanceSearchBox
-          v-model="search"
-          :placeholder="t('module.home.content.search_placeholder')"
-        />
+      <div class="aside-toolbar">
+        <div class="content__search">
+          <InstanceSearchBox
+            v-model="search"
+            :placeholder="t('module.home.content.search_placeholder')"
+          />
+        </div>
+        <CoButton
+          variant="primary"
+          class="import-button"
+          :disabled="!contentAllowed"
+          :title="t('module.home.content.import')"
+          :aria-label="t('module.home.content.import')"
+          @click="importContent"
+        >
+          <Upload :size="16" />
+        </CoButton>
       </div>
-      <CoButton variant="primary" class="import-button" :disabled="!contentAllowed" @click="importContent">
-        <Upload :size="16" />
-        <span>{{ t("module.home.content.import") }}</span>
-      </CoButton>
       <ContentDetail
         :item="contentAllowed ? selected : null"
         :can-manage="contentAllowed"
@@ -301,20 +309,14 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
   white-space: nowrap;
 }
 
-/* 右：搜索与导入固定在顶部，详情面板撑满剩余高度。 */
-.content__search {
-  flex-shrink: 0;
-}
-
+/* 搜索与导入同一排；导入只留图标，触屏命中区不小于 44px。 */
+.aside-toolbar { display: flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar .content__search { flex: 1; min-width: 0; }
 .import-button {
-  width: 100%;
+  flex: none;
+  width: 44px;
   min-height: 44px;
-  flex-shrink: 0;
-}
-
-.import-button :deep(span) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--copper-space-2);
+  padding: 0;
+  justify-content: center;
 }
 </style>

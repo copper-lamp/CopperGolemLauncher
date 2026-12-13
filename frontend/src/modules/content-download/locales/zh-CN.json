@@ -8,7 +8,6 @@
   "refreshing": "刷新中",
   "loading": "加载中",
   "noResult": "未找到相关内容",
-  "androidResultCount": "共 {count} 个安卓模组，每页最多 {pageSize} 个",
   "loadError": "内容加载失败，请稍后重试",
   "loadErrorNetwork": "无法连接内容来源，请检查网络或 GitHub 代理设置后重试",
   "loadErrorUnsupported": "当前平台不支持这个来源和类型的组合，请更换筛选",

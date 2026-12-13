@@ -68,23 +68,24 @@ const description = computed(() => {
           <h4>{{ t(`${prefix}.description`) }}</h4>
           <p>{{ description }}</p>
         </section>
+
+        <footer class="detail__actions">
+          <CoButton
+            :variant="mod.enabled ? 'secondary' : 'primary'"
+            :disabled="busy"
+            @click="emit('toggle', !mod.enabled)"
+          >
+            <CircleSlash v-if="mod.enabled" :size="15" />
+            <CircleCheck v-else :size="15" />
+            <span>{{ mod.enabled ? t("module.home.native_modules.disable") : t("module.home.native_modules.enable") }}</span>
+          </CoButton>
+          <CoButton variant="danger" :disabled="busy" @click="emit('remove')">
+            <Trash2 :size="15" />
+            <span>{{ t("module.home.native_modules.remove") }}</span>
+          </CoButton>
+        </footer>
       </div>
 
-      <footer class="detail__actions">
-        <CoButton
-          :variant="mod.enabled ? 'secondary' : 'primary'"
-          :disabled="busy"
-          @click="emit('toggle', !mod.enabled)"
-        >
-          <CircleSlash v-if="mod.enabled" :size="15" />
-          <CircleCheck v-else :size="15" />
-          <span>{{ mod.enabled ? t("module.home.native_modules.disable") : t("module.home.native_modules.enable") }}</span>
-        </CoButton>
-        <CoButton variant="danger" :disabled="busy" @click="emit('remove')">
-          <Trash2 :size="15" />
-          <span>{{ t("module.home.native_modules.remove") }}</span>
-        </CoButton>
-      </footer>
     </template>
   </div>
 </template>
@@ -225,7 +226,7 @@ const description = computed(() => {
 }
 
 .detail__actions {
-  flex-shrink: 0;
+  /* 随内容滚动到最后，不再吸底：用户读完介绍才看到停用/删除。 */
   display: flex;
   flex-direction: column;
   gap: var(--copper-space-2);

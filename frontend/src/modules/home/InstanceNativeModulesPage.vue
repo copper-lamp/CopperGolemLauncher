@@ -149,11 +149,20 @@ function importModule() {
     </div>
 
     <template #aside>
-      <InstanceSearchBox v-model="search" :placeholder="t('module.home.native_modules.search_placeholder')" />
-      <CoButton variant="primary" class="import-button" :disabled="!currentName" @click="importModule">
-        <Upload :size="16" />
-        <span>{{ t("module.home.native_modules.import") }}</span>
-      </CoButton>
+      <!-- 搜索与导入同一排；导入只留图标，文字改由 title/aria 提供。 -->
+      <div class="aside-toolbar">
+        <InstanceSearchBox v-model="search" :placeholder="t('module.home.native_modules.search_placeholder')" />
+        <CoButton
+          variant="primary"
+          class="import-button"
+          :disabled="!currentName"
+          :title="t('module.home.native_modules.import')"
+          :aria-label="t('module.home.native_modules.import')"
+          @click="importModule"
+        >
+          <Upload :size="16" />
+        </CoButton>
+      </div>
       <ModDetailPanel :mod="selectedMod" kind="native" :busy="busy" @toggle="toggleSelected" @remove="removeSelected" />
     </template>
   </InstanceResourceLayout>
@@ -181,6 +190,7 @@ function importModule() {
 .version { display: flex; gap: var(--copper-space-2); flex: none; }
 .off { padding: 1px 6px; border-radius: var(--copper-radius-full); background: color-mix(in srgb,var(--copper-text) 7%,transparent); }
 .state-icon { flex: none; color: var(--copper-text-disabled); }
-.import-button { width: 100%; min-height: 44px; }
-.import-button :deep(span) { display: inline-flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar { display: flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar :deep(.instance-search) { flex: 1; min-width: 0; }
+.import-button { flex: none; width: 44px; min-height: 44px; padding: 0; justify-content: center; }.import-button :deep(span) { display: inline-flex; align-items: center; gap: var(--copper-space-2); }
 </style>

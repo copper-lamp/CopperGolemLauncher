@@ -427,15 +427,23 @@ function editMod(mod: ModView) {
     </p>
 
     <template #aside>
-      <InstanceSearchBox
-        v-model="search"
-        :placeholder="t('module.home.mods.search_placeholder')"
-      />
-      <template v-if="isAndroid">
-        <CoButton variant="primary" class="import-button" :disabled="!currentName" @click="importMod">
+      <div class="aside-toolbar">
+        <InstanceSearchBox
+          v-model="search"
+          :placeholder="t('module.home.mods.search_placeholder')"
+        />
+        <CoButton v-if="isAndroid"
+          variant="primary"
+          class="import-button"
+          :disabled="!currentName"
+          :title="t('module.home.mods.import_mod')"
+          :aria-label="t('module.home.mods.import_mod')"
+          @click="importMod"
+        >
           <Upload :size="16" />
-          <span>{{ t("module.home.mods.import_mod") }}</span>
         </CoButton>
+      </div>
+      <template v-if="isAndroid">
         <ModDetailPanel
           :mod="selectedMod"
           kind="mod"
@@ -559,16 +567,15 @@ function editMod(mod: ModView) {
   color: var(--copper-text-disabled);
 }
 
-/* 导入按钮：全宽，触屏高度不小于 44px。 */
+/* 搜索与导入同一排；导入只留图标，触屏命中区不小于 44px。 */
+.aside-toolbar { display: flex; align-items: center; gap: var(--copper-space-2); }
+.aside-toolbar :deep(.instance-search) { flex: 1; min-width: 0; }
 .import-button {
-  width: 100%;
+  flex: none;
+  width: 44px;
   min-height: 44px;
-  flex-shrink: 0;
+  padding: 0;
+  justify-content: center;
 }
 
-.import-button :deep(span) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--copper-space-2);
-}
 </style>

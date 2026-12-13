@@ -300,7 +300,11 @@
     "remove": "删除",
     "remove_confirm": "确定删除原生模块「{name}」吗？其文件夹将被移除。",
     "removed": "原生模块已删除",
-    "filters": { "all": "全部", "enabled": "启用", "disabled": "停用" },
+    "filters": {
+      "all": "全部",
+      "enabled": "启用",
+      "disabled": "停用"
+    },
     "detail": {
       "empty": "选择左侧原生模块查看详情",
       "status": "状态",
@@ -504,7 +508,10 @@
       "enter": "进入",
       "update": "可更新",
       "update_hint": "目录里有新版本 {version}",
-      "load_error": "无法读取模组列表"
+      "load_error": "无法读取模组列表",
+      "native_title": "原生模块",
+      "native_enter": "进入",
+      "native_load_error": "无法读取原生模块列表"
     }
   }
 }

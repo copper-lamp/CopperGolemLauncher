@@ -201,7 +201,9 @@ struct ServerEntry {
 
 /// 解析 `external_servers.txt`。
 ///
-/// 兼容两种写法（从右往左认字段）：
+/// 安卓游戏原生写法是 `序号:名称:地址:端口:时间戳`（LL 的 ServerManager 也按此读写），
+/// 末尾多出的时间戳会被“从右往左认字段”误当成端口，导致整份列表错位。
+/// 因此先认 5 段以上的原生格式，再回退到旧的手写格式：
 /// - `地址:端口`
 /// - `名称:地址:端口`
 ///
@@ -213,7 +215,12 @@ fn parse_external_servers(text: &str) -> Vec<ServerEntry> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // 也接受制表符 / 逗号分隔（不同版本写入方式不稳）。
+        // 1) 游戏原生五段：`序号:名称:地址:端口:时间戳`。
+        if let Some(entry) = parse_native_server_line(line) {
+            out.push(entry);
+            continue;
+        }
+        // 2) 手写格式：制表符 / 逗号也接受（不同版本写入方式不稳）。
         let parts: Vec<&str> = line
             .split([':', '\t', ','])
             .map(str::trim)
@@ -242,6 +249,26 @@ fn parse_external_servers(text: &str) -> Vec<ServerEntry> {
         out.push(ServerEntry { name, address, port });
     }
     out
+}
+
+/// 游戏原生行：序号、名称、地址、端口，后面可能还有时间戳等附加字段。
+///
+/// 判定条件严一点：第一段必须是序号，端口必须是合法 u16，地址不能为空。
+/// 不满足就走手写解析，避免把 `名称:地址:端口` 误判。
+fn parse_native_server_line(line: &str) -> Option<ServerEntry> {
+    let parts: Vec<&str> = line.split(':').map(str::trim).collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    parts[0].parse::<u32>().ok()?;
+    let port = parts[3].parse::<u16>().ok()?;
+    let address = parts[2];
+    if address.is_empty() {
+        return None;
+    }
+    let name = parts[1];
+    let name = if name.is_empty() { address.to_string() } else { name.to_string() };
+    Some(ServerEntry { name, address: address.to_string(), port })
 }
 
 #[cfg(test)]
@@ -273,6 +300,28 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].port, 19132);
         assert_eq!(list[0].address, "mc.example.com");
+    }
+
+    #[test]
+    fn parses_native_five_field_lines() {
+        let text = "0:MyServer:play.example.com:19132:1700000000\n1:另一个:1.2.3.4:25565:1700000001\n";
+        let list = parse_external_servers(text);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "MyServer");
+        assert_eq!(list[0].address, "play.example.com");
+        assert_eq!(list[0].port, 19132);
+        assert_eq!(list[1].name, "另一个");
+        assert_eq!(list[1].address, "1.2.3.4");
+        assert_eq!(list[1].port, 25565);
+    }
+
+    #[test]
+    fn native_line_without_name_falls_back_to_address() {
+        let list = parse_external_servers("3::mc.example.com:19133:1700000002\n");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "mc.example.com");
+        assert_eq!(list[0].address, "mc.example.com");
+        assert_eq!(list[0].port, 19133);
     }
 
     #[test]

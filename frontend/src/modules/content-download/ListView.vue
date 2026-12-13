@@ -80,7 +80,6 @@ import {
   tag,
   total,
   totalPages,
-  PAGE_SIZE,
   versions,
   versionsError,
   versionsLoading,
@@ -90,7 +89,6 @@ const { t } = useI18n();
 const router = useRouter();
 const settings = useSettings();
 const { isAndroid } = usePlatform();
-const androidModsOnly = computed(() => isAndroid.value && (source.value === "lla" || contentType.value === "ll_mod"));
 const { isMobile: drawerMode } = usePlatform();
 const filtersOpen = ref(false);
 watch(drawerMode, () => { filtersOpen.value = false; });
@@ -564,9 +562,6 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         </div>
 
         <div v-else class="list-page__rows">
-          <p v-if="androidModsOnly" class="list-page__state-text" aria-live="polite">
-            {{ t(MB_KEY + ".androidResultCount", { count: total, pageSize: PAGE_SIZE }) }}
-          </p>
           <button
             v-for="(item, itemIndex) in items"
             :key="item.id"

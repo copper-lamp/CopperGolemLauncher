@@ -232,7 +232,7 @@ async function remove(itemId: string, name: string) {
 .android-account__trigger img, .android-account__initial { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; background: var(--copper-surface-2); display: grid; place-items: center; }
 .android-account__network { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--copper-text-disabled); }
 .android-account__network--online { background: var(--copper-success); }
-.android-account__panel { position: absolute; z-index: 100; top: calc(100% + 6px); right: 0; width: min(360px, calc(100vw - 16px)); padding: var(--copper-space-3); border-radius: var(--copper-radius-card); background: var(--copper-surface); box-shadow: var(--copper-shadow-card); }
+.android-account__panel { position: absolute; z-index: 100; top: calc(100% + 6px); right: 0; width: min(360px, calc(100vw - 16px)); padding: var(--copper-space-3); border-radius: var(--copper-radius-card); background: var(--copper-surface); box-shadow: var(--copper-shadow-card); /* 账号多时不再顶到屏幕底：留出上下安全间距，超出部分在面板内滚动。 */ max-height: calc(100vh - var(--copper-titlebar-h) - 2 * var(--copper-space-4) - env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
 .android-account__heading { padding: 2px var(--copper-space-2) var(--copper-space-3); font-size: var(--copper-font-size-md); font-weight: 650; }
 .android-account__provider { padding: var(--copper-space-3) var(--copper-space-2); border-radius: var(--copper-radius-md); background: var(--copper-surface-2); }
 .android-account__provider + .android-account__provider { margin-top: var(--copper-space-2); }

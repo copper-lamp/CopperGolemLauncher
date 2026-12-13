@@ -300,7 +300,11 @@
     "remove": "Remove",
     "remove_confirm": "Remove native module \"{name}\"? Its folder will be deleted.",
     "removed": "Native module removed",
-    "filters": { "all": "All", "enabled": "Enabled", "disabled": "Disabled" },
+    "filters": {
+      "all": "All",
+      "enabled": "Enabled",
+      "disabled": "Disabled"
+    },
     "detail": {
       "empty": "Select a native module to inspect it",
       "status": "Status",
@@ -504,7 +508,10 @@
       "enter": "Open",
       "update": "Update",
       "update_hint": "A newer version is available: {version}",
-      "load_error": "Unable to load the mod list"
+      "load_error": "Unable to load the mod list",
+      "native_title": "Native modules",
+      "native_enter": "Open",
+      "native_load_error": "Could not read native modules"
     }
   }
 }

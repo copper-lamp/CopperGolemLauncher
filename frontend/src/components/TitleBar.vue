@@ -469,11 +469,17 @@ button.titlebar__crumb:hover {
   .titlebar__sep { display: none; }
 }
 @media (max-width: 1050px) {
-  .titlebar { flex-wrap: wrap; height: auto; min-height: var(--copper-titlebar-h); }
+  /*
+   * 动作行只在真的挂了控件时才换行：空容器不占第二行高度，
+   * 否则安卓/窄屏顶部的“一半空白”就是这么来的。
+   */
+  .titlebar { flex-wrap: nowrap; height: var(--copper-titlebar-h); min-height: 0; }
+  .titlebar:has(.titlebar__actions:not(:empty)) { flex-wrap: wrap; height: auto; min-height: var(--copper-titlebar-h); }
   .titlebar__left, .titlebar__right { height: var(--copper-titlebar-h); }
   .titlebar__left { min-width: 90px; }
   .titlebar__actions { order: 10; width: 100%; height: auto; overflow-x: auto; }
   .titlebar__actions:empty { display: none; }
+  .titlebar__actions { flex: 0 0 auto; }
   .titlebar__actions:not(:empty) { padding: 4px 8px; min-height: 40px; }
   .titlebar__btn { width: 32px; }
   .titlebar__right { gap: 2px; }
