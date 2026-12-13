@@ -158,4 +158,27 @@ public final class InbuiltOverlayManager {
 
     public void openPojavControlsEditor() {
     }
+    public boolean handleMouseEvent(MotionEvent event) {
+        if (event == null) return false;
+        return CopperPanelBridge.INSTANCE.dispatchMouseToMods(event.getButtonState(), true);
+    }
+
+    /** LL 里用具体 overlay 对象做 HUD 选中；兼容层只记录尺寸，不持有 LL 的控件类型。 */
+    public void selectHudEditorOverlay(Object overlay) {
+    }
+
+    public void selectHudEditorDisplay(String modId) {
+    }
+
+    public void resetAllPositionsToCenter() {
+    }
+
+    public void refreshRuntimeVisibility() {
+    }
+
+    public void tick() {
+    }
+
+    public void setActivityActive(boolean active) {
+    }
 }
