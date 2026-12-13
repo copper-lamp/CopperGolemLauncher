@@ -25,6 +25,7 @@ import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import com.microsoft.xal.browser.GameRedirectBridge
+import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
 import com.mojang.minecraftpe.MainActivity
 import java.io.File
 
@@ -80,6 +81,14 @@ class CopperGameActivity : MainActivity() {
         // JNI 上没被清掉，CheckJNI 直接 abort 整个 :game 进程。
         // 这里在父类初始化之前显式初始化，确保原生第一次调用前已完成。
         CopperPlayGames.initialize(this)
+        // 部分模组反射查找 LL 的 InbuiltOverlayManager 来创建 HUD UI；
+        // 缺失时它们退回 native-only 模式，UI 完全不出现。这里提供兼容实现，
+        // 展示统一交给铜傀儡自己的 C++ 面板。
+        try {
+            InbuiltOverlayManager.attach(this, true)
+        } catch (error: Throwable) {
+            CopperGameLifecycleLog.record(this, "overlay-compat-failed", error.javaClass.simpleName)
+        }
         // 与 LL 一致：在父类 onCreate 之前启用已加载模组并初始化游戏钩子。
         // 放在准备阶段会因原生运行时未就绪而挂不上钩子，按键注册不出来。
         try {
