@@ -188,7 +188,11 @@ async function loadMods() {
     }
     const result = await homeModsList(name);
     if (name !== props.selectedName) return;
-    mods.value = result.mods;
+    // 与模组管理页同一口径：安卓上 `preload-native` 属于原生模块，
+    // 不能出现在「模组」卡片里，否则两边列表对不上。
+    mods.value = isAndroid.value
+      ? result.mods.filter((mod) => mod.mod_type !== "preload-native")
+      : result.mods;
   } catch {
     if (name !== props.selectedName) return;
     modsError.value = true;

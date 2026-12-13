@@ -470,17 +470,30 @@ button.titlebar__crumb:hover {
 }
 @media (max-width: 1050px) {
   /*
-   * 动作行只在真的挂了控件时才换行：空容器不占第二行高度，
-   * 否则安卓/窄屏顶部的“一半空白”就是这么来的。
+   * 固定高度，绝不由内容撑开：:has() 在旧 WebView 上不生效，
+   * 之前依赖它“有空动作区才换行”，结果仍是多出一截空白。
+   * 动作行改为横向滚动、与主行同高，不再换行占第二行。
    */
-  .titlebar { flex-wrap: nowrap; height: var(--copper-titlebar-h); min-height: 0; }
-  .titlebar:has(.titlebar__actions:not(:empty)) { flex-wrap: wrap; height: auto; min-height: var(--copper-titlebar-h); }
+  .titlebar {
+    flex-wrap: nowrap;
+    height: var(--copper-titlebar-h);
+    min-height: var(--copper-titlebar-h);
+    max-height: var(--copper-titlebar-h);
+    overflow: hidden;
+  }
   .titlebar__left, .titlebar__right { height: var(--copper-titlebar-h); }
   .titlebar__left { min-width: 90px; }
-  .titlebar__actions { order: 10; width: 100%; height: auto; overflow-x: auto; }
+  /* 动作行留在同一行内横向滚动，不再换行、不再撑高标题栏。 */
+  .titlebar__actions {
+    order: 10;
+    flex: 0 1 auto;
+    height: var(--copper-titlebar-h);
+    min-height: 0;
+    padding: 0 var(--copper-space-2);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
   .titlebar__actions:empty { display: none; }
-  .titlebar__actions { flex: 0 0 auto; }
-  .titlebar__actions:not(:empty) { padding: 4px 8px; min-height: 40px; }
   .titlebar__btn { width: 32px; }
   .titlebar__right { gap: 2px; }
 }
