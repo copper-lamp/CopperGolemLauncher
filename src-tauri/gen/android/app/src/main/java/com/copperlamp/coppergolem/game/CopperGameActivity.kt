@@ -82,21 +82,33 @@ class CopperGameActivity : MainActivity() {
         // JNI 上没被清掉，CheckJNI 直接 abort 整个 :game 进程。
         // 这里在父类初始化之前显式初始化，确保原生第一次调用前已完成。
         CopperPlayGames.initialize(this)
-        // 部分模组反射查找 LL 的 InbuiltOverlayManager 来创建 HUD UI；
-        // 缺失时它们退回 native-only 模式，UI 完全不出现。这里提供兼容实现，
-        // 展示统一交给铜傀儡自己的 C++ 面板。
-        try {
-            InbuiltOverlayManager.attach(this, true)
-        } catch (error: Throwable) {
-            CopperGameLifecycleLog.record(this, "overlay-compat-failed", error.javaClass.simpleName)
-        }
-        // 与 LL 一致：在父类 onCreate 之前启用已加载模组并初始化游戏钩子。
-        // 放在准备阶段会因原生运行时未就绪而挂不上钩子，按键注册不出来。
-        try {
-            CopperPreloaderBridge.enableLoadedMods()
-            CopperGameLifecycleLog.record(this, "native-mods-enabled")
-        } catch (error: Throwable) {
-            CopperGameLifecycleLog.record(this, "native-mods-enable-failed", error.javaClass.simpleName)
+        // 兼容层与模组启用**只对装了原生模组的实例**执行。
+        //
+        // [CopperPreloaderBridge.enableLoadedMods] 除了启用模组，还会让 preloader 给
+        // 游戏引擎装运行时钩子（`pl::runtime::InitGameHooks`）。没有模组的纯原版实例
+        // （例如 1.26.70）根本不需要这些钩子，此前无条件调用会把 preloader 强行拉进
+        // :game 进程、在 `super.onCreate` 之前改写引擎，导致原版能启动的版本经本启动器
+        // 启动时崩溃。这里以「准备阶段是否真的装入过模组」为准，空实例直接跳过。
+        val hasNativeMods = CopperPreloaderBridge.hasLoadedMods()
+        if (hasNativeMods) {
+            // 部分模组反射查找 LL 的 InbuiltOverlayManager 来创建 HUD UI；
+            // 缺失时它们退回 native-only 模式，UI 完全不出现。这里提供兼容实现，
+            // 展示统一交给铜傀儡自己的 C++ 面板。
+            try {
+                InbuiltOverlayManager.attach(this, true)
+            } catch (error: Throwable) {
+                CopperGameLifecycleLog.record(this, "overlay-compat-failed", error.javaClass.simpleName)
+            }
+            // 与 LL 一致：在父类 onCreate 之前启用已加载模组并初始化游戏钩子。
+            // 放在准备阶段会因原生运行时未就绪而挂不上钩子，按键注册不出来。
+            try {
+                CopperPreloaderBridge.enableLoadedMods()
+                CopperGameLifecycleLog.record(this, "native-mods-enabled")
+            } catch (error: Throwable) {
+                CopperGameLifecycleLog.record(this, "native-mods-enable-failed", error.javaClass.simpleName)
+            }
+        } else {
+            CopperGameLifecycleLog.record(this, "native-mods-skipped", "no-native-mods")
         }
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
