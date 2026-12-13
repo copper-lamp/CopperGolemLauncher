@@ -146,16 +146,19 @@ fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn android_activation_uri(target: &QuickPlayTarget) -> Result<String, KernelError> {
     match target {
+        // 存档：Android 只认自己的 connect 深链，`minecraft://?load=` 是桌面写法，
+        // 透传到 Android 会被静默忽略（4c2ef18 修过，别改回去）。
         QuickPlayTarget::Singleplayer(level_id) => {
             let level_id = level_id.trim();
             if level_id.is_empty() || level_id.chars().any(|c| c.is_control()) {
                 return Err(KernelError::InvalidArgument("世界标识符无效".into()));
             }
             Ok(format!(
-                "minecraft://?load={}",
+                "minecraft://connect/?localLevelId={}",
                 percent_encode_uri_component(level_id)
             ))
         }
+        // 服务器：走官方 `connect?serverUrl=`（无斜杠），与存档的写法刻意分开。
         QuickPlayTarget::Multiplayer(server) => {
             let (address, port) = server.rsplit_once(':').ok_or_else(|| KernelError::InvalidArgument("服务器地址无效".into()))?;
             let port = port.parse::<u16>().map_err(|_| KernelError::InvalidArgument("服务器端口无效".into()))?;
