@@ -363,5 +363,6 @@
       "verify": "核对安装结果",
       "done": "完成"
     }
-  }
+  },
+  "versionCompatible": "适配版本"
 }

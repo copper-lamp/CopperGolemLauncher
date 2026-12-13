@@ -89,6 +89,11 @@ const { t } = useI18n();
 const router = useRouter();
 const settings = useSettings();
 const { isAndroid } = usePlatform();
+/** 当前实例版本：用于「适配版本」标签，只在能取到时才显示该标签。 */
+const currentInstanceVersion = computed(() => settings.get<string>("launch.default_version", "").trim());
+/** 是否已按「适配版本」过滤：不写入 gameVersion，避免与具体版本 chip 混淆。 */
+const onlyCompatible = ref(false);
+watch(currentInstanceVersion, (v) => { if (!v) onlyCompatible.value = false; });
 const { isMobile: drawerMode } = usePlatform();
 const filtersOpen = ref(false);
 watch(drawerMode, () => { filtersOpen.value = false; });
@@ -294,7 +299,7 @@ async function fetchPage() {
       source: source.value || undefined,
       contentType: contentType.value || undefined,
       search: searchInput.value.trim() || undefined,
-      gameVersion: gameVersion.value || undefined,
+      gameVersion: onlyCompatible.value && currentInstanceVersion.value ? currentInstanceVersion.value : gameVersion.value || undefined,
       tag: tag.value || undefined,
       sort: sort.value,
       page: page.value,
@@ -476,7 +481,14 @@ watch(isAndroid, (android) => {
 });
 
 // 光影的标签是另一套（Realistic / Fantasy / Vanilla），换类型必须重取词表。
-watch(contentType, () => void loadTags());
+watch(contentType, (value) => {
+  // 安卓模组优先展示与当前实例版本兼容的条目；其它类型保持用户选择。
+  if (isAndroid.value && value === "ll_mod" && currentInstanceVersion.value) {
+    onlyCompatible.value = true;
+    gameVersion.value = "";
+  }
+  void loadTags();
+});
 
 // 内容类型换了就是换了一套游戏版本表（光影走 Java 版），旧版本号在新表里必然
 // 不存在，先清掉选中值再重拉，否则会带着一个筛不出任何内容的版本号发请求。
@@ -725,18 +737,29 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
               </div>
               <div v-else class="filter-group__chips">
                 <button
-                  :class="['chip', { 'chip--active': gameVersion === '' }]"
-                  @click="gameVersion = ''"
+                  :class="['chip', { 'chip--active': gameVersion === '' && !onlyCompatible }]"
+                  @click="gameVersion = ''; onlyCompatible = false"
                 >
                   {{ t(MB_KEY + ".versionAll") }}
+                </button>
+                <!--
+                  「适配版本」= 当前实例版本。选中时直接用该版本过滤，
+                  与下面具体版本 chip 互斥，避免出现两个同时高亮。
+                -->
+                <button
+                  v-if="currentInstanceVersion"
+                  :class="['chip', { 'chip--active': onlyCompatible }]"
+                  @click="onlyCompatible = true; gameVersion = ''"
+                >
+                  {{ t(MB_KEY + ".versionCompatible") }}
                 </button>
                 <template v-for="group in visibleVersionGroups" :key="group.line">
                   <span class="filter-group__line">{{ group.label }}</span>
                   <button
                     v-for="v in group.versions"
                     :key="v"
-                    :class="['chip', { 'chip--active': gameVersion === v }]"
-                    @click="gameVersion = v"
+                    :class="['chip', { 'chip--active': gameVersion === v && !onlyCompatible }]"
+                    @click="gameVersion = v; onlyCompatible = false"
                   >
                     {{ v }}
                   </button>
@@ -1155,8 +1178,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--copper-space-3);
-  padding: var(--copper-space-3);
+  /* 抽屉空间紧：组间距与内边距各收一档，胶囊区不再显得空旷。 */
+  gap: var(--copper-space-2);
+  padding: var(--copper-space-2) var(--copper-space-3);
   border-radius: var(--copper-radius-card);
   background: var(--copper-surface);
   box-shadow: var(--copper-shadow-card);
@@ -1219,8 +1243,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 .chip {
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border: none;
   border-radius: var(--copper-radius-full);
   background: var(--copper-surface-2);

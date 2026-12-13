@@ -363,5 +363,6 @@
       "verify": "Verifying",
       "done": "Done"
     }
-  }
+  },
+  "versionCompatible": "Compatible"
 }
