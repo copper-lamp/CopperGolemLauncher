@@ -112,9 +112,15 @@ class CopperGameActivity : MainActivity() {
         }
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            // 这里只设置窗口属性。父类初始化之前 DecorView 尚未创建，任何
+            // `window.insetsController` / `window.decorView` 访问都会抛
+            // `NullPointerException: … DecorView.getWindowInsetsController() …`，
+            // 结果是启动即走 failLaunch（1.26.62 与 1.26.70 都栽在这里）。
             applyFullscreenSurface()
             trace.mark("开始游戏父类初始化")
             super.onCreate(null)
+            // 父类 onCreate 之后 DecorView 才存在，系统栏与 insets 相关设置放这里。
+            applyImmersiveBars()
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
             initializePanel()
         } catch (error: Exception) {
@@ -146,6 +152,17 @@ class CopperGameActivity : MainActivity() {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
+    }
+
+    /**
+     * 隐掉系统栏，让游戏表面真正铺满屏幕。
+     *
+     * **必须**在 `super.onCreate(null)` 之后调用：`window.insetsController` 与
+     * `window.decorView` 都依赖父类创建的 DecorView，在父类初始化之前访问会抛
+     * `NullPointerException: … getWindowInsetsController() on a null object reference`，
+     * 游戏会在进入 `super.onCreate` 之前就 `launch_failed`。
+     */
+    private fun applyImmersiveBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
             window.insetsController?.let { controller ->
@@ -261,6 +278,7 @@ class CopperGameActivity : MainActivity() {
         if (hasFocus) {
             // 部分设备在授权或切回前台后会重建系统栏，重新铺一次刘海区域。
             applyFullscreenSurface()
+            applyImmersiveBars()
             reportPanelMetrics()
         }
     }
