@@ -163,7 +163,7 @@ data class CopperGameInstance(
             "模组 ${moduleDir.name} 的 entry 非法或不在模组目录内: $entry"
         }
         val manifestName = manifest.optString("name").trim()
-        return NativeModule(canonicalModule, entry, minecraftVersions)
+        return NativeModule(canonicalModule, entry, minecraftVersions, manifestName)
     }
 
     /**
