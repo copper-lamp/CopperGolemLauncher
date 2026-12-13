@@ -110,9 +110,11 @@ data class CopperGameInstance(
                 listener.onLog("模组 ${module.dir.name} 加载异常，已跳过: ${error.message}")
             }
         }
-        CopperPreloaderBridge.enableLoadedMods()
+        // 只加载、不在这里启用：InitGameHooks 需要游戏原生运行时已就绪，
+        // 在准备阶段调用会让钩子挂不上，模组注册的按键一个都显示不出来。
+        // 启用改到 CopperGameActivity 的 super.onCreate 之前（与 LL 一致）。
         Log.i("CopperNativeMods", "handoff version=$versionCode accepted=$loaded candidates=${compatible.size}")
-        listener.onLog("原生模组已启用")
+        listener.onLog("原生模组已加载，进入游戏后启用")
     }
 
     private data class NativeModule(

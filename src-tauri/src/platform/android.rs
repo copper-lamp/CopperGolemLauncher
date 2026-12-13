@@ -125,7 +125,7 @@ pub fn minecraft_connect_uri(address: &str, port: u16) -> Result<String, KernelE
         return Err(KernelError::InvalidArgument("服务器端口无效".into()));
     }
     Ok(format!(
-        "minecraft://connect/?serverUrl={}&serverPort={port}",
+        "minecraft://connect?serverUrl={}&serverPort={port}",
         encode_uri_query_component(address)
     ))
 }
@@ -575,11 +575,11 @@ mod tests {
     fn minecraft_connect_uri_encodes_host_and_rejects_invalid_input() {
         assert_eq!(
             minecraft_connect_uri("play.example.com", 19132).unwrap(),
-            "minecraft://connect/?serverUrl=play.example.com&serverPort=19132"
+            "minecraft://connect?serverUrl=play.example.com&serverPort=19132"
         );
         assert_eq!(
             minecraft_connect_uri("2001:db8::1", 19132).unwrap(),
-            "minecraft://connect/?serverUrl=2001%3Adb8%3A%3A1&serverPort=19132"
+            "minecraft://connect?serverUrl=2001%3Adb8%3A%3A1&serverPort=19132"
         );
         assert!(minecraft_connect_uri("play example.com", 19132).is_err());
         assert!(minecraft_connect_uri("play.example.com", 0).is_err());

@@ -80,6 +80,14 @@ class CopperGameActivity : MainActivity() {
         // JNI 上没被清掉，CheckJNI 直接 abort 整个 :game 进程。
         // 这里在父类初始化之前显式初始化，确保原生第一次调用前已完成。
         CopperPlayGames.initialize(this)
+        // 与 LL 一致：在父类 onCreate 之前启用已加载模组并初始化游戏钩子。
+        // 放在准备阶段会因原生运行时未就绪而挂不上钩子，按键注册不出来。
+        try {
+            CopperPreloaderBridge.enableLoadedMods()
+            CopperGameLifecycleLog.record(this, "native-mods-enabled")
+        } catch (error: Throwable) {
+            CopperGameLifecycleLog.record(this, "native-mods-enable-failed", error.javaClass.simpleName)
+        }
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             trace.mark("开始游戏父类初始化")

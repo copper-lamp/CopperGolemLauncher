@@ -139,10 +139,10 @@ fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
 ///
 /// Android 游戏 Activity 只消费自己的 `connect` 深链，`minecraft://?load=`
 /// 是桌面 GDK 激活参数的写法，透传到 Android 后会被静默忽略。因此世界改用
-/// `minecraft://connect/?localLevelId=<level id>`（level id 即
+/// `minecraft://connect?localLevelId=<level id>`（level id 即
 /// `minecraftWorlds` 下的目录名，必须按查询组件编码），与 LeviLaunchroid
 /// 快速启动使用的 `connect` 参数族一致；服务器沿用
-/// `minecraft://connect/?serverUrl=..&serverPort=..`。
+/// `minecraft://connect?serverUrl=..&serverPort=..`（官方深链写法，不带斜杠）。
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn android_activation_uri(target: &QuickPlayTarget) -> Result<String, KernelError> {
     match target {
@@ -152,7 +152,7 @@ fn android_activation_uri(target: &QuickPlayTarget) -> Result<String, KernelErro
                 return Err(KernelError::InvalidArgument("世界标识符无效".into()));
             }
             Ok(format!(
-                "minecraft://connect/?localLevelId={}",
+                "minecraft://connect?localLevelId={}",
                 percent_encode_uri_component(level_id)
             ))
         }
@@ -652,15 +652,15 @@ mod quick_play_tests {
         // Android 走游戏自己的 connect 深链，世界用 level id（世界目录名）。
         assert_eq!(
             android_activation_uri(&QuickPlayTarget::Singleplayer("-90wbxtcYxg=".into())).unwrap(),
-            "minecraft://connect/?localLevelId=-90wbxtcYxg%3D"
+            "minecraft://connect?localLevelId=-90wbxtcYxg%3D"
         );
         assert_eq!(
             android_activation_uri(&QuickPlayTarget::Singleplayer("空岛世界".into())).unwrap(),
-            "minecraft://connect/?localLevelId=%E7%A9%BA%E5%B2%9B%E4%B8%96%E7%95%8C"
+            "minecraft://connect?localLevelId=%E7%A9%BA%E5%B2%9B%E4%B8%96%E7%95%8C"
         );
         assert_eq!(
             android_activation_uri(&QuickPlayTarget::Multiplayer("play.example.com:19132".into())).unwrap(),
-            "minecraft://connect/?serverUrl=play.example.com&serverPort=19132"
+            "minecraft://connect?serverUrl=play.example.com&serverPort=19132"
         );
         assert!(android_activation_uri(&QuickPlayTarget::Singleplayer("  ".into())).is_err());
         assert!(android_activation_uri(&QuickPlayTarget::Multiplayer("host-without-port".into())).is_err());
