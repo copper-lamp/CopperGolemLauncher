@@ -151,7 +151,7 @@
       "github_proxy_custom_added": "已添加自定义节点",
       "github_proxy_custom_removed": "已移除自定义节点",
       "android_safe_compensation": "Android 左侧安全区补偿",
-      "android_safe_compensation_hint": "减少刘海或圆角屏幕造成的额外留白，范围 0–20 像素。",
+      "android_safe_compensation_hint": "减少刘海或圆角屏幕造成的额外留白，范围 0–50 像素。",
       "theme_mode": "外观",
       "theme_mode_dark": "深色",
       "theme_mode_light": "浅色",

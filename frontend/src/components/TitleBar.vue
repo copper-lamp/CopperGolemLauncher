@@ -300,6 +300,10 @@ function close() {
 
 <style scoped>
 .titlebar {
+  position: relative;
+  /* 浮层（搜索 / 账号）属于标题栏，必须画在页面内容之上；层级放在这里，
+     子元素里的 z-index 只需与同层其它浮层比较。 */
+  z-index: 30;
   display: flex;
   align-items: center;
   height: var(--copper-titlebar-h);
@@ -479,7 +483,9 @@ button.titlebar__crumb:hover {
     height: var(--copper-titlebar-h);
     min-height: var(--copper-titlebar-h);
     max-height: var(--copper-titlebar-h);
-    overflow: hidden;
+    /* 不能 overflow:hidden：它会把搜索与账号面板裁在标题栏内，
+       表现为面板“被界面挡住”。横向滚动交给动作区自己处理。 */
+    overflow: visible;
   }
   .titlebar__left, .titlebar__right { height: var(--copper-titlebar-h); }
   .titlebar__left { min-width: 90px; }
@@ -575,7 +581,7 @@ button.titlebar__crumb:hover {
 .titlebar__search { position: relative; }
 .titlebar__search-popover {
   position: absolute;
-  z-index: 100;
+  z-index: 120;
   top: calc(100% + 10px);
   right: 0;
   width: min(360px, calc(100vw - 24px));

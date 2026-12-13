@@ -14,12 +14,14 @@ const snapshot = ref<Record<string, JsonValue>>({});
 const loaded = ref(false);
 
 const ANDROID_SAFE_COMPENSATION_KEY = "ui.androidSafeCompensation";
+const ANDROID_SAFE_COMPENSATION_MIN = 0;
+const ANDROID_SAFE_COMPENSATION_MAX = 50;
 const ANDROID_SAFE_COMPENSATION_DEFAULT = 20;
 
 function clampAndroidSafeCompensation(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   return Number.isFinite(numeric)
-    ? Math.min(20, Math.max(0, Math.round(numeric)))
+    ? Math.min(ANDROID_SAFE_COMPENSATION_MAX, Math.max(ANDROID_SAFE_COMPENSATION_MIN, Math.round(numeric)))
     : ANDROID_SAFE_COMPENSATION_DEFAULT;
 }
 

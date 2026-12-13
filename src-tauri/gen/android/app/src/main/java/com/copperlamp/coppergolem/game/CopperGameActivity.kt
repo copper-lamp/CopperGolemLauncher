@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -99,6 +100,7 @@ class CopperGameActivity : MainActivity() {
         }
         try {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            applyFullscreenSurface()
             trace.mark("开始游戏父类初始化")
             super.onCreate(null)
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
@@ -108,6 +110,46 @@ class CopperGameActivity : MainActivity() {
         } catch (error: LinkageError) {
             failLaunch(error)
         }
+    }
+
+    /**
+     * 让游戏表面绘制进刘海 / 挖孔区域。
+     *
+     * 原版是整屏绘制，刘海那一条同样显示游戏画面。铜傀儡的游戏 Activity 此前
+     * 只继承了主题里的 shortEdges 声明，Android 12 起系统仍可能把窗口收进安全区，
+     * 于是刘海位置露出窗口底色（黑色）。这里显式声明绘制进短边、关闭系统栏适配，
+     * 再把系统栏隐掉，游戏 surface 才会铺到屏幕边缘；面板自己的安全区由
+     * [reportPanelMetrics] 读到的 insets 另行避让，不受影响。
+     */
+    private fun applyFullscreenSurface() {
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let { controller ->
+                controller.systemBarsBehavior =
+                    android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
 
     private fun failLaunch(error: Throwable): Nothing {
@@ -205,6 +247,8 @@ class CopperGameActivity : MainActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            // 部分设备在授权或切回前台后会重建系统栏，重新铺一次刘海区域。
+            applyFullscreenSurface()
             reportPanelMetrics()
         }
     }

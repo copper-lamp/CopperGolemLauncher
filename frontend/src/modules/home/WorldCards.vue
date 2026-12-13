@@ -247,6 +247,7 @@ let pressStartX = 0;
 let pressStartY = 0;
 let pressEvent: PointerEvent | null = null;
 let longPressTriggered = false;
+let touchGuardAttached = false;
 /** 长按或拖拽结束后，浏览器补发的 click 不能改变展开状态。 */
 let suppressClickUntil = 0;
 
@@ -264,6 +265,30 @@ function clearPressTimer() {
   pressTimer = 0;
 }
 
+/**
+ * 长按成立后阻断触摸滚动。
+ *
+ * 手指按住卡片时，浏览器仍把这一串触摸当作潜在滚动：一旦判定为滚动就发出
+ * pointercancel，拖拽会话当场结束，手感就是「长按刚拎起来就松手了」。
+ * 这里在长按成立的那一帧挂上非 passive 的 touchmove 并 preventDefault，
+ * 浏览器不再接管手势，卡片才能真正跟手移动；松手或取消时立刻摘掉。
+ */
+function blockTouchScroll(event: TouchEvent) {
+  if (longPressTriggered && event.cancelable) event.preventDefault();
+}
+
+function attachTouchGuard() {
+  if (touchGuardAttached) return;
+  window.addEventListener("touchmove", blockTouchScroll, { passive: false });
+  touchGuardAttached = true;
+}
+
+function detachTouchGuard() {
+  if (!touchGuardAttached) return;
+  window.removeEventListener("touchmove", blockTouchScroll);
+  touchGuardAttached = false;
+}
+
 function releasePressListeners() {
   window.removeEventListener("pointermove", onPressMove);
   window.removeEventListener("pointerup", onPressEnd);
@@ -277,6 +302,7 @@ function onPressMove(event: PointerEvent) {
   if (moved <= LONG_PRESS_TOLERANCE) return;
   clearPressTimer();
   releasePressListeners();
+  detachTouchGuard();
   pressEvent = null;
   pressEntryId = null;
   pressPointerId = -1;
@@ -286,6 +312,7 @@ function onPressEnd(event: PointerEvent) {
   if (event.pointerId !== pressPointerId) return;
   clearPressTimer();
   releasePressListeners();
+  detachTouchGuard();
   if (longPressTriggered) {
     // 长按本身不是点击：松手后的 click 不能切换展开状态。
     suppressClickUntil = performance.now() + 500;
@@ -325,6 +352,8 @@ function onCardPointerDown(entry: DashboardEntry, event: PointerEvent) {
     longPressTriggered = true;
     holdingId.value = entry.id;
     suppressClickUntil = performance.now() + 1200;
+    // 必须在启动拖拽前挂上：晚一帧浏览器就可能已经接管手势。
+    attachTouchGuard();
     dragControlsFor(entry.id).start(pressEvent, { snapToCursor: true });
   }, LONG_PRESS_MS);
 }
@@ -348,7 +377,7 @@ const itemLayout = computed<true | undefined>(() =>
 );
 
 function startDrag() {
-  holdingId.value = null;
+  // 按住状态保留到松手：这里清掉会让触摸滚动守卫和按住反馈提前消失。
   dragGuardUntil = performance.now() + 500;
   suppressClickUntil = performance.now() + 500;
   menuFor.value = null;
@@ -360,6 +389,7 @@ function endDrag() {
   dragGuardUntil = performance.now() + 500;
   suppressClickUntil = performance.now() + 500;
   holdingId.value = null;
+  detachTouchGuard();
   menuFor.value = null;
   window.clearTimeout(layoutTimer);
   // 换位回弹是弹簧，留够落位时间再关掉 layout。
@@ -437,6 +467,7 @@ onUnmounted(() => {
   // 长按计时器与 window 监听不随组件卸载自动消失，必须显式收尾。
   clearPressTimer();
   releasePressListeners();
+  detachTouchGuard();
   pressEvent = null;
   pressEntryId = null;
   pressPointerId = -1;
@@ -619,6 +650,8 @@ onUnmounted(() => {
 .world {
   position: relative;
   display: block;
+  /* 卡片本身仍是纵向列表项：横向拖动留给页面滚动，纵向长按后才接管。 */
+  touch-action: pan-y;
   height: var(--wc-row-h);
   border-radius: var(--copper-radius-md);
   background: transparent;
@@ -651,6 +684,7 @@ onUnmounted(() => {
 .world--holding {
   background: var(--copper-hover);
   cursor: grabbing;
+  touch-action: none;
 }
 
 .world--holding .world__grip {
@@ -659,6 +693,7 @@ onUnmounted(() => {
 }
 
 .world--open {
+  /* 预览图是 16:9，卡片高度与之相同：桌面与手机用同一比例。 */
   height: var(--wc-open-h);
   border-radius: var(--copper-radius-card);
   background: var(--copper-surface-2);
@@ -1020,7 +1055,18 @@ onUnmounted(() => {
   }
 }
 
-/* 窄容器：展开卡降高，标题与按钮收紧，避免撑破单列布局。 */
+/*
+ * 展开卡严格按 16:9：以列表宽度（容器内联尺寸）为基准算高度，
+ * 与 .world__image 的 object-fit: cover 对齐，预览图不会被裁切。
+ * 不支持容器查询单位的旧 WebView 继续用上面的固定高度兜底。
+ */
+@supports (width: 1cqw) {
+  .world--open {
+    height: calc(100cqw * 9 / 16);
+  }
+}
+
+/* 窄容器：标题与按钮收紧，避免撑破单列布局。 */
 @container (max-width: 760px) {
   .world {
     --wc-open-h: 220px;

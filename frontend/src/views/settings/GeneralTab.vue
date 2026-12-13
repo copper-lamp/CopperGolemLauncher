@@ -201,7 +201,7 @@ onMounted(loadLlmModels);
           <input
             type="range"
             min="0"
-            max="20"
+            max="50"
             step="1"
             :value="androidSafeCompensation"
             :aria-label="t('settings.general.android_safe_compensation')"
