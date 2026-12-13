@@ -99,7 +99,10 @@ data class CopperGameInstance(
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
             try {
                 System.load(cachedLibrary.absolutePath)
-                if (!CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, module.dir.absolutePath)) {
+                // 传给 preloader 的必须是「目录名 == 模组自报 ID」的目录：
+                // 它用目录名当 modId，与模组注册的 mod_id 严格比对。
+                val modRoot = moduleRootForPreloader(module, cacheRoot)
+                if (!CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, modRoot.absolutePath)) {
                     Log.w("CopperNativeMods", "load index=$index rejectedByPreloader")
                     listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
                 } else {
@@ -121,7 +124,13 @@ data class CopperGameInstance(
         val dir: File,
         val entry: String,
         /** Raw `minecraft_versions` declaration, empty when the mod is universal. */
-        val minecraftVersions: String
+        val minecraftVersions: String,
+        /**
+         * 清单里的 `name`。preloader 把**目录名**当模组 ID，而模组在运行时
+         * 用这个 name 注册 HUD 模块/按键；两者不一致（LeviCursor vs levicursor）
+         * 会被判为「不属于该模组」并整块丢弃，用户看到的就是一个按键都没有。
+         */
+        val manifestName: String
     )
 
     private fun readNativeModule(moduleDir: File): NativeModule? {
@@ -153,6 +162,7 @@ data class CopperGameInstance(
         require(canonicalEntry.path.startsWith(modulePath) && canonicalEntry.isFile) {
             "模组 ${moduleDir.name} 的 entry 非法或不在模组目录内: $entry"
         }
+        val manifestName = manifest.optString("name").trim()
         return NativeModule(canonicalModule, entry, minecraftVersions)
     }
 
@@ -194,6 +204,23 @@ data class CopperGameInstance(
         return cachedEntry
     }
 
+    /**
+     * 给 preloader 用的模组根目录：目录名必须是模组自报的 `name`。
+     *
+     * 市场按 `owner-repo` 命名目录，模组内部却用清单 `name` 注册模块与按键；
+     * preloader 拿目录名当 modId 严格比对，不一致就把整块注册丢弃。这里复制
+     * 一份清单与入口到 `name` 目录下，保证两边一致；名字已经相同就直接用原目录。
+     */
+    private fun moduleRootForPreloader(module: NativeModule, cacheRoot: File): File {
+        val wanted = module.manifestName.ifEmpty { module.dir.name }
+        if (wanted == module.dir.name) return module.dir
+        val root = File(cacheRoot, "roots/$wanted")
+        if (root.exists()) root.deleteRecursively()
+        check(root.mkdirs()) { "无法创建原生模组根目录: ${root.absolutePath}" }
+        copyModuleTree(module.dir, module.dir, root)
+        return root
+    }
+
     private fun copySharedObjects(moduleDir: File, current: File, targetDir: File) {
         val children = current.listFiles() ?: throw IOException("无法读取模组目录: ${current.absolutePath}")
         for (child in children) {
@@ -208,6 +235,23 @@ data class CopperGameInstance(
             target.parentFile?.mkdirs()
             child.copyTo(target, overwrite = true)
             target.setReadOnly()
+        }
+    }
+
+    /** 复制模组目录的全部普通文件（含清单、图标、资源），保留相对路径。 */
+    private fun copyModuleTree(moduleDir: File, current: File, targetDir: File) {
+        val children = current.listFiles() ?: throw IOException("无法读取模组目录: ${current.absolutePath}")
+        for (child in children) {
+            requireNotSymlink(child, "模组文件 ${child.name}")
+            val relative = child.relativeTo(moduleDir)
+            if (child.isDirectory) {
+                copyModuleTree(moduleDir, child, targetDir)
+                continue
+            }
+            if (!child.isFile) continue
+            val target = File(targetDir, relative.path)
+            target.parentFile?.mkdirs()
+            child.copyTo(target, overwrite = true)
         }
     }
 
