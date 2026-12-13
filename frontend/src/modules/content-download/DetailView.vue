@@ -354,11 +354,20 @@ function compareBranch(a: string, b: string): number {
 }
 
 /** 版本树：顶层是版本号前两段，叶子是该分支下的全部文件。 */
+/** 安卓原生模组（安卓目录来源）：详情只显示适配当前实例的版本。 */
+const isAndroidLl = computed(() => detail.value?.item.contentType === "ll_mod");
+
 const versionTree = computed<{ branch: string; files: ContentFile[] }[]>(() => {
   const d = detail.value;
   if (!d) return [];
   const map = new Map<string, ContentFile[]>();
-  for (const file of d.files) {
+  // 安卓原生模组：只列与当前实例版本兼容的版本，做到「能看见就一定能用」。
+  // 未声明版本的文件按兼容处理，与后端判断一致。
+  const target = settings.get<string>("launch.default_version", "").trim();
+  const files = isAndroidLl.value && target
+    ? d.files.filter((file) => !file.gameVersions.length || file.gameVersions.includes(target))
+    : d.files;
+  for (const file of files) {
     // LIP package versions describe the mod, not Minecraft. One file may support
     // several game versions; expose it under each authoritative target.
     const keys = isLip.value
