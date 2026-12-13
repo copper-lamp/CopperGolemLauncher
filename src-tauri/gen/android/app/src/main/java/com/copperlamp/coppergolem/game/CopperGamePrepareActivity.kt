@@ -488,7 +488,12 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
         executor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
-        if (ownsProcess && !enteringGame) CopperGameProcess.retire(this)
+        // 游戏已经交接出去时，这个进程归游戏所有：准备页销毁绝不能退出它。
+        // 原来只守 enteringGame，一旦 enterGame 在 startActivity 之后被打断（例如
+        // 准备页被系统先销毁），这里就会把刚 resume 的游戏进程一起 exitProcess(0)，
+        // 表现为「进入游戏立刻闪退」，且与游戏版本无关。
+        val handedOff = enteringGame || CopperGameSession.activeToken() != null
+        if (ownsProcess && !handedOff) CopperGameProcess.retire(this)
     }
 
     private fun hideSystemUi() {
