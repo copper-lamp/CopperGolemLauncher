@@ -128,7 +128,7 @@ fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
                 return Err(KernelError::InvalidArgument("服务器目标无效".into()));
             }
             Ok(format!(
-                "minecraft://connect/?serverUrl={}&serverPort={port}",
+                "minecraft://connect?serverUrl={}&serverPort={port}",
                 percent_encode_uri_component(host)
             ))
         }
@@ -142,7 +142,7 @@ fn quick_play_arg(target: &QuickPlayTarget) -> Result<String, KernelError> {
 /// `minecraft://connect/?localLevelId=<level id>`（level id 即
 /// `minecraftWorlds` 下的目录名，必须按查询组件编码），与 LeviLaunchroid
 /// 快速启动使用的 `connect` 参数族一致；服务器沿用
-/// `minecraft://connect/?serverUrl=..&serverPort=..`。
+/// `minecraft://connect?serverUrl=..&serverPort=..`（服务器走官方无斜杠写法）。
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn android_activation_uri(target: &QuickPlayTarget) -> Result<String, KernelError> {
     match target {
@@ -660,7 +660,7 @@ mod quick_play_tests {
         );
         assert_eq!(
             android_activation_uri(&QuickPlayTarget::Multiplayer("play.example.com:19132".into())).unwrap(),
-            "minecraft://connect/?serverUrl=play.example.com&serverPort=19132"
+            "minecraft://connect?serverUrl=play.example.com&serverPort=19132"
         );
         assert!(android_activation_uri(&QuickPlayTarget::Singleplayer("  ".into())).is_err());
         assert!(android_activation_uri(&QuickPlayTarget::Multiplayer("host-without-port".into())).is_err());
@@ -671,12 +671,12 @@ mod quick_play_tests {
         let target = quick_play_server_target("play.example.com", 19132).unwrap();
         assert_eq!(
             quick_play_arg(&QuickPlayTarget::Multiplayer(target)).unwrap(),
-            "minecraft://connect/?serverUrl=play.example.com&serverPort=19132"
+            "minecraft://connect?serverUrl=play.example.com&serverPort=19132"
         );
         let target = quick_play_server_target("2001:db8::1", 19132).unwrap();
         assert_eq!(
             quick_play_arg(&QuickPlayTarget::Multiplayer(target)).unwrap(),
-            "minecraft://connect/?serverUrl=2001%3Adb8%3A%3A1&serverPort=19132"
+            "minecraft://connect?serverUrl=2001%3Adb8%3A%3A1&serverPort=19132"
         );
     }
 
