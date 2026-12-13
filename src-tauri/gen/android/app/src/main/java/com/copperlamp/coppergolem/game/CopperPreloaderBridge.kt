@@ -1,5 +1,8 @@
 package com.copperlamp.coppergolem.game
 
+import android.util.Log
+import java.io.File
+
 /**
  * JNI surface for the in-process Android preloader.
  *
@@ -10,6 +13,7 @@ package com.copperlamp.coppergolem.game
  */
 object CopperPreloaderBridge {
     private const val LIBRARY_NAME = "preloader"
+    private const val TAG = "CopperPreloader"
 
     @Volatile
     private var loaded = false
@@ -60,9 +64,23 @@ object CopperPreloaderBridge {
         }
     }
 
+    /**
+     * 加载单个模组库。
+     *
+     * 注意：模组会在 PLMod_Load 里用 FindClass 反射查找 LL 的 Java 类（例如
+     * ExternalButtonOverlay）。找不到时 ClassNotFoundException 会留在 JNI 上，
+     * CheckJNI 随即 abort 整个 :game 进程——这是 native 侧无法回滚的。
+     * 所以这里把整个调用包进 try：异常在这里被吃掉，进程不会因为某个模组
+     * 缺类而崩，只是该模组加载失败。
+     */
     fun loadMod(libraryPath: String, modRootPath: String): Boolean {
         check(ensureLoaded()) { "原生模组加载器未加载" }
-        return nativeLoadMod(libraryPath, modRootPath)
+        return try {
+            nativeLoadMod(libraryPath, modRootPath)
+        } catch (error: Throwable) {
+            Log.w(TAG, "loadMod rejected ${File(libraryPath).name}: ${error.javaClass.simpleName}")
+            false
+        }
     }
 
     fun enableLoadedMods() {
