@@ -99,6 +99,16 @@ void ApplyInt(ViewContext &context, SettingKey key, int value) {
 void ApplyFloat(ViewContext &context, SettingKey key, float value) {
     PanelPrefs &prefs = context.prefs;
     switch (key) {
+    // 三个玻璃外观项走滑块，写入必须在这里；否则拖动值被丢弃，界面重建回旧值（回弹）。
+    case SettingKey::GlassBlur:
+        prefs.glassBlur = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
+        break;
+    case SettingKey::GlassBrightness:
+        prefs.glassBrightness = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
+        break;
+    case SettingKey::GlassOpacity:
+        prefs.glassOpacity = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
+        break;
     case SettingKey::TextScale:
         prefs.textScale = ClampInt(static_cast<int>(std::lround(value)), 85, 135);
         break;

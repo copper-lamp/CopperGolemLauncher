@@ -447,7 +447,7 @@ async function loadTags() {
   if (tag.value && !tagOptions.value.includes(tag.value)) tag.value = "";
 }
 
-watch([source, contentType, gameVersion, sort, tag], () => {
+watch([source, contentType, gameVersion, sort, tag, onlyCompatible], () => {
   page.value = 0;
   void fetchPage();
   void settings.setMany({
