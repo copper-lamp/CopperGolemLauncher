@@ -88,6 +88,16 @@ data class CopperGameInstance(
         check(CopperPreloaderBridge.ensureLoaded()) {
             "缺少原生模组加载器（Preloader），无法加载已启用的原生模组。请重新安装包含该组件的启动器，或在设置中关闭原生模组。"
         }
+        // 部分 Levi 模组校验启动器包名/进程名，不匹配就拒绝加载或注册。
+        // 在第一个模组 dlopen 之前把**本进程**身份改成 LeviLauncher：
+        // prctl(PR_SET_MM) 与 __progname 都是进程私有状态，启动器主进程不受影响。
+        // 注意副作用：此后 adb ps 里看到的是 org.levimc.launcher，不再是我们包名。
+        val spoofBits = CopperPreloaderBridge.spoofProcessIdentity(LEVI_PROCESS_NAME)
+        Log.i(
+            "CopperNativeMods",
+            "identity spoof bits=$spoofBits (${CopperPreloaderBridge.readProcessIdentity()})",
+        )
+
         val rulesPath = signatureRules(versionCode)
         CopperPreloaderBridge.configureSignatureRules(rulesPath, versionCode)
         listener.onLog("Preloader 已就绪，开始加载 ${compatible.size} 个原生模组")
@@ -127,6 +137,11 @@ data class CopperGameInstance(
         // 启用改到 CopperGameActivity 的 super.onCreate 之前（与 LL 一致）。
         Log.i("CopperNativeMods", "handoff version=$versionCode accepted=$loaded candidates=${compatible.size}")
         listener.onLog("原生模组已加载，进入游戏后启用")
+    }
+
+    private companion object {
+        /** 模组包名校验认的启动器进程名；只在 :game 进程内生效。 */
+        const val LEVI_PROCESS_NAME = "org.levimc.launcher"
     }
 
     private data class NativeModule(

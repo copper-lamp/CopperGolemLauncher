@@ -23,6 +23,8 @@
 #include "pl/runtime/GameHooks.h"
 #include "pl/runtime/JavaRuntime.h"
 
+#include "ProcessIdentitySpoof.h"
+
 namespace {
 
 std::optional<std::string> ToStdString(JNIEnv *env, jstring value) {
@@ -129,4 +131,41 @@ Java_com_copperlamp_coppergolem_game_CopperPreloaderBridge_nativeConfigureSignat
   }
 }
 
+
+/// 把 :game 进程身份改写成 target（仅在模组 dlopen 之前调用一次）。
+/// 返回：bit0 = cmdline 已生效，bit1 = progname/comm 已改写，bit2 = 本来就是目标名。
+JNIEXPORT jint JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPreloaderBridge_nativeSpoofProcessIdentity(
+    JNIEnv *env, jclass clazz, jstring targetName) {
+  (void)clazz;
+  const auto target = ToStdString(env, targetName);
+  if (!target || target->empty()) return -1;
+  const auto result = copper::panel::RewriteProcessIdentity(target->c_str());
+  if (!result.failure[0]) {
+    preloaderLogger.info("process identity rewritten to {}", *target);
+  } else {
+    preloaderLogger.warn("process identity rewrite incomplete: {} (cmdline={})", result.failure,
+                         result.cmdline);
+  }
+  int bits = 0;
+  if (result.cmdline) bits |= 1;
+  if (result.prognameAndComm) bits |= 2;
+  if (result.alreadyTarget) bits |= 4;
+  return bits;
+}
+
+/// 读回当前进程身份，供 Kotlin 侧记录日志确认是否真的生效。
+JNIEXPORT jstring JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPreloaderBridge_nativeReadProcessIdentity(
+    JNIEnv *env, jclass clazz) {
+  (void)clazz;
+  char cmdline[256] = {0};
+  char comm[32] = {0};
+  copper::panel::ReadProcessIdentity(cmdline, sizeof(cmdline), comm, sizeof(comm));
+  std::string text = "cmdline=";
+  text += cmdline;
+  text += " comm=";
+  text += comm;
+  return env->NewStringUTF(text.c_str());
+}
 } // extern "C"

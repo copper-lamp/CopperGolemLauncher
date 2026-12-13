@@ -34,6 +34,32 @@ object CopperPreloaderBridge {
         nativeConfigureSignatureRules(rulesPath, minecraftVersion)
     }
 
+    /**
+     * 把本进程身份改写成 [target]（LeviLauncher 的包名）。
+     *
+     * 部分 Levi 模组会校验启动器包名/进程名，不匹配就拒绝加载或注册。必须在
+     * **任何模组 dlopen 之前**调用；只影响当前 `:game` 进程，启动器主进程不受影响。
+     * 返回原生侧报告的生效位：bit0 cmdline、bit1 progname/comm、bit2 已是目标名。
+     */
+    fun spoofProcessIdentity(target: String): Int {
+        if (!ensureLoaded()) return -1
+        return try {
+            nativeSpoofProcessIdentity(target)
+        } catch (error: Throwable) {
+            -1
+        }
+    }
+
+    /** 读回 cmdline 与 comm，用于确认伪装是否真的生效。 */
+    fun readProcessIdentity(): String {
+        if (!loaded) return "preloader-not-loaded"
+        return try {
+            nativeReadProcessIdentity()
+        } catch (error: Throwable) {
+            "read-failed: " + error.javaClass.simpleName
+        }
+    }
+
     fun loadMod(libraryPath: String, modRootPath: String): Boolean {
         check(ensureLoaded()) { "原生模组加载器未加载" }
         return nativeLoadMod(libraryPath, modRootPath)
@@ -50,6 +76,12 @@ object CopperPreloaderBridge {
             nativeDisableAndUnloadLoadedMods()
         }
     }
+
+    @JvmStatic
+    private external fun nativeSpoofProcessIdentity(targetName: String?): Int
+
+    @JvmStatic
+    private external fun nativeReadProcessIdentity(): String
 
     @JvmStatic
     private external fun nativeLoadMod(libraryPath: String, modRootPath: String?): Boolean

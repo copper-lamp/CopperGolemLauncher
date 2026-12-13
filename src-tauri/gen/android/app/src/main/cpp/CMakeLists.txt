@@ -40,7 +40,8 @@ add_subdirectory(
 # Our original JNI surface. The source is appended to the upstream target so it
 # shares the same visibility settings and static dependencies.
 target_sources(preloader PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/preloader_jni.cpp")
+        "${CMAKE_CURRENT_LIST_DIR}/preloader_jni.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ProcessIdentitySpoof.cpp")
 
 # In-game mod panel. Appended to the same target so it links against EGL,
 # GLESv3, GlossHook, lunasvg and the public runtime headers without rebuilding
