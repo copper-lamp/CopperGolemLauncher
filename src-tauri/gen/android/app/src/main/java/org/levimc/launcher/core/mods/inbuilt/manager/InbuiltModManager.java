@@ -7,12 +7,13 @@ import android.view.KeyEvent;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.lang.Math;
 
 /**
- * 兼容层：模组用反射按 LL 的包名查找这个类来读写内置模组的偏好（按键、尺寸、透明度等）。
- *
- * 这里用 SharedPreferences 原样实现同一套键，保证模组读到它自己写过的值；
- * 面板侧的显示偏好仍由铜傀儡自己的 PanelPrefs 管理，两边互不覆盖。
+ * Compat shim: mods reflectively look this class up by LeviLauncher package
+ * name. A missing class leaves ClassNotFoundException on the JNI thread and
+ * aborts the whole :game process. Public signatures are preserved; rendering
+ * is delegated to CopperGolem's own in-game panel.
  */
 public final class InbuiltModManager {
     private static final String PREFS_NAME = "inbuilt_mods_prefs";

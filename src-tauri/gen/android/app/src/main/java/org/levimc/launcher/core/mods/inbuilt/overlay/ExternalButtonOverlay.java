@@ -4,19 +4,20 @@ import android.app.Activity;
 import android.util.Log;
 
 /**
- * 兼容层：模组会在 PLMod_Load 期间用 FindClass 反射查找这个类来创建 HUD 按钮。
- *
- * 找不到时 ClassNotFoundException 留在 JNI 上，CheckJNI 直接 abort 整个 :game
- * 进程——levi freecam / bedrocktools 的闪退就是这条路径。
- *
- * 这里保留 LL 的类名与构造签名，但**不用 Android View 画悬浮按钮**：
- * 按钮本身的创建/绘制/命中由铜傀儡 C++ 面板负责（数据源同为 preloader 的
- * 按钮注册表）。本类只保留模组可能调用的方法，行为转发到 ExternalModBridge。
+ * Compat shim: mods reflectively look this class up by LeviLauncher package
+ * name. A missing class leaves ClassNotFoundException on the JNI thread and
+ * aborts the whole :game process. Public signatures are preserved; rendering
+ * is delegated to CopperGolem's own in-game panel.
  */
 public class ExternalButtonOverlay {
     private static final String TAG = "CopperExtButton";
 
-    /** 与 LL 的 ExternalModBridge.ExternalButton 同名字段，供反射读取。 */
+    /**
+ * Compat shim: mods reflectively look this class up by LeviLauncher package
+ * name. A missing class leaves ClassNotFoundException on the JNI thread and
+ * aborts the whole :game process. Public signatures are preserved; rendering
+ * is delegated to CopperGolem's own in-game panel.
+ */
     public String buttonId;
     public String moduleId;
     public String displayName;
@@ -35,7 +36,12 @@ public class ExternalButtonOverlay {
         this.activity = activity;
     }
 
-    /** 兼容 LL 的构造：第二个参数是 ExternalModBridge.ExternalButton。 */
+    /**
+ * Compat shim: mods reflectively look this class up by LeviLauncher package
+ * name. A missing class leaves ClassNotFoundException on the JNI thread and
+ * aborts the whole :game process. Public signatures are preserved; rendering
+ * is delegated to CopperGolem's own in-game panel.
+ */
     public ExternalButtonOverlay(Activity activity, Object button) {
         this.activity = activity;
         if (button != null) {
@@ -78,7 +84,12 @@ public class ExternalButtonOverlay {
         return moduleId;
     }
 
-    /** 按钮的显示与命中由 C++ 面板处理，这些调用保持无副作用、不崩。 */
+    /**
+ * Compat shim: mods reflectively look this class up by LeviLauncher package
+ * name. A missing class leaves ClassNotFoundException on the JNI thread and
+ * aborts the whole :game process. Public signatures are preserved; rendering
+ * is delegated to CopperGolem's own in-game panel.
+ */
     public void show(int startX, int startY) {
     }
 
