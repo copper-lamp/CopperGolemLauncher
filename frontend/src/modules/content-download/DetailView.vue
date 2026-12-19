@@ -54,7 +54,7 @@ import RailToc from "./RailToc.vue";
 import InstanceNameDialog from "../game-download/InstanceNameDialog.vue";
 import type { PackDialogContext } from "../game-download/pack-dialog";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
-import { usePlatform } from "../../composables/usePlatform";
+import { currentPlatform, usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
@@ -152,6 +152,8 @@ function installPack(instance: string) {
     .catch((error) => showToast(String(error).replace(/^Error:\s*/, ""), "error"));
 }
 const { isMobile: drawerMode } = usePlatform();
+/** 安卓端 Arke 以预加载原生模块安装，LIP 页面在那里不可用。 */
+const isAndroid = computed(() => currentPlatform() === "android-arm64");
 const tocOpen = ref(false);
 watch(drawerMode, () => { tocOpen.value = false; });
 onBeforeRouteLeave(() => { tocOpen.value = false; });
@@ -1041,14 +1043,21 @@ onUnmounted(() => {
           <AlertTriangle :size="13" />
           {{ t(`${KB}.arkeHint`) }}
         </p>
+        <p v-if="isAndroid" class="cd-modal__hint">
+          <AlertTriangle :size="13" />
+          {{ t(`${KB}.arkeAndroidHint`) }}
+        </p>
         <div class="cd-modal__actions">
           <button class="cd-modal__btn" @click="arkeMissing = null">
             {{ t("common.cancel") }}
           </button>
-          <button class="cd-modal__btn" @click="downloadWithoutArke">
+          <button
+            :class="['cd-modal__btn', { 'cd-modal__btn--primary': isAndroid }]"
+            @click="downloadWithoutArke"
+          >
             {{ t(`${KB}.arkeDownloadAnyway`) }}
           </button>
-          <button class="cd-modal__btn cd-modal__btn--primary" @click="goInstallArke">
+          <button v-if="!isAndroid" class="cd-modal__btn cd-modal__btn--primary" @click="goInstallArke">
             {{ t(`${KB}.arkeGoInstall`) }}
           </button>
         </div>

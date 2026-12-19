@@ -117,10 +117,15 @@ fn ll_mod_requested(source: Option<&str>, content_type: Option<&str>) -> bool {
         || content_type == Some(TYPE_LL_MOD)
 }
 
+/// 安卓市场允许的「来源 + 类型」组合。
+///
+/// 光影包同样走 CurseForge Java 版目录，落点是安卓实例的
+/// `<实例>/mods/arke/shaderpacks`——Arke 在安卓以预加载原生模块存在，
+/// 光影目录结构与桌面一致，因此不需要单独的来源。
 fn android_query_allowed(source: Option<&str>, content_type: Option<&str>) -> bool {
     let marketplace_type = matches!(
         content_type,
-        Some(TYPE_BEHAVIOR_PACK | TYPE_TEXTURE_PACK | TYPE_WORLD)
+        Some(TYPE_BEHAVIOR_PACK | TYPE_TEXTURE_PACK | TYPE_WORLD | TYPE_SHADER)
     );
     let unfiltered = matches!(content_type, None | Some(""));
     match source {
@@ -1026,19 +1031,20 @@ async fn android_mixed_list(
 ) -> Result<ContentListPage, KernelError> {
     let page = query.page as usize;
     // 四路互相独立：并发请求，单路失败只丢该路，不再用 `?` 把整页带走。
-    let (behavior, texture, world, ll) = tokio::join!(
+    let (behavior, texture, world, shader, ll) = tokio::join!(
         android_mixed_source(kernel, TYPE_BEHAVIOR_PACK, 12, page, query),
         android_mixed_source(kernel, TYPE_TEXTURE_PACK, 12, page, query),
         android_mixed_source(kernel, TYPE_WORLD, 10, page, query),
+        android_mixed_source(kernel, TYPE_SHADER, 4, page, query),
         android_mixed_source(kernel, TYPE_LL_MOD, 6, page, query),
     );
 
-    let mut pools = Vec::with_capacity(4);
+    let mut pools = Vec::with_capacity(5);
     let mut total = 0u64;
     let mut total_pages = 0u64;
     let mut succeeded = 0usize;
     let mut first_error: Option<KernelError> = None;
-    for (ty, count, result) in [behavior, texture, world, ll] {
+    for (ty, count, result) in [behavior, texture, world, shader, ll] {
         match result {
             Ok((items, _, ty_total)) => {
                 succeeded += 1;
@@ -2285,13 +2291,16 @@ mod tests {
         assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_TEXTURE_PACK)));
         assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_WORLD)));
         assert!(android_query_allowed(None, Some(TYPE_WORLD)));
+        // 光影包在安卓同样可下载：落点是实例的 mods/arke/shaderpacks。
+        assert!(android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_SHADER)));
+        assert!(android_query_allowed(None, Some(TYPE_SHADER)));
         assert!(!android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_WORLD)));
         assert!(android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_LL_MOD)));
         assert!(android_query_allowed(None, Some(TYPE_LL_MOD)));
         assert!(!android_query_allowed(Some(SOURCE_LIP), None));
         assert!(!android_query_allowed(Some(SOURCE_CURSEFORGE), Some(TYPE_LL_MOD)));
         assert!(!android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_BEHAVIOR_PACK)));
-        assert!(!android_query_allowed(None, Some(TYPE_SHADER)));
+        assert!(!android_query_allowed(Some(SOURCE_LL_ANDROID), Some(TYPE_SHADER)));
     }
 
     #[test]

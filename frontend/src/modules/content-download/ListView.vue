@@ -156,15 +156,18 @@ const ALL_TYPES: Array<{ value: ContentType | ""; label: string }> = [
 /**
  * 某来源下可选的类型，必须与后端 `android_query_allowed` 保持一致。
  *
- * 安卓端后端只接受「CurseForge + 行为包 / 材质包 / 地图」与「安卓模组 + LL 模组」，
+ * 安卓端后端只接受「CurseForge + 行为包 / 材质包 / 地图 / 光影包」与「安卓模组 + LL 模组」，
  * 其它组合直接以 invalid_argument 拒绝。前端若保留上一个来源的类型（例如从
  * CurseForge 的行为包切到安卓模组），列表与标签请求就会必然失败。
+ *
+ * 光影包在安卓和桌面同源（CurseForge Java 版目录），落点是实例的
+ * mods/arke/shaderpacks，因此两处都保留这个类型。
  */
 function typesFor(src: ContentSource | ""): Array<ContentType | ""> {
   if (isAndroid.value) {
     if (src === "lla") return ["", "ll_mod"];
-    if (src === "curseforge") return ["", "behavior_pack", "texture_pack", "world"];
-    return ["", "behavior_pack", "texture_pack", "world", "ll_mod"];
+    if (src === "curseforge") return ["", "behavior_pack", "texture_pack", "world", "shader"];
+    return ["", "behavior_pack", "texture_pack", "world", "shader", "ll_mod"];
   }
   // 整合包是独立来源：只在选中该来源时出现，避免默认混排把整合包塞进普通资源列表。
   if (src === "bedrockmod") return ["", "pack"];

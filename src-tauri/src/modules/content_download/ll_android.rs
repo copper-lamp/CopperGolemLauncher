@@ -1775,17 +1775,28 @@ pub(super) fn install_archive_with_evidence(
     Ok(evidence)
 }
 
-/// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
-fn prepare_bare_library(archive: &Path, staging: &Path) -> Result<(), (&'static str, String)> {
+/// 裸库没有发布方清单，入口名由本模块固定，详见 [`BARE_LIBRARY_ENTRY`]。
+const BARE_LIBRARY_ENTRY: &str = "libmodule.so";
+
+/// 校验裸 `.so` 资产（ELF 头）。
+///
+/// 单文件 `.so` 没有 zip 容器，正常的归档预检走不通；导入预检必须先确认它确实是
+/// 一个可加载的共享库，再交给安装链路生成清单。
+pub fn verify_bare_library(archive: &Path) -> Result<(), (&'static str, String)> {
     use std::io::Read;
     let mut source = std::fs::File::open(archive)
-        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开模组库失败：{e}")))?;
+        .map_err(|e| ("read_failed", format!("打开模组库失败：{e}")))?;
     let mut magic = [0u8; 4];
-    if source.read_exact(&mut magic).is_err() || &magic != b"\x7fELF" {
-        return Err((ERR_LLA_BAD_ARCHIVE, "裸 .so 资产不是 ELF 文件".into()));
+    if source.read_exact(&mut magic).is_err() || &magic != b"ELF" {
+        return Err(("invalid_archive", "裸 .so 资产不是 ELF 共享库".into()));
     }
-    const ENTRY: &str = "libmodule.so";
-    std::fs::copy(archive, staging.join(ENTRY))
+    Ok(())
+}
+
+/// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
+fn prepare_bare_library(archive: &Path, staging: &Path) -> Result<(), (&'static str, String)> {
+    verify_bare_library(archive)?;
+    std::fs::copy(archive, staging.join(BARE_LIBRARY_ENTRY))
         .and_then(|_| std::fs::write(staging.join(MANIFEST_FILE), b"{}"))
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("暂存模组库失败：{e}")))?;
     Ok(())

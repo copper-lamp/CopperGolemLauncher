@@ -125,6 +125,7 @@
     "arkeHint": "Install Arke first, then come back and download again — otherwise the pack will never be loaded.",
     "arkeGoInstall": "Install Arke",
     "arkeDownloadAnyway": "Download anyway",
+    "arkeAndroidHint": "On Android, Arke is installed as a native module: import Arke's .so or package into this instance's native module list, then download the shader pack again.",
     "muteDownloadOnlyWarning": "Don't remind me again",
     "continueDownload": "Download anyway",
     "downloadedTo": "Downloaded to \"{dir}\"",

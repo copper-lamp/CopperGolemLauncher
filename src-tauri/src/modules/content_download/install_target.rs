@@ -329,6 +329,44 @@ fn resolve_shader_pack(
     })
 }
 
+/// 导入确认：把光影包归档**原样**放进实例的 Arke 光影目录（不解包）。
+///
+/// 与市场下载走同一条落点（`<版本>/mods/arke/shaderpacks`）：Arke 只扫描目录里的
+/// zip，解包反而会让它找不到包。先复制到同目录临时名再改名，中途失败不会留下
+/// 半个 zip 被 Arke 读到。
+pub fn place_shader_pack_confirmed(
+    kernel: &KernelContext,
+    version: &str,
+    archive: &Path,
+    filename: &str,
+    replace: bool,
+) -> Result<PathBuf, KernelError> {
+    if !instance_exists(kernel, version) {
+        return Err(KernelError::InvalidArgument("目标实例不存在".into()));
+    }
+    let shaderpacks = meta::mods_dir(&kernel.versions_root(), version, true)?
+        .join("arke")
+        .join("shaderpacks");
+    ensure_writable_dir(&shaderpacks, "光影包目录")?;
+    let name = sanitize_filename(filename);
+    let target = shaderpacks.join(&name);
+    if target.exists() && !replace {
+        return Err(KernelError::Conflict(
+            "Existing shader pack requires explicit replacement confirmation".into(),
+        ));
+    }
+    let staged = shaderpacks.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::copy(archive, &staged)?;
+    if target.exists() {
+        std::fs::remove_file(&target)?;
+    }
+    if let Err(error) = std::fs::rename(&staged, &target) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error.into());
+    }
+    Ok(target)
+}
+
 /// Arke 光影加载器的安装状态（装光影前的前置校验）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -347,11 +385,12 @@ pub struct ArkeStatus {
 /// 不能只看目录存在：解压失败或用户手删文件都会留下空目录，那是假阳性——
 /// 用户永远等不到「请先安装 Arke」的提示，光影下了也加载不出来。
 /// Arke 发布包会在 `mods/arke` 里放 `arke.dll` 与 `manifest.json`，任一存在即视为已装
-/// （Windows 文件系统大小写不敏感，无需再处理大小写差异）。
+/// （Windows 文件系统大小写不敏感，无需再处理大小写差异）。安卓版 Arke 是预加载
+/// 原生模块，入口为 `libarke.so`，同样计入；否则安卓端会一直提示「未安装 Arke」。
 pub fn arke_status(kernel: &KernelContext, version: &str) -> Result<ArkeStatus, KernelError> {
     let version_dir = meta::resolve_version_dir(&kernel.versions_root(), version)?;
     let dir = version_dir.join("mods").join("arke");
-    let installed = ["arke.dll", "manifest.json"]
+    let installed = ["arke.dll", "libarke.so", "manifest.json"]
         .iter()
         .any(|file| dir.join(file).is_file());
     Ok(ArkeStatus {
@@ -888,7 +927,12 @@ fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, 
     use std::io::Read;
     const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
     const MAX_FILE: u64 = 512 * 1024 * 1024;
-    if zip.len() > 10_000 { return Err(KernelError::InvalidArgument("Archive has too many entries".into())); }
+    // 条目上限防的是「解包炸弹」，不是「包大」。真实整合型 addon 的条目数很容易
+    // 上万（实测 `Alylica 的地下城` 12157 条：BP 4056 + RP 8100），旧上限 1 万
+    // 会把这种正常包直接判成坏归档，用户只看到「无法识别的资源包」。
+    // 真正的体积约束仍由 MAX_BYTES / MAX_FILE 把关。
+    const MAX_ENTRIES: usize = 65_536;
+    if zip.len() > MAX_ENTRIES { return Err(KernelError::InvalidArgument("Archive has too many entries".into())); }
     let mut total = 0u64;
     let mut seen = std::collections::HashSet::new();
     for index in 0..zip.len() {
@@ -964,13 +1008,16 @@ fn read_manifest(root: &Path) -> Option<Value> {
 /// 永远拿不到名字、退化成归档文件名，一个 addon 内的多个包会互相覆盖。
 fn read_pack_name(root: &Path) -> Option<String> {
     let manifest = read_manifest(root)?;
-    let name = manifest
+    let raw = manifest
         .get("header")
         .and_then(|header| header.get("name"))
         .and_then(Value::as_str)
         .or_else(|| manifest.get("pack_name").and_then(Value::as_str))?
         .trim();
-    sanitize_dir_name(name)
+    // `header.name` 可能只是本地化键（`pack.name`），真实文字在 `texts/*.lang`。
+    // 不回填会把安装目录建成 `pack.name`，同一 addon 的多个包还会撞名。
+    let name = crate::services::content_archive::resolve_manifest_name(root, raw)?;
+    sanitize_dir_name(&name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

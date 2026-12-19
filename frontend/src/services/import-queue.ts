@@ -68,7 +68,7 @@ function armPickTimeout() {
 /** 页面类型校验：选错页面的文件不进入确认面板，而是给出明确原因。 */
 function matchesTarget(target: ImportTarget, kind: ImportPreview['kind']): boolean {
   if (target === 'auto') return true;
-  if (target === 'resource') return ['pack', 'addon', 'world', 'template'].includes(kind);
+  if (target === 'resource') return ['pack', 'addon', 'world', 'template', 'shader'].includes(kind);
   if (target === 'native') return kind === 'native_module';
   return kind === 'mod' || kind === 'native_module';
 }
