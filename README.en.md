@@ -21,6 +21,8 @@
     ·
     <a href="CHANGELOG.md">Changelog</a>
     ·
+    <a href="EULA.en.md">User Agreement</a>
+    ·
     <a href="https://github.com/copper-lamp/CopperGolemLauncher/issues">Issues</a>
     ·
     <a href=".github/CONTRIBUTING.md">Contribute</a>
