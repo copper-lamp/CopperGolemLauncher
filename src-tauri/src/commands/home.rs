@@ -90,7 +90,18 @@ pub fn home_version_delete(kernel: State<'_, KernelContext>, name: String) -> Co
 #[tauri::command]
 pub async fn home_launch(kernel: State<'_, KernelContext>, name: String) -> CommandResult<LaunchOutcome> {
     let ctx=crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
-    tauri::async_runtime::spawn_blocking(move ||crate::modules::home::launch::launch_game(&ctx,&name,true)).await.map_err(|e|into_command_error(KernelError::Module(e.to_string())))?.map_err(into_command_error)
+    tauri::async_runtime::spawn_blocking(move ||crate::modules::home::launch::launch_game(&ctx,&name,true)).await.map_err(|e|into_command_error(KernelError::Module(e.to_string())))?.map_err(launch_failure)
+}
+
+fn launch_failure(error: KernelError) -> crate::error::CommandError {
+    use crate::services::telemetry::{try_report_error, ErrorCode};
+    match &error {
+        KernelError::Cancelled(_) | KernelError::InvalidArgument(_) | KernelError::Conflict(_) => {},
+        KernelError::Io(_) => try_report_error(ErrorCode::GameLaunchIo),
+        KernelError::Http(_) => try_report_error(ErrorCode::GameLaunchNetwork),
+        _ => try_report_error(ErrorCode::GameLaunchFailed),
+    }
+    into_command_error(error)
 }
 
 /// 通过隔离启动链路快速进入服务器（仅 Windows GDK）。
@@ -116,7 +127,7 @@ pub async fn home_connect_server(
         })
         .await
         .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
-        .map_err(into_command_error);
+        .map_err(launch_failure);
     }
     #[cfg(target_os = "android")]
     {
@@ -133,7 +144,7 @@ pub async fn home_connect_server(
         })
         .await
         .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
-        .map_err(into_command_error);
+        .map_err(launch_failure);
     }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
@@ -162,7 +173,7 @@ pub async fn home_launch_world(
         })
         .await
         .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
-        .map_err(into_command_error);
+        .map_err(launch_failure);
     }
     #[cfg(target_os = "android")]
     {
@@ -177,7 +188,7 @@ pub async fn home_launch_world(
         })
         .await
         .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
-        .map_err(into_command_error);
+        .map_err(launch_failure);
     }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {

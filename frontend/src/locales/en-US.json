@@ -108,6 +108,19 @@
       "update": "Updates",
       "about": "About"
     },
+    "privacy": {
+      "analytics": "Usage analytics",
+      "analytics_description": "To improve launcher stability and understand how it is used, Copper Golem can send a random installation ID, launcher running time (including time in the background), time, approximate country or region of upload, app version and platform, and predefined error codes. It uploads at most twice a day. It does not send logs, text, stack traces, file paths, URLs, account data, or game content.",
+      "notice_title": "About usage analytics",
+      "notice_choice": "Usage analytics is on by default, but no analytics are recorded or sent before you acknowledge this notice. You can turn analytics off now or change your choice at any time in Privacy Settings.",
+      "open_settings": "Open Privacy Settings",
+      "opt_out": "Turn Off and Continue",
+      "acknowledge": "Acknowledge",
+      "save_failed": "Could not save the privacy setting. Please try again.",
+      "open_failed": "Could not open Privacy Settings. Please try again.",
+      "settings_unavailable": "The usage analytics setting could not be loaded.",
+      "retry": "Retry"
+    },
     "general": {
       "language": "Language",
       "language_hint": "Takes effect immediately",

@@ -12,6 +12,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
+use crate::services::telemetry::{self, Policy, ENABLED, NOTICE, EPOCH};
+use std::time::Instant;
 use crate::registry::events::EventBus;
 use crate::services::database::DatabaseService;
 
@@ -56,6 +58,7 @@ impl SettingsService {
             }
             Ok(())
         })?;
+        drop(cache);
         Ok(())
     }
 
@@ -86,22 +89,18 @@ impl SettingsService {
 
     /// 写入单个键并广播变更事件。
     pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<(), KernelError> {
-        let value = serde_json::to_value(value)?;
-        let mut cache = self.cache.write();
-        self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO core_settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![key, value.to_string()],
-            )?;
-            Ok(())
-        })?;
-        let mut changed = HashMap::new();
-        cache.insert(key.to_string(), value.clone());
-        drop(cache);
-        changed.insert(key.to_string(), value);
-        self.events.publish("settings.changed", Value::Object(changed.into_iter().collect()));
-        Ok(())
+        self.set_many(&HashMap::from([(key.to_string(), serde_json::to_value(value)?)]))
+    }
+
+    pub(crate) fn telemetry_policy(&self, at: Instant) -> Policy {
+        self.policy_for(&self.cache.read(), at)
+    }
+
+    fn policy_for(&self, cache: &HashMap<String, Value>, changed_at: Instant) -> Policy {
+        let yes = |key| cache.get(key).filter(|v| !v.is_null()).or_else(|| self.defaults.get(key)) == Some(&Value::Bool(true));
+        let epoch = (yes(ENABLED) && yes(NOTICE)).then(|| cache.get(EPOCH)
+            .and_then(Value::as_str).unwrap_or("initial").to_owned());
+        Policy { epoch, changed_at }
     }
 
     /// 批量写入并广播一次变更事件。
@@ -109,8 +108,15 @@ impl SettingsService {
         &self,
         entries: &HashMap<String, Value>,
     ) -> Result<(), KernelError> {
+        if entries.contains_key(EPOCH) || [ENABLED, NOTICE].iter().any(|key|
+            entries.get(*key).is_some_and(|value| !value.is_boolean())) {
+            return Err(KernelError::InvalidArgument("Invalid telemetry setting".into()));
+        }
         let mut changed = HashMap::new();
         let mut cache = self.cache.write();
+        let privacy_changed = entries.contains_key(ENABLED) || entries.contains_key(NOTICE);
+        let epoch_value = [ENABLED, NOTICE].iter().any(|key| entries.get(*key) == Some(&Value::Bool(false)))
+            .then(|| Value::String(uuid::Uuid::new_v4().to_string()));
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
             for (key, value) in entries {
@@ -121,10 +127,17 @@ impl SettingsService {
                 )?;
                 changed.insert(key.clone(), value.clone());
             }
+            if let Some(epoch) = &epoch_value {
+                tx.execute("INSERT INTO core_settings (key, value) VALUES (?1, ?2)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![EPOCH, epoch.to_string()])?;
+            }
             tx.commit()?;
             Ok(())
         })?;
         cache.extend(changed.clone());
+        if let Some(epoch) = epoch_value { cache.insert(EPOCH.to_owned(), epoch); }
+        if privacy_changed { telemetry::update_policy(self.policy_for(&cache, Instant::now())); }
         drop(cache);
         self.events.publish("settings.changed", Value::Object(changed.into_iter().collect()));
         Ok(())
@@ -136,6 +149,7 @@ impl SettingsService {
         for (k, v) in self.cache.read().iter() {
             map.insert(k.clone(), v.clone());
         }
+        map.remove(EPOCH);
         map
     }
 }
@@ -147,6 +161,8 @@ mod tests;
 /// 默认设置（扁平点分键）。
 pub fn defaults() -> HashMap<String, Value> {
     let mut m = HashMap::new();
+    m.insert(ENABLED.into(), Value::Bool(true));
+    m.insert(NOTICE.into(), Value::Bool(false));
     // 通用
     m.insert("locale".into(), Value::String("zh-CN".into()));
     m.insert("theme.mode".into(), Value::String("dark".into()));

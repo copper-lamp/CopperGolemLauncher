@@ -16,6 +16,8 @@
 //    永远撑到内容高度、无法滚动。桌面「横向外壳 + align-items:stretch」给的是
 //    确定高度，滚动链路才成立。复用同一套外壳顺带消掉了这个坑（真机实测）。
 
+import { computed } from "vue";
+import { useRoute } from "vue-router";
 import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
 import MobileNav from "./components/MobileNav.vue";
@@ -27,12 +29,17 @@ import ErrorTipsHost from "./components/ErrorTipsHost.vue";
 import GlobalImportHost from "./components/GlobalImportHost.vue";
 import OnboardingHost from './components/onboarding/OnboardingHost.vue';
 import GamePrerequisitesHost from "./components/GamePrerequisitesHost.vue";
+import UsageAnalyticsNotice from "./components/UsageAnalyticsNotice.vue";
+import { useUsageAnalyticsPrivacy } from "./composables/useUsageAnalyticsPrivacy";
 import { useKernelReady } from "./composables/useKernelReady";
 import { usePlatform } from "./composables/usePlatform";
 import { useWindowMaximized } from "./composables/useWindowMaximized";
 import RouteTransition from "./components/RouteTransition.vue";
 
 const { isKernelReady } = useKernelReady();
+const { noticePending } = useUsageAnalyticsPrivacy();
+const route = useRoute();
+const onPrivacySettings = computed(() => route.name === "settings" && route.query.tab === "privacy");
 const { isMobile, isLandscape, isAndroid } = usePlatform();
 const maximized = useWindowMaximized(isMobile);
 const fullscreen = useWindowMaximized(isMobile, "fullscreen");
@@ -74,7 +81,8 @@ const fullscreen = useWindowMaximized(isMobile, "fullscreen");
   <DiagnosticOverlay />
   <ErrorTipsHost />
   <GlobalImportHost />
-  <OnboardingHost v-if="isKernelReady && !isAndroid" />
+  <UsageAnalyticsNotice v-if="isKernelReady && noticePending && !onPrivacySettings" />
+  <OnboardingHost v-if="isKernelReady && !isAndroid && !noticePending" />
 </template>
 
 <style scoped>
