@@ -21,6 +21,7 @@ use crate::services::i18n::I18nService;
 use crate::services::lip_jobs::LipJobs;
 use crate::services::llm::LlmConfigService;
 use crate::services::paths::Paths;
+use crate::services::playtime::PlaytimeService;
 use crate::services::registry::RegistryService;
 use crate::services::settings::SettingsService;
 use crate::services::theme::ThemeService;
@@ -44,6 +45,8 @@ pub struct KernelContext {
     tips: Arc<TipsService>,
     /// GitHub 统一加速：更新检查 / 元数据 / 文档 / LIP / 下载队列共用。
     github_proxy: Arc<GithubProxyService>,
+    /// 游玩时长采集：会话级 UTC 毫秒记录（开始页「游玩足迹 / 陪伴时间」的数据源）。
+    playtime: Arc<PlaytimeService>,
 
     download: Arc<DownloadService>,
     game_install: Arc<GameInstallState>,
@@ -75,6 +78,7 @@ impl KernelContext {
         theme: Arc<ThemeService>,
         tips: Arc<TipsService>,
         github_proxy: Arc<GithubProxyService>,
+        playtime: Arc<PlaytimeService>,
         download: Arc<DownloadService>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
@@ -97,6 +101,7 @@ impl KernelContext {
             theme,
             tips,
             github_proxy,
+            playtime,
             download,
             game_install: Arc::default(),
             lip_jobs: Arc::default(),
@@ -156,6 +161,11 @@ impl KernelContext {
     /// GitHub 统一加速服务（代理候选链 / 测速 / 地区默认）。
     pub fn github_proxy(&self) -> &Arc<GithubProxyService> {
         &self.github_proxy
+    }
+
+    /// 游玩时长采集（开始页「游玩足迹 / 陪伴时间」小组件的唯一数据源）。
+    pub fn playtime(&self) -> &Arc<PlaytimeService> {
+        &self.playtime
     }
 
     pub(crate) fn game_install(&self) -> &Arc<GameInstallState> {

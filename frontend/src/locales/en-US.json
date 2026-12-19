@@ -89,7 +89,9 @@
   },
   "nav": {
     "settings": "Settings",
-    "downloads": "Download Center"
+    "launcher": "Copper Golem Launcher",
+    "downloads": "Download Center",
+    "resize": "Resize navigation sidebar"
   },
   "settings": {
     "title": "Settings",

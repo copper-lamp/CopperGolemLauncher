@@ -14,6 +14,7 @@ use crate::modules::home::launch::LaunchOutcome;
 use crate::modules::home::mods;
 use crate::modules::home::{OpenDirKind, VersionMetaUpdate, VersionView};
 use crate::services::instance_metadata as meta;
+use crate::services::playtime::{CompanionInfo, PlaySession};
 use crate::state::KernelContext;
 
 use super::mod_market;
@@ -634,4 +635,30 @@ pub fn home_version_open_dir(
         .map_err(|e| KernelError::InvalidArgument(format!("打开目录失败: {e}")))
         .map_err(into_command_error)?;
     Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 与 `[from_ms, to_ms)` 相交的已结算游玩会话，按开始时间升序。
+///
+/// 只返回已结算会话：进行中的那一段由前端用 `game.launched` / `game.exited` 自行
+/// 叠加，避免「查询瞬间刚开一局」把半截数据写进热力图。时区切分在前端做，
+/// 内核只认 UTC 毫秒（契约第二节）。
+#[tauri::command]
+pub fn home_playtime_sessions(
+    kernel: State<'_, KernelContext>,
+    from_ms: i64,
+    to_ms: i64,
+) -> CommandResult<Vec<PlaySession>> {
+    // 半开区间要求下界不晚于上界；相等表示空区间，按空结果处理。
+    if from_ms > to_ms {
+        return Err(into_command_error(KernelError::InvalidArgument(format!(
+            "游玩时长查询区间无效：from_ms={from_ms} 晚于 to_ms={to_ms}"
+        ))));
+    }
+    Ok(kernel.playtime().sessions(from_ms, to_ms))
+}
+
+/// 陪伴起点（内核首次初始化游玩时长服务时写入的 UTC 毫秒）。
+#[tauri::command]
+pub fn home_playtime_companion(kernel: State<'_, KernelContext>) -> CommandResult<CompanionInfo> {
+    Ok(kernel.playtime().companion())
 }

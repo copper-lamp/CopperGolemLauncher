@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::registry::events::EventBus;
+use crate::services::playtime::PlaytimeService;
 
 use super::window;
 
@@ -112,12 +113,17 @@ pub fn is_process_alive(_pid: u32) -> bool {
 ///
 /// `launch_pid` 为直接启动时 `Minecraft.Windows.exe` 的 pid；协议唤起传 0
 /// （协议由系统代为激活，拿不到游戏进程 pid，此路径下无法做秒退判定）。
+///
+/// `playtime` 是游玩时长采集服务：**确认成功**才登记开始，观察期每次轮询上报
+/// 心跳（落盘由服务按 15 分钟节流），进程消失后登记结束。启动失败 / 超时走不到
+/// `begin`，因此不会把「秒退」算成游玩。
 pub fn spawn_after_launch(
     events: &Arc<EventBus>,
     runtime: &tokio::runtime::Handle,
     name: &str,
     dir: PathBuf,
     launch_pid: u32,
+    playtime: Option<Arc<PlaytimeService>>,
     on_launched: Option<Box<dyn FnOnce() + Send>>,
     on_finished: Box<dyn FnOnce(ExitReason) + Send>,
 ) {
@@ -132,6 +138,14 @@ pub fn spawn_after_launch(
     runtime.spawn(async move {
         let exe = super::launch::game_exe_path(&dir);
         let reason = confirm_loop(&events, &name, &exe, launch_pid).await;
+        // 只有确认成功（reason 为 None）才计入游玩：秒退 / 超时在 begin 之前返回。
+        if reason.is_none() {
+            if let Some(service) = playtime.as_ref() {
+                if let Err(error) = service.begin(&name) {
+                    log::warn!("[home/monitor] 登记游玩开始失败（不影响游戏）：{error}");
+                }
+            }
+        }
         if let Some(callback) = on_launched {
             callback();
         }
@@ -142,7 +156,14 @@ pub fn spawn_after_launch(
             on_finished(reason);
             return;
         }
-        watch_until_exit(&exe).await;
+        watch_until_exit(&exe, playtime.as_deref(), &name).await;
+        // 成功启动后无论走哪条收尾路径都登记结束一次；`on_finished` 之前完成，
+        // 这样「退出后窗口行为」与时长结算的先后不依赖回调实现。
+        if let Some(service) = playtime.as_ref() {
+            if let Err(error) = service.end(&name) {
+                log::warn!("[home/monitor] 结算游玩时长失败：{error}");
+            }
+        }
         publish_exited(&events, &name, ExitReason::Closed);
         unregister_monitor(&dir);
         on_finished(ExitReason::Closed);
@@ -204,9 +225,15 @@ async fn confirm_loop(
 }
 
 /// 生命周期观察：直到进程消失。
-async fn watch_until_exit(exe: &Path) {
+///
+/// 每次轮询都上报心跳：服务内部只有一次内存赋值，落盘由 15 分钟节流控制，
+/// 所以 1.5s 的轮询频率不会变成高频磁盘写入。
+async fn watch_until_exit(exe: &Path, playtime: Option<&PlaytimeService>, instance: &str) {
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(WATCH_INTERVAL_MS)).await;
+        if let Some(service) = playtime {
+            service.touch(instance);
+        }
         if !super::launch::is_process_running_at_path(exe) {
             return;
         }

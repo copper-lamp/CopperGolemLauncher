@@ -105,8 +105,17 @@ object CopperGameLayout {
     fun isCanonicalInstanceName(name: String): Boolean =
         name.isNotBlank() && sanitizeInstance(name) == name
 
-    /** `<filesDir>/data/versions`。 */
-    fun versionsRoot(context: Context): File = File(File(context.filesDir, "data"), "versions")
+    /** `<dataRoot>/data/versions`；dataRoot 默认 `filesDir`，有外部根提示时取外部目录。 */
+    fun versionsRoot(context: Context): File =
+        File(dataRoot(context), "data/versions")
+
+    /**
+     * 数据根：与 Rust `Paths::resolve` 同一套判定。
+     *
+     * 提示文件由启动器进程的 `AndroidStorageRoot.prepare` 写入；没有提示（外部
+     * 存储不可用、或从未启动过启动器）时回退 `filesDir`，两侧保持一致。
+     */
+    fun dataRoot(context: Context): File = AndroidStorageRoot.externalRoot(context) ?: context.filesDir
 
     /**
      * 把请求里的实例名解析为磁盘上的实例目录。

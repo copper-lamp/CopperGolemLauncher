@@ -35,6 +35,9 @@ class CopperCoreApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val gameProcess = CopperGameProcess.isCurrent(this)
+        // 数据根提示必须先落盘：Rust 内核在 Activity 阶段启动，晚于这里。
+        // 游戏进程只读不写——它可能先于启动器被系统拉起。
+        if (!gameProcess) AndroidStorageRoot.prepare(this)
         // 进程级证据：`:game` 进程每次冷启动都会留下一条，用来区分「进程被回收后重启」
         // 与「进程一直存活」。没有 adb 时这是唯一能确认游戏是否被杀的记录。
         CopperGameLifecycleLog.record(

@@ -28,6 +28,7 @@ impl LaunchCtx {
             runtime: kernel.runtime().clone(),
             events: kernel.events().clone(),
             account: Some(kernel.account().clone()),
+            playtime: Some(kernel.playtime().clone()),
             hwnd: kernel.window().get(),
         }
     }
@@ -340,6 +341,7 @@ pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, la
         name,
         dir,
         launch_pid,
+        ctx.playtime.clone(),
         on_launched,
         on_finished,
     );
@@ -566,6 +568,7 @@ mod tests {
             runtime: runtime.handle().clone(),
             events,
             account: None,
+            playtime: None,
             hwnd: 0,
         };
 

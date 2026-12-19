@@ -553,13 +553,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <CoPage>
+  <CoPage :width="isMobile ? 'default' : 'full'">
     <header class="downloads__toolbar">
       <label class="downloads__concurrency" :title="t('download.concurrency_hint')">
         <span class="downloads__concurrency-label">{{ t("download.concurrency") }}</span>
         <CoSelect
           :model-value="String(concurrency)"
           :options="concurrencyOptions"
+          :aria-label="t('download.concurrency')"
           @update:model-value="changeConcurrency"
         />
       </label>
@@ -570,9 +571,11 @@ onBeforeUnmount(() => {
       </CoButton>
     </header>
 
-    <section v-if="activeTasks.length > 0" class="downloads__section">
-      <h2 class="downloads__section-title">{{ t("download.active_section") }}</h2>
-      <ul class="downloads__list">
+    <section class="downloads__section">
+      <div class="downloads__section-header">
+        <h2 class="downloads__section-title">{{ t("download.active_section") }}</h2>
+      </div>
+      <ul v-if="activeTasks.length" class="downloads__list">
         <li v-for="task in activeTasks" :key="task.id" class="downloads__item">
           <div class="downloads__item-main">
             <component
@@ -615,21 +618,21 @@ onBeforeUnmount(() => {
             </button>
             <button
               v-if="!isMobile && task.job_id == null"
-              class="downloads__action"
+              class="downloads__action downloads__action--reveal"
               :title="t('download.actions.reveal')"
               @click="handleReveal(task)"
             >
               <FolderOpen :size="15" />
             </button>
             <button
-              class="downloads__action"
+              class="downloads__action downloads__action--detail"
               :title="t('download.actions_view')"
               @click="openDetail(task)"
             >
               <Info :size="15" />
             </button>
             <button
-              class="downloads__action"
+              class="downloads__action downloads__action--remove"
               :title="removeActionTitle(task)"
               :disabled="!canCancelOrRemove(task)"
               @click="handleCancelOrRemove(task)"
@@ -639,10 +642,7 @@ onBeforeUnmount(() => {
           </div>
         </li>
       </ul>
-    </section>
-
-    <section v-if="activeTasks.length === 0" class="downloads__empty">
-      {{ t("download.empty") }}
+      <p v-else class="downloads__empty">{{ t("download.empty") }}</p>
     </section>
 
     <section v-if="historyLimit > 0" class="downloads__section">
@@ -707,21 +707,21 @@ onBeforeUnmount(() => {
             </button>
             <button
               v-if="!isMobile && task.job_id == null"
-              class="downloads__action"
+              class="downloads__action downloads__action--reveal"
               :title="t('download.actions.reveal')"
               @click="handleReveal(task)"
             >
               <FolderOpen :size="15" />
             </button>
             <button
-              class="downloads__action"
+              class="downloads__action downloads__action--detail"
               :title="t('download.actions_view')"
               @click="openDetail(task)"
             >
               <Info :size="15" />
             </button>
             <button
-              class="downloads__action"
+              class="downloads__action downloads__action--remove"
               :title="removeActionTitle(task)"
               :disabled="!canCancelOrRemove(task)"
               @click="handleCancelOrRemove(task)"
@@ -1198,4 +1198,71 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (min-width: 900px) {
+  html[data-form-factor="desktop"] .downloads__toolbar {
+    flex-wrap: wrap;
+    padding-inline: 12px;
+    margin-bottom: 20px;
+  }
+  html[data-form-factor="desktop"] .downloads__toolbar :deep(:is(.co-select, .co-btn)) {
+    min-height: 36px;
+    font-size: 14px;
+  }
+  html[data-form-factor="desktop"] .downloads__section { margin-bottom: 24px; }
+  html[data-form-factor="desktop"] .downloads__section-header {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+  .app-shell--fullscreen .downloads__section-title { font-size: 16px; }
+  .app-shell--fullscreen .downloads__action--labeled { height: 32px; }
+  .app-shell--fullscreen .downloads__action-label { font-size: 14px; }
+  html[data-form-factor="desktop"] .downloads__list { margin: 0; padding: 0; gap: 4px; }
+  html[data-form-factor="desktop"] .downloads__empty {
+    margin: 0;
+    padding: 16px 12px;
+    text-align: start;
+    font-size: 14px;
+  }
+  html[data-form-factor="desktop"] .downloads__item {
+    --downloads-state-width: clamp(100px, 14vw, 180px);
+    min-height: 64px;
+    gap: 16px;
+    padding: 10px 12px;
+  }
+  html[data-form-factor="desktop"] .downloads__item-main { gap: 12px; }
+  html[data-form-factor="desktop"] .downloads__item-icon { width: 22px; height: 22px; }
+  html[data-form-factor="desktop"] .downloads__item-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--downloads-state-width);
+    gap: 16px;
+  }
+  html[data-form-factor="desktop"] .downloads__item-name { font-size: 16px; font-weight: 550; }
+  html[data-form-factor="desktop"] :is(.downloads__item-status, .downloads__item-meta, .downloads__concurrency-label) { font-size: 14px; }
+  html[data-form-factor="desktop"] .downloads__item-status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  html[data-form-factor="desktop"] .downloads__item-row--meta {
+    grid-template-columns: min(30%, 300px) minmax(0, 1fr);
+    margin-top: 4px;
+  }
+  html[data-form-factor="desktop"] .downloads__item-progress {
+    min-width: 0;
+    max-width: none;
+    height: 6px;
+  }
+  html[data-form-factor="desktop"] .downloads__item-meta:only-child { grid-column: 1 / -1; }
+  html[data-form-factor="desktop"] .downloads__item-actions {
+    display: grid;
+    grid-template-columns: repeat(4, 34px);
+    gap: 4px;
+    opacity: 1;
+  }
+  html[data-form-factor="desktop"] .downloads__item-actions .downloads__action { width: 34px; height: 34px; }
+  html[data-form-factor="desktop"] .downloads__action--reveal { grid-column: 2; }
+  html[data-form-factor="desktop"] .downloads__action--detail { grid-column: 3; }
+  html[data-form-factor="desktop"] .downloads__action--remove { grid-column: 4; }
+}
 </style>

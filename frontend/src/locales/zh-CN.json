@@ -89,7 +89,9 @@
   },
   "nav": {
     "settings": "设置",
-    "downloads": "下载中心"
+    "launcher": "铜傀儡启动器",
+    "downloads": "下载中心",
+    "resize": "调整导航栏宽度"
   },
   "settings": {
     "title": "设置",

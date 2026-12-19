@@ -58,6 +58,16 @@ impl LaunchBackend for AndroidLauncher {
             native_mods,
         )?;
         // 启动请求已交给 Java 宿主，无需广播进程运行状态。
+        //
+        // 游玩时长从「成功交接」这一秒开始登记：安卓没有内核进程监控，退出只能等
+        // 宿主写回退出信箱（见 `android_game_take_exit`）。交接失败（上面的 `?`）
+        // 不会走到这里，因此失败的启动不会计入。登记失败不阻断启动——少一条记录
+        // 比游戏打不开好。
+        if let Some(playtime) = ctx.playtime.as_ref() {
+            if let Err(error) = playtime.begin(name) {
+                log::warn!("[home/launch] Android 登记游玩开始失败（不影响启动）：{error}");
+            }
+        }
         Ok(())
     }
 }

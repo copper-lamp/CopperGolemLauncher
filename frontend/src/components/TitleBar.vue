@@ -27,6 +27,7 @@ const router = useRouter();
 
 // 移动端没有窗口装饰，最小化 / 最大化 / 关闭按钮无意义，需隐藏（见 docs/平台适配.md 2.5）。
 const { isMobile, isAndroid } = usePlatform();
+defineProps<{ maximized?: boolean }>();
 
 /**
  * 启动异常入口。
@@ -154,38 +155,17 @@ function onDocumentPointerdown(event: PointerEvent) {
   if (target instanceof Element && !target.closest(".titlebar__search")) closeSearch();
 }
 
-const maximized = ref(false);
-let unlistenMaximize: (() => void) | null = null;
-
 const appWindow = hasTauriInternals() ? getCurrentWindow() : undefined;
+const nativeDragRegion = computed(() => appWindow && !isMobile.value ? '' : undefined);
 
-/** Bubble from blank header surfaces only; controls and scrollable breadcrumbs own their gestures. */
-function startWindowDrag(event: PointerEvent) {
-  if (!appWindow || isMobile.value || !event.isPrimary || event.button !== 0) return;
-  const target = event.target;
-  if (!(target instanceof Element) || target.closest('button, a, input, select, textarea, [role="button"], [contenteditable], .titlebar__crumbs, .titlebar__actions, .titlebar__right')) return;
-  event.preventDefault();
-  void appWindow.startDragging().catch(error => showToast(String(error), 'error'));
-}
-
-onMounted(async () => {
+onMounted(() => {
   document.addEventListener("pointerdown", onDocumentPointerdown);
   document.addEventListener("keydown", onSearchKeydown);
-  if (!appWindow) return;
-  try {
-    maximized.value = await appWindow.isMaximized();
-    unlistenMaximize = await appWindow.onResized(() => {
-      void appWindow.isMaximized().then((m) => (maximized.value = m));
-    });
-  } catch {
-    // 非桌面环境（如浏览器调试）忽略。
-  }
 });
 
 onUnmounted(() => {
   document.removeEventListener("pointerdown", onDocumentPointerdown);
   document.removeEventListener("keydown", onSearchKeydown);
-  unlistenMaximize?.();
 });
 
 function minimize() {
@@ -202,8 +182,8 @@ function close() {
 </script>
 
 <template>
-  <header class="titlebar" @pointerdown="startWindowDrag">
-    <div class="titlebar__left">
+  <header class="titlebar" :data-tauri-drag-region="nativeDragRegion">
+    <div class="titlebar__left" :data-tauri-drag-region="nativeDragRegion">
       <button class="titlebar__back" :disabled="!canGoBack" :title="t('titlebar.back')" :aria-label="t('titlebar.back')" @click="goBack"><ArrowLeft :size="18" /></button>
       <button class="titlebar__back" :disabled="!canForward" :title="t('titlebar.forward')" :aria-label="t('titlebar.forward')" @click="router.forward()"><ArrowRight :size="18" /></button>
       <nav v-if="breadcrumb.length" class="titlebar__crumbs">
@@ -226,10 +206,10 @@ function close() {
         </template>
       </nav>
       <template v-else>
-        <h1 v-if="title" class="titlebar__title">{{ title }}</h1>
+        <h1 v-if="title" class="titlebar__title" :data-tauri-drag-region="nativeDragRegion">{{ title }}</h1>
       </template>
     </div>
-    <div class="titlebar__spacer" aria-hidden="true" />
+    <div class="titlebar__spacer" :data-tauri-drag-region="nativeDragRegion" aria-hidden="true" />
     <!-- 更新入口：位于操作按钮左侧，独立控件，不参与操作区的 flex 布局 -->
     <UpdateBadge />
     <!-- 页面注入操作区：各模块经 <Teleport to="#copper-titlebar-actions"> 放置按钮/切换。 -->

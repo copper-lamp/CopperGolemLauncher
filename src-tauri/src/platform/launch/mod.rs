@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::error::KernelError;
 use crate::registry::events::EventBus;
 use crate::services::paths::Paths;
+use crate::services::playtime::PlaytimeService;
 use crate::services::settings::SettingsService;
 use crate::services::instance_metadata::VersionMeta;
 
@@ -25,6 +26,11 @@ pub struct LaunchCtx {
     pub events: Arc<EventBus>,
     /// 启动器当前账户（用于 profile 一致性检查；测试可为 None）。
     pub account: Option<Arc<crate::services::account::AccountService>>,
+    /// 游玩时长采集（Windows 由进程监控调用，安卓在宿主交接成功后登记）。
+    ///
+    /// 与 `account` 一样允许为 None：独立探针用例没有内核上下文，也不需要往
+    /// 真实用户的数据文件里写记录。生产链路恒为 Some。
+    pub playtime: Option<Arc<PlaytimeService>>,
     /// 启动器主窗口句柄（窗口行为用；0 = 尚未就绪）。
     pub hwnd: isize,
 }

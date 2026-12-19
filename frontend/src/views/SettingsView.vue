@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// CoPage 提供确定高度和留白，设置页的两列各自滚动，不共享滚动位置。
-import { computed, ref, watch, watchEffect, watchPostEffect } from "vue";
+import { computed, ref, watchPostEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { SlidersHorizontal, FolderOpen, Rocket, Palette, Blocks, Info, Download, Languages, Puzzle, ShieldCheck, RefreshCw } from "@lucide/vue";
 
@@ -17,12 +16,15 @@ import AppearanceTab from "./settings/AppearanceTab.vue";
 import ModulesTab from "./settings/ModulesTab.vue";
 import ComponentsTab from "./settings/ComponentsTab.vue";
 import AboutTab from "./settings/AboutTab.vue";
-import CoPage from "../components/layout/CoPage.vue";
-import CoSkeleton from '../components/ui/CoSkeleton.vue';
-import {useSettings} from '../composables/useSettings';
-const {loaded}=useSettings();
+import SettingsPageShell from "./settings/SettingsPageShell.vue";
+import CoSkeleton from "../components/ui/CoSkeleton.vue";
+import { useSettings } from "../composables/useSettings";
+import { usePlatform } from "../composables/usePlatform";
 import { useI18n } from "../i18n";
 
+const { loaded } = useSettings();
+const { isMobile } = usePlatform();
+const desktop = computed(() => !isMobile.value);
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
@@ -59,24 +61,9 @@ const active = computed<TabId>(() => {
   return resolveSettingsCategory(route.query.tab);
 });
 
-const body = ref<HTMLElement | null>(null);
-const contentScroll = ref<HTMLElement | null>(null);
-watch([active, childPage], () => {
-  if (contentScroll.value) contentScroll.value.scrollTop = 0;
-});
-
-const bodyWidth = ref(Infinity);
-// Android WebView 95 cannot evaluate CSS container queries. Measure the actual
-// space for controls instead of assuming it follows the phone's viewport width.
-watchEffect((onCleanup) => {
-  const element = body.value;
-  if (!element) return;
-  bodyWidth.value = element.clientWidth;
-  const observer = new ResizeObserver(([entry]) => {
-    if (entry) bodyWidth.value = entry.contentRect.width;
-  });
-  observer.observe(element);
-  onCleanup(() => observer.disconnect());
+const scrollResetKey = computed(() => {
+  if (!childPage.value) return active.value;
+  return desktop.value ? route.path : "storage-child";
 });
 
 const nav = ref<HTMLElement | null>(null);
@@ -103,8 +90,8 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
 </script>
 
 <template>
-  <CoPage :scroll="false">
-    <div class="settings-layout">
+  <SettingsPageShell :desktop="desktop" :content-label="st(active)" :reset-key="scrollResetKey">
+    <template #navigation>
       <nav ref="nav" class="settings__nav" role="tablist" aria-orientation="vertical" :aria-label="t('settings.title')">
         <button
           v-for="tab in tabs"
@@ -122,79 +109,28 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
           <span class="settings__nav-label">{{ st(tab.id) }}</span>
         </button>
       </nav>
+    </template>
 
-      <div ref="contentScroll" class="settings__content-scroll" tabindex="0" role="region" :aria-label="st(active)">
-        <div
-          ref="body"
-          class="settings__body"
-          :class="{
-            'settings-body--stack-controls': bodyWidth <= 720,
-            'settings-body--compact': bodyWidth <= 640,
-            'settings-body--narrow': bodyWidth <= 360,
-          }"
-        >
-          <!--
-            分类切换做一次短过渡：out-in 让旧分类先退场，避免两屏内容在切换瞬间叠加
-            出跳动的高度；时长复用视觉偏好令牌（用户关掉动画或系统要求减少动态效果时
-            令牌会被设成 0ms，过渡自然消失，不需要在这里再判一次）。
-          -->
-          <Transition name="settings-swap" mode="out-in">
-            <!-- 二级页自己负责加载（例如储存扫描），不等设置服务，避免整屏骨架拖延。 -->
-            <RouterView v-if="childPage" />
-            <div v-else :key="loaded ? active : 'loading'" class="settings__panel">
-              <CoSkeleton v-if="!loaded" variant="settings" :label="t('common.loading')" />
-              <GeneralTab v-else-if="active === 'general'" />
-              <DownloadTab v-else-if="active === 'download'" />
-              <TranslationTab v-else-if="active === 'translation'" />
-              <PrivacyTab v-else-if="active === 'privacy'" />
-              <UpdateTab v-else-if="active === 'update'" />
-              <LaunchTab v-else-if="active === 'launch'" />
-              <AppearanceTab v-else-if="active === 'appearance'" />
-              <ModulesTab v-else-if="active === 'modules'" />
-              <ComponentsTab v-else-if="active === 'components'" />
-              <AboutTab v-else />
-              <SettingsContributions :category="active" />
-            </div>
-          </Transition>
-        </div>
-      </div>
+    <!-- Storage loads independently of the main settings snapshot. -->
+    <RouterView v-if="childPage" />
+    <div v-else :key="loaded ? active : 'loading'" class="settings__panel">
+      <CoSkeleton v-if="!loaded" variant="settings" :label="t('common.loading')" />
+      <GeneralTab v-else-if="active === 'general'" />
+      <DownloadTab v-else-if="active === 'download'" />
+      <TranslationTab v-else-if="active === 'translation'" />
+      <PrivacyTab v-else-if="active === 'privacy'" />
+      <UpdateTab v-else-if="active === 'update'" />
+      <LaunchTab v-else-if="active === 'launch'" />
+      <AppearanceTab v-else-if="active === 'appearance'" />
+      <ModulesTab v-else-if="active === 'modules'" />
+      <ComponentsTab v-else-if="active === 'components'" />
+      <AboutTab v-else />
+      <SettingsContributions :category="active" />
     </div>
-  </CoPage>
+  </SettingsPageShell>
 </template>
 
 <style scoped>
-.settings-layout {
-  display: grid;
-  /* Keep the vertical navigation, adjusting its share between a readable minimum and the wide-layout token. */
-  grid-template-columns: clamp(min(104px, 36%), 25%, var(--copper-subnav-w)) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  gap: clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-}
-
-.settings__content-scroll,
-.settings__nav {
-  min-height: 0;
-  min-width: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  /* Let keyboard focus outlines and surface shadows breathe without moving the columns. */
-  padding: 2px;
-}
-
-.settings__content-scroll {
-  grid-area: 1 / 2;
-}
-
-.settings__body {
-  min-width: 0;
-  width: 100%;
-  max-width: 840px;
-  margin-inline: auto;
-}
-
 .settings__panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -202,34 +138,10 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
   min-width: 0;
 }
 
-.settings__panel > *,
-.settings__body > * {
+.settings__panel > * {
   width: 100%;
   min-width: 0;
   margin-inline: auto;
-}
-
-/* 进入：淡入 + 自下而上 6px；退出：淡出 + 上移 4px，比进入更快一档。 */
-.settings-swap-enter-active {
-  transition:
-    opacity var(--copper-motion-component-enter, 180ms) var(--copper-easing),
-    transform var(--copper-motion-component-enter, 180ms) var(--copper-easing);
-}
-
-.settings-swap-leave-active {
-  transition:
-    opacity var(--copper-motion-component-exit, 120ms) var(--copper-easing),
-    transform var(--copper-motion-component-exit, 120ms) var(--copper-easing);
-}
-
-.settings-swap-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.settings-swap-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
 }
 
 .settings__nav {
@@ -237,7 +149,11 @@ function navigateTab(event:KeyboardEvent,id:(typeof tabs)[number]['id']){const i
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
   min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
 }
 
 .settings__nav-item {

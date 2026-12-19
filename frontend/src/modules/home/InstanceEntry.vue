@@ -31,8 +31,8 @@ import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import { usePlatform } from "../../composables/usePlatform";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
+import CoSelect from "../../components/ui/CoSelect.vue";
 import CoButton from "../../components/ui/CoButton.vue";
-import CoDropdown from "../../components/ui/CoDropdown.vue";
 import InstancePackPanel from "./InstancePackPanel.vue";
 import type { InstancePackSummary } from "../content-download/api";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
@@ -104,13 +104,13 @@ const loaderOptions = computed(() =>
   })),
 );
 
-/** 最新版是列表第一项（桌面版本库与 Android tag 都按新到旧排序）。 */
-const loaderLatest = computed(() => loaderOptions.value[0]?.value ?? "");
-
-/** 已安装且最新版不同时才允许升级。 */
-const loaderCanUpgrade = computed(
-  () => loaderInstalled.value && !!loaderLatest.value && loaderLatest.value !== loaderInstalledVersion.value,
-);
+const loaderAction = computed(() => {
+  if (!loaderInstalled.value) return "install";
+  if (selectedLoader.value === loaderInstalledVersion.value) return "reinstall";
+  const target = loaderOptions.value.findIndex(({ value }) => value === selectedLoader.value);
+  const installed = loaderOptions.value.findIndex(({ value }) => value === loaderInstalledVersion.value);
+  return target >= 0 && installed >= 0 && target < installed ? "upgrade" : "switch";
+});
 
 const loaderReason = computed(() => {
   const reason = loaderCatalog.value?.reason;
@@ -172,15 +172,10 @@ async function submitLoader(force: boolean, version: string) {
   }
 }
 
-function reinstallOrInstallLoader() {
-  const target = selectedLoader.value || loaderLatest.value;
-  void submitLoader(loaderInstalled.value, target);
+function runLoaderAction() {
+  void submitLoader(loaderAction.value === "reinstall", selectedLoader.value);
 }
 
-function upgradeLoader() {
-  if (!loaderCanUpgrade.value) return;
-  void submitLoader(false, loaderLatest.value);
-}
 
 let unlistenLoaderChanged: (() => void) | null = null;
 let unlistenLoaderJob: (() => void) | null = null;
@@ -505,40 +500,25 @@ function onUpdated(updated: VersionView) {
               <span class="entry__loader-version">{{ loaderInstalledLabel }}</span>
             </div>
             <div class="entry__loader-row">
-              <CoDropdown
+              <CoSelect
                 v-model="selectedLoader"
                 class="entry__loader-select"
                 :label="t('module.home.loader.version')"
                 :options="loaderOptions"
-                :placeholder="t('module.home.loader.version_placeholder')"
-                :empty-text="loaderReason || t('module.home.loader.no_versions')"
+                :placeholder="t(loaderLoading ? 'common.loading' : 'module.home.loader.no_versions')"
                 :disabled="loaderLoading || loaderBusy || !loaderOptions.length || !!current.compatibility"
               />
-              <div class="entry__loader-actions">
-                <CoButton
-                  size="sm"
-                  variant="primary"
-                  :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility"
-                  @click="reinstallOrInstallLoader"
-                >
-                  <RefreshCw v-if="loaderInstalled" :size="15" />
-                  <Download v-else :size="15" />
-                  {{
-                    loaderInstalled
-                      ? t("module.home.instance.mode.loader_reinstall")
-                      : t("module.home.instance.mode.loader_install")
-                  }}
-                </CoButton>
-                <CoButton
-                  size="sm"
-                  variant="secondary"
-                  :disabled="loaderLoading || loaderBusy || !loaderCanUpgrade || !!current.compatibility"
-                  @click="upgradeLoader"
-                >
-                  <Download :size="15" />
-                  {{ t("module.home.instance.mode.loader_upgrade") }}
-                </CoButton>
-              </div>
+              <CoButton
+                class="entry__loader-action"
+                size="sm"
+                variant="primary"
+                :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility"
+                @click="runLoaderAction"
+              >
+                <RefreshCw v-if="loaderAction === 'reinstall'" :size="15" />
+                <Download v-else :size="15" />
+                {{ t(`module.home.instance.mode.loader_${loaderAction}`) }}
+              </CoButton>
             </div>
             <p v-if="loaderReason && !loaderOptions.length" class="entry__hint">{{ loaderReason }}</p>
           </div>
@@ -773,29 +753,23 @@ function onUpdated(updated: VersionView) {
   white-space: nowrap;
 }
 
-/* 左下拉吃掉剩余宽度，右侧固定操作按钮；下拉展开时按钮留在顶部。 */
+/* 浮层列表不参与页面布局。 */
 .entry__loader-row {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--copper-space-2);
   min-width: 0;
 }
 
 .entry__loader-select {
-  flex: 1;
+  width: 100%;
   min-width: 0;
+  min-height: 36px;
+  font-size: 14px;
 }
 
-.entry__loader-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: var(--copper-space-2);
-}
-
-@media (max-width: 600px) {
-  .entry__loader-row { flex-direction: column; align-items: stretch; }
-  .entry__loader-actions { justify-content: flex-end; }
-}
+.entry__loader-action { min-height: 36px; }
 
 .entry__hint {
   margin: 0;
@@ -965,5 +939,44 @@ function onUpdated(updated: VersionView) {
   .entry__action {
     flex: 1 1 140px;
   }
+}
+/* Native desktop expanded mode: use the 16:9 canvas without scaling the UI. */
+@media (min-width: 1100px) {
+  .app-shell--expanded-window .entry {
+    padding: clamp(20px, 2vw, 36px);
+  }
+  .app-shell--expanded-window .entry__grid {
+    flex: 0 0 auto;
+    width: min(100%, max(860px, calc(100dvh * 16 / 9 - 240px)));
+    margin-inline: auto;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: clamp(20px, 2vw, 36px);
+  }
+  .app-shell--expanded-window .entry__main {
+    gap: 28px;
+    padding: clamp(24px, 2vw, 36px);
+  }
+  .app-shell--expanded-window .entry__cover {
+    width: 96px;
+    height: 96px;
+  }
+  .app-shell--expanded-window .entry__name { font-size: clamp(30px, 2.3vw, 42px); }
+  .app-shell--expanded-window :is(.entry__meta, .entry__row-label, .entry__action) { font-size: 16px; }
+  .app-shell--expanded-window :is(.entry__hint, .entry__warning, .entry__loader-version) { font-size: 14px; }
+  .app-shell--expanded-window :is(.entry__section-label, .entry__group-label) {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .app-shell--expanded-window .entry__row { min-height: 60px; }
+  .app-shell--expanded-window .entry__mode :deep(.co-segmented__item) {
+    min-height: 40px;
+    font-size: 15px;
+  }
+  .app-shell--expanded-window .entry__action {
+    min-height: 46px;
+    height: auto;
+    padding-block: 10px;
+  }
+  .app-shell--expanded-window .entry__group { gap: 8px; }
 }
 </style>

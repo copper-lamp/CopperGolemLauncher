@@ -14,6 +14,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { LoaderCircle, X } from "@lucide/vue";
 
+import { usePlatform } from "../../composables/usePlatform";
 import CoButton from "../../components/ui/CoButton.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
 import { showToast } from "../../composables/useToast";
@@ -40,6 +41,7 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 const gd = useGameDownload();
 
+const { isWindows } = usePlatform();
 const MB_KEY = "module.game-download";
 const PACK_KEY = "module.content-download.pack";
 
@@ -224,7 +226,7 @@ onUnmounted(() => {
           </CoButton>
           <CoButton variant="primary" :disabled="!canSubmit" @click="confirm">
             <LoaderCircle v-if="submitting" :size="14" class="spin" />
-            {{ packMode ? t("common.confirm") : t(MB_KEY + ".dialog.confirm") }}
+            {{ packMode ? t("common.confirm") : t(`${MB_KEY}.${isWindows ? "actions.install" : "dialog.confirm"}`) }}
           </CoButton>
         </footer>
       </div>

@@ -387,11 +387,23 @@ pub async fn android_apk_cancel_pick(
 }
 
 /// 前端因此无需按平台分支判断命令是否存在。
+///
+/// 取走记录时顺手结算安卓游玩会话：安卓没有内核进程监控，退出信箱是唯一可靠的
+/// 「游戏结束」信号。只有在 `pending` 属于该实例时才结算（服务内部判断），
+/// 所以宿主重放 / 误报不会把别的实例的会话算进来；宿主没写退出记录时宁可少计，
+/// 下次启动的 `recover` 会按心跳截断而不是把整段算上。
 #[tauri::command]
 pub async fn android_game_take_exit(
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<Option<crate::platform::android::ExitRecord>> {
-    crate::platform::android::take_exit_record(&data_root(&kernel)).map_err(into_command_error)
+    let record = crate::platform::android::take_exit_record(&data_root(&kernel))
+        .map_err(into_command_error)?;
+    if let Some(record) = record.as_ref() {
+        if let Err(error) = kernel.playtime().end(&record.instance_name) {
+            log::warn!("[game_download] 结算 Android 游玩时长失败：{error}");
+        }
+    }
+    Ok(record)
 }
 
 /// 取走一次 SAF 文件选择的落盘结果（take 语义）。

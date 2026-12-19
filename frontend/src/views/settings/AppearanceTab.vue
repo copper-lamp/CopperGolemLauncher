@@ -212,11 +212,8 @@ function pickAccent(event: Event): void {
   display: flex;
   align-self: stretch;
   height: 86px;
-  gap: 2px;
-  padding: 8px;
   overflow: hidden;
   border-radius: calc(var(--copper-radius-card) - 6px);
-  background: #101418;
 }
 
 .preview-pane {
@@ -225,8 +222,7 @@ function pickAccent(event: Event): void {
   flex: 1;
   flex-direction: column;
   gap: 4px;
-  padding: 6px;
-  border-radius: 6px;
+  padding: 10px;
 }
 
 .preview-pane--dark {
@@ -243,7 +239,6 @@ function pickAccent(event: Event): void {
   position: absolute;
   top: 0;
   left: 0;
-  border-radius: 6px 0 0 6px;
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
 

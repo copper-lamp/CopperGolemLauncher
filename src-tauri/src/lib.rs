@@ -176,6 +176,7 @@ use services::github_proxy::GithubProxyService;
 use services::i18n::I18nService;
 use services::llm::LlmConfigService;
 use services::paths::Paths;
+use services::playtime::PlaytimeService;
 use services::registry::RegistryService;
 use services::settings::{defaults as settings_defaults, SettingsService};
 use services::theme::ThemeService;
@@ -328,6 +329,16 @@ pub fn run() {
                 github_proxy.clone(),
             ));
 
+            // 游玩时长：数据文件落在内核数据目录的 `playtime.json`。
+            //
+            // 恢复放在这里而不是第一次采集时：上一次进程被杀留下的 pending 必须
+            // 在任何 begin 之前按「截到心跳」的规则结算，否则第一次启动新游戏时
+            // 旧会话会被当成「重新开始前结算」，而那句话的前提也是同一条规则。
+            // 位置选在 KernelContext 构造之前、模块 boot 之前，此时还没有任何
+            // 采集者能拿到服务，不存在与恢复竞争的窗口。
+            let playtime = Arc::new(PlaytimeService::new(paths.data_dir()));
+            playtime.recover();
+
             let kernel = KernelContext::new(
                 runtime,
                 paths,
@@ -338,6 +349,7 @@ pub fn run() {
                 theme,
                 tips,
                 github_proxy,
+                playtime,
                 download,
                 account,
                 window,
@@ -602,6 +614,9 @@ pub fn run() {
             commands::home::home_client_delete,
             commands::home::home_client_set_inject_delay,
             commands::home::home_client_reinject,
+            // 开始页小组件：游玩时长与陪伴时间（数据源 PlaytimeService）
+            commands::home::home_playtime_sessions,
+            commands::home::home_playtime_companion,
             // 游戏下载模块（game-download）
             commands::game_download::game_download_manifest,
             commands::game_download::game_download_loaders,

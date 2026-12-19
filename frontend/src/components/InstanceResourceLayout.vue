@@ -1,12 +1,11 @@
 <script setup lang="ts">
-// 资源管理三页共用的左右骨架：左 7fr 资源条目、右 3fr 详情 / 操作。
-//
-// 只负责版面，不感知业务：主区放筛选与列表，副栏放搜索、导入按钮和详情面板。
-// 横屏（包括安卓）保持 7:3；只有宽度小于 600px 时才退化为上下布局作为防御。
+// 左主区放筛选与列表，右副栏放搜索、导入和详情。默认 7:3，
+// 桌面管理页可选用 6:4；安卓原生模块页仍使用默认布局。
+defineProps<{ expanded?: boolean }>();
 </script>
 
 <template>
-  <div class="resource-layout">
+  <div class="resource-layout" :class="{ 'resource-layout--expanded': expanded }">
     <section class="resource-layout__main"><slot /></section>
     <aside class="resource-layout__aside"><slot name="aside" /></aside>
   </div>
@@ -36,6 +35,20 @@
   .resource-layout {
     gap: var(--copper-space-3);
     padding: var(--copper-space-3);
+  }
+}
+
+/* 大窗口使用更宽的操作/详情区，保留列表与副栏各自的滚动空间。 */
+@media (min-width: 601px) {
+  html[data-form-factor="desktop"] .resource-layout--expanded {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 4fr);
+    gap: clamp(14px, 1.25vw, 22px);
+    padding: clamp(14px, 1.4vw, 24px);
+  }
+
+  html[data-form-factor="desktop"] .resource-layout--expanded .resource-layout__main,
+  html[data-form-factor="desktop"] .resource-layout--expanded .resource-layout__aside {
+    gap: var(--copper-space-4);
   }
 }
 
