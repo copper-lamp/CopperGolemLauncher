@@ -52,6 +52,8 @@ pub struct AddonFrontendView {
     pub style_urls: Vec<String>,
     /// Derived from actual manifest event declarations, not frontend self-report.
     pub frontend_events: Vec<String>,
+    /// Extension points declared by the manifest; the host arbitrates exclusive ownership.
+    pub extensions: Vec<String>,
     pub sdk_version: Option<u32>,
     #[serde(rename = "nativeBackend", skip_serializing_if = "Option::is_none")]
     pub native_backend: Option<bool>,
@@ -104,6 +106,7 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
             sdk_version: manifest.frontend.sdk_version,
             native_backend: manifest.is_native().then_some(true),
             frontend_events: manifest.events.subscribe.iter().chain(manifest.events.publish.iter()).map(|name| name.replace('.', "-")).collect(),
+            extensions: manifest.extensions.clone(),
         });
     }
 

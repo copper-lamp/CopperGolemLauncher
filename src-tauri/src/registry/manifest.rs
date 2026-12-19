@@ -61,6 +61,9 @@ pub const API_VERSION_V1: u32 = 1;
 pub const API_VERSION_V2: u32 = 2;
 pub const SUPPORTED_API_VERSIONS: &[u32] = &[API_VERSION_V1, API_VERSION_V2];
 pub const FRONTEND_SDK_VERSION_V1: u32 = 1;
+/// Extension points an installed frontend SDK module may claim.
+pub const EXTENSION_GAME_VERSION_SOURCE: &str = "game.version-source";
+pub const EXTENSION_POINTS: &[&str] = &[EXTENSION_GAME_VERSION_SOURCE];
 pub const NODE_BACKEND_REMOVED: &str = "node_backend_removed";
 pub const NODE_MIGRATION_MESSAGE: &str =
     "此模块使用已移除的 Node 后端。请安装基于前端 SDK 的新版；现有模块及其数据已保留。";
@@ -163,6 +166,9 @@ module_manifest! {
     /// 与发起请求是两个方向，各有各的上界。
     #[serde(default)]
     pub intents: Vec<String>,
+    /// 模块声明接管的扩展点；同一扩展点只允许一个已启用的模块接管。
+    #[serde(default)]
+    pub extensions: Vec<String>,
     /// 图标相对路径。
     #[serde(default)]
     pub icon: String,
@@ -680,6 +686,22 @@ impl ModuleManifest {
                 "intents 含重复意图名 `{duplicate}`"
             )));
         }
+        if !self.extensions.is_empty() && !self.uses_frontend_sdk() {
+            return Err(KernelError::Module("extensions 只允许前端 SDK 模块声明".into()));
+        }
+        for point in &self.extensions {
+            if !EXTENSION_POINTS.contains(&point.as_str()) {
+                return Err(KernelError::Module(format!(
+                    "extensions 含未知扩展点 `{point}`，合法取值：{}",
+                    EXTENSION_POINTS.join(" / ")
+                )));
+            }
+        }
+        if let Some(duplicate) = first_duplicate(&self.extensions) {
+            return Err(KernelError::Module(format!(
+                "extensions 含重复扩展点 `{duplicate}`"
+            )));
+        }
 
         Ok(())
     }
@@ -1174,6 +1196,25 @@ mod tests {
             "\"windows-x86_64\":\"backend/native-demo.exe\",\"windows-x86_64\":\"backend/other.exe\"",
         );
         assert!(ModuleManifest::parse_and_validate(json.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn extension_point_declarations_are_validated_for_sdk_modules() {
+        let raw: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        let validate = |value: &serde_json::Value| ModuleManifest::parse_and_validate(&serde_json::to_vec(value).unwrap());
+        let mut m = raw.clone();
+        m["schema_version"] = serde_json::json!("3");
+        m.as_object_mut().unwrap().remove("backend");
+        m["frontend"]["sdk_version"] = serde_json::json!(1);
+        m["extensions"] = serde_json::json!(["game.version-source"]);
+        assert!(validate(&m).unwrap().extensions == vec!["game.version-source"]);
+        m["extensions"] = serde_json::json!(["game.version-source", "game.version-source"]);
+        assert!(validate(&m).is_err());
+        m["extensions"] = serde_json::json!(["unknown.extension"]);
+        assert!(validate(&m).is_err());
+        let mut legacy = raw.clone();
+        legacy["extensions"] = serde_json::json!(["game.version-source"]);
+        assert!(validate(&legacy).is_err());
     }
 
     #[test]

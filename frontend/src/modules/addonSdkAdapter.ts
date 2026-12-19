@@ -14,10 +14,27 @@ import type { AddonScope } from "./addonScope";
 import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1, ModuleBackendErrorV1, NativeCredentialStatusV1, NativeScopeV1 } from "./hostSdkV1";
 import { registerAddonNav, setAddonBreadcrumbs } from "./registry";
 import { showToast } from "../composables/useToast";
+import { gameCatalog, registerVersionSource, toPublicManifest } from "./addonExtensions";
+import { gameInstall, gameLoaders } from "./game-download/api";
+import CoButton from "../components/ui/CoButton.vue";
+import CoBadge from "../components/ui/CoBadge.vue";
+import CoSelect from "../components/ui/CoSelect.vue";
+import CoSwitch from "../components/ui/CoSwitch.vue";
+import CoTextField from "../components/ui/CoTextField.vue";
+import CoSegmented from "../components/ui/CoSegmented.vue";
+import CoProgress from "../components/ui/CoProgress.vue";
+import CoPagination from "../components/ui/CoPagination.vue";
+import CoTabStrip from "../components/ui/CoTabStrip.vue";
+import CoSkeleton from "../components/ui/CoSkeleton.vue";
+import CoRingProgress from "../components/ui/CoRingProgress.vue";
+import CoNumberWheel from "../components/ui/CoNumberWheel.vue";
+import CoDropdown from "../components/ui/CoDropdown.vue";
+import CoInstanceSelect from "../components/ui/CoInstanceSelect.vue";
 
 const titlebarTarget = "#copper-titlebar-actions";
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/;
 const publicEvents = new Set<keyof AddonEventsV1>(["version-installed", "version-removed", "versions-changed"]);
+const hostComponents = { CoButton, CoBadge, CoSelect, CoSwitch, CoTextField, CoSegmented, CoProgress, CoPagination, CoTabStrip, CoSkeleton, CoRingProgress, CoNumberWheel, CoDropdown, CoInstanceSelect };
 const locale = readonly(useLocaleRef());
 const theme = readonly(themeState);
 
@@ -194,7 +211,7 @@ export function activateSdkAddon(
     scope.assertActive();
     return result;
   };
-  const requestCapability = <T>(capability: "storage.get" | "storage.set" | "intent.request", params: Record<string, AddonJson>) =>
+  const requestCapability = <T>(capability: "storage.get" | "storage.set" | "storage.remove" | "storage.list" | "intent.request", params: Record<string, AddonJson>) =>
     call<T>("module_frontend_capability", { moduleId: id, capability, params });
   const capabilities: CopperCapabilitiesV1 = {
     ...native,
@@ -202,6 +219,16 @@ export function activateSdkAddon(
     storage: {
       get: (key) => current(async () => (await requestCapability<{ value: AddonJson }>("storage.get", { key })).value),
       set: (key, value) => current(async () => { await requestCapability<{ stored: true }>("storage.set", { key, value }); }),
+      remove: (key) => current(async () => (await requestCapability<{ removed: boolean }>("storage.remove", { key })).removed),
+      list: (prefix) => current(async () => (await requestCapability<{ keys: string[] }>("storage.list", { prefix: prefix ?? "" })).keys),
+    },
+    game: {
+      listVersions: () => current(async () => toPublicManifest(await gameCatalog())),
+      loaders: (versionId) => current(async () => {
+        const options = await gameLoaders(versionId);
+        return { lipAvailable: options.lip_available, versions: options.loaders.map(loader => ({ version: loader.version, compatible: loader.compatible })) };
+      }),
+      install: (versionId, instanceName, loader) => current(async () => gameInstall(versionId, instanceName, loader)),
     },
     events: {
       on(event, handler) {
@@ -238,6 +265,12 @@ export function activateSdkAddon(
       if (version === 1 && hasIpcBridge() && Object.prototype.hasOwnProperty.call(capabilities, name)) return capabilities[name];
     },
     ui: {
+      components: Object.freeze(hostComponents),
+      registerExtension(point, extension) {
+        scope.assertActive();
+        if (point === "game.version-source") return scope.own(registerVersionSource(id, extension));
+        throw new Error("Unsupported addon extension point: " + point);
+      },
       titlebarTarget,
       setBreadcrumbs(items) {
         scope.assertActive();

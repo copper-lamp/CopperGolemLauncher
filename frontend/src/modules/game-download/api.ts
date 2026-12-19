@@ -45,6 +45,8 @@ export interface GameManifestView {
   previews: GameVersionView[];
 }
 
+/** 扩展点取回的版本清单必须完整且与内核一致，不允许新增下载地址或伪版本。 */
+
 /** 加载器候选版本（与后端 `loader_catalog::LoaderOption` 同构）。 */
 export interface LoaderOption {
   version: string;

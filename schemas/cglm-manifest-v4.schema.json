@@ -270,6 +270,14 @@
         "$ref": "#/$defs/dottedName"
       }
     },
+    "extensions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["game.version-source"]
+      },
+      "description": "Host extension points claimed by this module. An exclusive point can be claimed by only one enabled module."
+    },
     "icon": {
       "type": "string"
     },

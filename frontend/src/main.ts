@@ -68,7 +68,17 @@ const IPC_BRIDGE_TIMEOUT_MS = 10000;
 // 最早安装：引导期异常发生在首帧之前，晚一步就只剩「卡加载」这一个现象。
 installBootDiagnostics();
 
+import CoButton from "./components/ui/CoButton.vue";
+import CoBadge from "./components/ui/CoBadge.vue";
+import CoSelect from "./components/ui/CoSelect.vue";
+import CoSwitch from "./components/ui/CoSwitch.vue";
+import CoTextField from "./components/ui/CoTextField.vue";
+import CoSegmented from "./components/ui/CoSegmented.vue";
+import CoProgress from "./components/ui/CoProgress.vue";
+import CoTabStrip from "./components/ui/CoTabStrip.vue";
+
 const app = createApp(App);
+for (const [name, component] of Object.entries({ CoButton, CoBadge, CoSelect, CoSwitch, CoTextField, CoSegmented, CoProgress, CoTabStrip })) app.component(name, component);
 app.use(router);
 
 // 渲染期异常必须留下痕迹，否则用户看到的只是一个不再刷新的界面。
