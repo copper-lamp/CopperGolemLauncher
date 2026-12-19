@@ -66,6 +66,14 @@ const LONG_RUNNING_COMMANDS: Record<string, number> = {
   // 安装流水线（校验整包、解包、注册版本）与整包重装。
   game_download_install: 900_000,
   game_download_import_apk: 900_000,
+  // Play 登录在宿主内最多等待 180 秒，随后还需完成账号会话初始化。
+  play_sign_in: 360_000,
+  play_details: 180_000,
+  play_version_catalog: 120_000,
+  // Play 下载命令在文件全部下载完成后才返回；进度走独立事件。
+  play_download: 7_200_000,
+  play_download_version: 7_200_000,
+  play_install: 900_000,
   // 下载与安装共用的长任务投递。
   download_enqueue: 120_000,
   // 内容下载：远端清单 / 详情 / 文档 / 环境探测（均带网络往返）。

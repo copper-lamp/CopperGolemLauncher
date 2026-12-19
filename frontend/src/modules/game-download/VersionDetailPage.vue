@@ -22,7 +22,7 @@ import { usePlatform } from "../../composables/usePlatform";
 import InstanceNameDialog from "./InstanceNameDialog.vue";
 import type { GameVersionView } from "./api";
 import { gameVersionIcon } from "./gameVersionIcon";
-import { playCancelDownload, playDownloadVersion, playErrorKey } from "./playApi";
+import { playCancelDownload, playDownloadVersion, playErrorKey, playErrorMessage } from "./playApi";
 import {
   findPlayVersion,
   initPlayEvents,
@@ -115,7 +115,7 @@ async function downloadPlayBuild() {
   } catch (error) {
     const key = playErrorKey(error);
     showToast(
-      key ? t(`${MB_KEY}.play.errors.${key}`) : String(error).replace(/^Error:\s*/, ""),
+      key ? t(`${MB_KEY}.play.errors.${key}`) : playErrorMessage(error),
       "error",
     );
   }

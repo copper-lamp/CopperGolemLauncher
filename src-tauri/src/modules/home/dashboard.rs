@@ -54,7 +54,7 @@ pub struct DashboardEntry {
 pub fn entries(kernel: &KernelContext) -> Vec<DashboardEntry> {
     let mut out = Vec::new();
     for version in super::HomeModule::list_versions(kernel) {
-        let Ok(roots) = content::content_roots(kernel, &version.name) else {
+        let Ok(roots) = crate::services::instance_access::content_roots(&kernel.versions_root(), &version.name) else {
             continue;
         };
         if let Some(worlds) = content::first_player_worlds_dir(&roots) {

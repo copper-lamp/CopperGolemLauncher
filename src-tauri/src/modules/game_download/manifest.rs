@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::KernelError;
-use crate::modules::content_download::loader_catalog;
+use crate::services::loader_catalog;
 
 use super::installer::Ctx;
 
@@ -462,7 +462,7 @@ mod tests {
     /// 加载器徽标由目录按游戏版本判定（版本库给的就是支持该版本的加载器）。
     #[test]
     fn view_marks_loader_from_catalog() {
-        use crate::modules::content_download::loader_catalog::LoaderCatalog;
+        use crate::services::loader_catalog::LoaderCatalog;
         let catalog = LoaderCatalog::from_map_for_test(&[("1.21.130.22", &["1.9.9", "1.9.8"])]);
         let sample = r#"{
             "fileVersion": 1,

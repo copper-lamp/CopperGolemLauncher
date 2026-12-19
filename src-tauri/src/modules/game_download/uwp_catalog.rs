@@ -30,14 +30,7 @@
 
 use std::sync::OnceLock;
 
-/// UWP 正式包身份（商店零售包）。
-pub const RELEASE_IDENTITY: &str = "Microsoft.MinecraftUWP";
-/// UWP 预览包身份（`Minecraft Preview`）。
-pub const PREVIEW_IDENTITY: &str = "Microsoft.MinecraftWindowsBeta";
-/// 正式包族名。
-pub const RELEASE_FAMILY: &str = "Microsoft.MinecraftUWP_8wekyb3d8bbwe";
-/// 预览包族名。
-pub const PREVIEW_FAMILY: &str = "Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe";
+use crate::platform::uwp::package::{PREVIEW_FAMILY, PREVIEW_IDENTITY, RELEASE_FAMILY, RELEASE_IDENTITY};
 
 /// 内嵌的 UWP 版本目录（LeviLauncher 同源数据）。
 const CATALOG_JSON: &str = include_str!("uwp_versions.json");

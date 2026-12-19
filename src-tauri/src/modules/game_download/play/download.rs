@@ -132,14 +132,14 @@ pub async fn download_version(
         .ensure_session(&mut account)
         .await
         .map_err(|error| {
-            publish(kernel, details, "failed", 0, 0, Some(&error.to_string()));
+            publish(kernel, details, "failed", 0, 0, Some(&error));
             error
         })?;
     let delivery = client
         .delivery(&mut account, version_code, details.offer_type)
         .await
         .map_err(|error| {
-            publish(kernel, details, "failed", 0, 0, Some(&error.to_string()));
+            publish(kernel, details, "failed", 0, 0, Some(&error));
             error
         })?;
     // Persist refreshed tokens/check-in before the long download; a crash must
@@ -434,7 +434,7 @@ fn publish(
     state: &str,
     done: u64,
     total: u64,
-    error: Option<&str>,
+    error: Option<&PlayError>,
 ) {
     kernel.events().publish(
         "play.download",
@@ -444,7 +444,8 @@ fn publish(
             "state": state,
             "bytesDone": done,
             "bytesTotal": total,
-            "error": error,
+            "error": error.map(|e| crate::error::errtips::redact_message(&e.message)),
+            "errorCode": error.map(PlayError::code),
         }),
     );
 }

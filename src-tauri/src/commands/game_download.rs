@@ -4,10 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use tauri::State;
 use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
-use crate::modules::game_download::{apk, installer::{self, Ctx}};
-use crate::modules::home::meta::{self, AndroidVersionMeta, VersionMeta};
+use crate::modules::game_download::installer::{self, Ctx};
+use crate::services::android_package as apk;
+use crate::services::instance_metadata::{self as meta, AndroidVersionMeta, VersionMeta};
 use crate::modules::game_download::manifest::{self, ManifestView};
-use crate::modules::content_download::loader_catalog;
+use crate::services::loader_catalog;
 use crate::state::KernelContext;
 
 /// 版本清单（可选强制刷新源）+ 加载器可用性徽标 + 本地已下载徽标。
@@ -99,7 +100,6 @@ pub async fn game_download_install(
     #[cfg(not(target_os = "android"))]
     installer::enqueue(
         &Ctx::from_kernel(&kernel),
-        &installer::install_lock(),
         &id,
         &instance,
         loader.as_deref(),
@@ -114,7 +114,7 @@ pub fn game_download_retry(kernel: State<'_, KernelContext>, instance: String) -
     #[cfg(target_os = "android")]
     { let _ = (kernel, instance); return Err(into_command_error(KernelError::InvalidArgument("Android 不支持 Windows 游戏安装重试".into()))); }
     #[cfg(not(target_os = "android"))]
-    installer::retry_instance(&Ctx::from_kernel(&kernel), &installer::install_lock(), &instance)
+    installer::retry_instance(&Ctx::from_kernel(&kernel), &instance)
         .map_err(into_command_error)
 }
 
@@ -124,7 +124,7 @@ pub fn game_download_retry_version(kernel: State<'_, KernelContext>, id: String)
     #[cfg(target_os = "android")]
     { let _ = (kernel, id); return Err(into_command_error(KernelError::InvalidArgument("Android 不支持 Windows 游戏安装重试".into()))); }
     #[cfg(not(target_os = "android"))]
-    installer::retry_version(&Ctx::from_kernel(&kernel), &installer::install_lock(), &id)
+    installer::retry_version(&Ctx::from_kernel(&kernel), &id)
         .map_err(into_command_error)
 }
 
@@ -132,7 +132,7 @@ pub fn game_download_retry_version(kernel: State<'_, KernelContext>, id: String)
 #[tauri::command]
 pub fn game_download_resume_pending(kernel: State<'_, KernelContext>) -> CommandResult<()> {
     let ctx = Ctx::from_kernel(&kernel);
-    installer::resume_pending(&ctx, &installer::install_lock());
+    installer::resume_pending(&ctx);
     Ok(())
 }
 

@@ -26,8 +26,8 @@
 # Where it is applied
 # -------------------
 # Into the unpacked cargo registry, because cargo unpacks crates there. The
-# script looks at the repository-local CARGO_HOME first (`.cargohome`, which is
-# what `scripts/build-android-apk.cmd` uses), then falls back to `%CARGO_HOME%`
+# script looks at the repository-local CARGO_HOME first (`.cargohome`, as used
+# by the Android build), then falls back to `%CARGO_HOME%`
 # or `%USERPROFILE%\.cargo`.
 #
 # Re-run it after a `cargo update` pulls a different `openssl-src` version, or on
@@ -66,7 +66,7 @@ foreach ($cargoHome in $candidates) {
 if (-not $target) {
     Write-Warning "[openssl-src] $crateName is not unpacked in any known cargo home:"
     $candidates | ForEach-Object { Write-Warning "  - $_" }
-    Write-Warning "[openssl-src] Build once so cargo unpacks it (scripts\build-android-apk.cmd), then re-run this script."
+    Write-Warning "[openssl-src] Build once so cargo unpacks it into a Cargo home, then re-run this script."
     exit 1
 }
 

@@ -2,7 +2,7 @@
 //!
 //! 附加模块装载链路的文件分工：
 //! - [`manifest`]：`module.json` 的内核侧契约与校验；
-//! - [`module_entry`]：动态库入口符号契约与导出宏（ABI 触点，已被 [`helper_backend`] 取代）；
+//! - [`module_entry`]：历史动态库入口 ABI 声明与导出宏（不参与当前宿主装载）；
 //! - [`loader`]：装载后端抽象 + 扫描 / 校验 / 注册编排；
 //! - [`helper_backend`]：受监管子进程装载后端（当前实现）：IPC 会话 + [`modules::Module`] 代理；
 //! - [`capability`]：插件能力请求的宿主派发（身份取自会话绑定，未知能力 fail closed）；
@@ -14,7 +14,7 @@
 
 pub mod addon_events;
 pub mod capability;
-pub mod dylib_backend;
+mod backend_artifact;
 pub mod events;
 pub mod frontend;
 pub mod helper_backend;

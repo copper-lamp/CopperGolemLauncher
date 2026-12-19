@@ -299,6 +299,16 @@ pub(crate) fn dispatch_frontend(
             storage.set(module_id, &params.key, params.value).map_err(storage_error)?;
             Ok(json!({ "stored": true }))
         }
+        CAPABILITY_STORAGE_REMOVE => {
+            let params: StorageKeyParams = parse_params(params)?;
+            let removed = storage.remove(module_id, &params.key).map_err(storage_error)?;
+            Ok(json!({ "removed": removed }))
+        }
+        CAPABILITY_STORAGE_LIST => {
+            let params: StorageListParams = parse_params(params)?;
+            let keys = storage.list(module_id, params.prefix.as_deref().unwrap_or("")).map_err(storage_error)?;
+            Ok(json!({ "keys": keys }))
+        }
         CAPABILITY_INTENT_REQUEST => {
             let params: IntentRequestParams = parse_params(params)?;
             if params.intent != "instances.list" {
@@ -330,7 +340,7 @@ pub(crate) fn dispatch_frontend(
                 kernel.sandbox().enforce(module_id, Permission::Intents, "intents.request", &params.intent)
                     .map_err(sandbox_error)?;
             }
-            Ok(json!({ "result": crate::modules::home::HomeModule::list_versions(kernel) }))
+            Ok(json!({ "result": crate::services::instance_query::list_versions(&kernel.versions_root()) }))
         }
         other => Err(CapabilityError {
             code: "capability_not_supported",

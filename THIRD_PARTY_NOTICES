@@ -31,7 +31,7 @@ by this notice; their upstream redistribution terms and hashes must be added
 before a release that still ships them.
 
 CopperCore files currently carrying the migration or derived implementation:
-  src-tauri/src/modules/game_download/msixvc.rs
+  src-tauri/src/platform/msixvc.rs
   src-tauri/src/modules/game_download/extractor.rs (integration boundary)
   src-tauri/src/modules/game_download/installer.rs (authorization integration boundary)
   src-tauri/src/services/native_install.rs (Store install orchestration, device provisioning)

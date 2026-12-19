@@ -5,8 +5,6 @@
 //! 重启都不会丢失；进度、取消、重试与移除都由本模块负责。
 
 use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +14,7 @@ use serde_json::json;
 
 use crate::{
     error::KernelError,
-    modules::lip::{self, Cancel, Sink},
+    services::lip_engine::{self as lip, Cancel, Sink},
     registry::events::EventBus,
     services::database::DatabaseService,
     state::KernelContext,
@@ -138,13 +136,8 @@ fn publish_snapshot(db: &DatabaseService, events: &EventBus, id: i64) {
     }
 }
 
-fn cancels() -> &'static Mutex<HashMap<i64, Cancel>> {
-    static FLAGS: OnceLock<Mutex<HashMap<i64, Cancel>>> = OnceLock::new();
-    FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn cancel_for(id: i64) -> Cancel {
-    cancels()
+fn cancel_for(kernel: &KernelContext, id: i64) -> Cancel {
+    kernel.game_install().loader_cancels
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(&id)
@@ -152,17 +145,17 @@ fn cancel_for(id: i64) -> Cancel {
         .unwrap_or_default()
 }
 
-fn register_cancel(id: i64) -> Cancel {
+fn register_cancel(kernel: &KernelContext, id: i64) -> Cancel {
     let cancel = Cancel::new();
-    cancels()
+    kernel.game_install().loader_cancels
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(id, cancel.clone());
     cancel
 }
 
-fn drop_cancel(id: i64) {
-    cancels()
+fn drop_cancel(kernel: &KernelContext, id: i64) {
+    kernel.game_install().loader_cancels
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&id);
@@ -294,19 +287,19 @@ async fn run(kernel: KernelContext, id: i64) {
         Ok(None) => return,
         Err(error) => {
             let _ = finish(&kernel, id, "failed", None, STAGE_PREPARING, Some(error.to_string()));
-            drop_cancel(id);
+            drop_cancel(&kernel, id);
             return;
         }
     };
-    let cancel = cancel_for(id);
+    let cancel = cancel_for(&kernel, id);
     if cancel.is_cancelled() {
         let _ = finish(&kernel, id, "cancelled", None, job.stage.as_str(), None);
-        drop_cancel(id);
+        drop_cancel(&kernel, id);
         return;
     }
     if let Err(error) = mark_running(&kernel, id) {
         let _ = finish(&kernel, id, "failed", None, STAGE_PREPARING, Some(error.to_string()));
-        drop_cancel(id);
+        drop_cancel(&kernel, id);
         return;
     }
 
@@ -339,11 +332,11 @@ async fn run(kernel: KernelContext, id: i64) {
         stage,
         error,
     );
-    drop_cancel(id);
+    drop_cancel(&kernel, id);
 }
 
 fn spawn(kernel: &KernelContext, id: i64) {
-    register_cancel(id);
+    register_cancel(&kernel, id);
     let next = kernel.clone();
     kernel.runtime().spawn(async move { run(next, id).await });
 }
@@ -408,7 +401,7 @@ pub fn cancel(kernel: &KernelContext, id: i64) -> Result<(), KernelError> {
     if !matches!(job.state.as_str(), "queued" | "running") {
         return Ok(());
     }
-    cancel_for(id).cancel();
+    cancel_for(&kernel, id).cancel();
     Ok(())
 }
 

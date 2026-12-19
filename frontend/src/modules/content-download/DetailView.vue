@@ -54,7 +54,7 @@ import RailToc from "./RailToc.vue";
 import InstanceNameDialog from "../game-download/InstanceNameDialog.vue";
 import type { PackDialogContext } from "../game-download/pack-dialog";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
-import { usePlatform } from "../../composables/usePlatform";
+import { currentPlatform, usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
@@ -152,6 +152,8 @@ function installPack(instance: string) {
     .catch((error) => showToast(String(error).replace(/^Error:\s*/, ""), "error"));
 }
 const { isMobile: drawerMode } = usePlatform();
+/** 安卓端 Arke 以预加载原生模块安装，LIP 页面在那里不可用。 */
+const isAndroid = computed(() => currentPlatform() === "android-arm64");
 const tocOpen = ref(false);
 watch(drawerMode, () => { tocOpen.value = false; });
 onBeforeRouteLeave(() => { tocOpen.value = false; });
@@ -611,11 +613,16 @@ async function arkeReady(): Promise<boolean> {
   }
 }
 
-/** 跳启动器内的 Arke 详情页（lip 来源，可直接安装），不再外链 GitHub。 */
+/** 跳启动器内的 Arke 详情页，不再外链 GitHub。
+ *
+ * 桌面走 LIP（lip 安装入口）；安卓端 Arke 同样在内容市场，但来源是安卓模组
+ * （LeviMC 目录声明了 android-arm64），经 LIP 安装入口在那边不可用。
+ */
 function goInstallArke() {
   arkeMissing.value = null;
   pendingOrigin.value = undefined;
-  void router.push("/content/" + encodeURIComponent("lip:github.com/LiteLDev/Arke"));
+  const id = isAndroid.value ? "lla:github.com/LiteLDev/Arke" : "lip:github.com/LiteLDev/Arke";
+  void router.push("/content/" + encodeURIComponent(id));
 }
 
 async function downloadWithoutArke() {

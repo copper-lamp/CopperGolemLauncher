@@ -41,7 +41,7 @@ const INDEX_CACHE_KEY: &str = "content/lip/desktop-v5-index";
 const INDEX_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 fn parse_valid_index(raw: &Value) -> Result<IndexData, KernelError> {
-    let index = parse_index(raw, &crate::modules::lip::Environment::current().platform)?;
+    let index = parse_index(raw, &crate::services::lip_engine::Environment::current().platform)?;
     Ok(index)
 }
 
@@ -100,7 +100,7 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 fn package_row(row: &Value) -> Option<Package> {
     let id = text(row, "id");
     let name = text(row, "name");
-    if detail_url(id).is_none() || super::is_levilamina_identifier(id) || super::is_levilamina_name(name) { return None; }
+    if detail_url(id).is_none() || crate::services::loader_catalog::is_levilamina_identifier(id) || crate::services::loader_catalog::is_levilamina_name(name) { return None; }
     let author = text(row, "owner");
     Some(Package {
         identifier: id.into(), name: if name.is_empty() { id } else { name }.into(),
@@ -226,7 +226,7 @@ pub async fn list(
 pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<ContentDetail, KernelError> {
     let base = identifier.split('#').next().unwrap_or(identifier);
     let key = if base.split('/').count() == 2 { format!("github.com/{base}") } else { base.to_owned() };
-    if super::is_levilamina_identifier(&key) {
+    if crate::services::loader_catalog::is_levilamina_identifier(&key) {
         return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
     }
     let url = detail_url(&key).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
@@ -239,7 +239,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
     validate_detail(&raw, &key)?;
     let pkg = package_row(&raw).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
     let mut item = package_to_item(&pkg);
-    let platform = crate::modules::lip::Environment::current().platform;
+    let platform = crate::services::lip_engine::Environment::current().platform;
     let mut files: Vec<ContentFile> = Vec::new();
     for release in raw["versions"].as_array().into_iter().flatten() {
         let vers = text(release, "version");
@@ -313,7 +313,7 @@ pub async fn readme(
     locale: &str,
 ) -> Result<Option<String>, KernelError> {
     let key = identifier.split('#').next().unwrap_or(identifier);
-    if super::is_levilamina_identifier(key) {
+    if crate::services::loader_catalog::is_levilamina_identifier(key) {
         return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
     }
     let Some(url) = infer_project_url(key) else {

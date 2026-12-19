@@ -18,13 +18,13 @@ pub mod proto;
 pub mod session;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::KernelError;
-use crate::modules::game_download::{apk, import};
+use crate::modules::game_download::import;
+use crate::services::android_package as apk;
 use crate::state::KernelContext;
 
 pub use client::{AppDetails, PlayClient, PlayError, PlayErrorKind};
@@ -36,22 +36,21 @@ use session::PlayAccountStatus;
 const SIGN_IN_RESULT: &str = "play_sign_in_result.json";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
 
-static INSTALL_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Map protocol failures onto the kernel error surface.
 ///
-/// The message keeps the stable code prefix (`play_not_purchased: ...`) so the
-/// UI can choose an actionable hint without parsing English text.
+/// The stable code is carried separately from diagnostics that may be redacted.
 pub fn map_error(error: PlayError) -> KernelError {
-    let text = format!("{}: {}", error.code(), error.message);
-    match error.kind {
+    let code = error.code();
+    let cause = match error.kind {
         PlayErrorKind::Cancelled => KernelError::Cancelled(error.message),
         PlayErrorKind::NotPurchased
         | PlayErrorKind::NotAvailable
         | PlayErrorKind::Unauthorized
-        | PlayErrorKind::Unsupported => KernelError::InvalidArgument(text),
-        _ => KernelError::Module(text),
-    }
+        | PlayErrorKind::Unsupported => KernelError::InvalidArgument(error.message),
+        _ => KernelError::Module(error.message),
+    };
+    cause.with_code("play", code)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,9 +99,8 @@ pub async fn sign_in(kernel: &KernelContext) -> Result<PlayAccountStatus, Kernel
     loop {
         if Instant::now() >= deadline {
             let _ = std::fs::remove_file(&mailbox);
-            return Err(KernelError::Module(
-                "play_sign_in_timeout: 登录超时，请重试".into(),
-            ));
+            return Err(KernelError::Module("登录超时，请重试".into())
+                .with_code("play", "play_sign_in_timeout"));
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
         let Ok(raw) = tokio::fs::read(&mailbox).await else {
@@ -118,15 +116,12 @@ pub async fn sign_in(kernel: &KernelContext) -> Result<PlayAccountStatus, Kernel
         }
         let _ = std::fs::remove_file(&mailbox);
         if !result.error.is_empty() {
-            return Err(KernelError::InvalidArgument(format!(
-                "play_sign_in_failed: {}",
-                result.error
-            )));
+            return Err(KernelError::InvalidArgument(result.error)
+                .with_code("play", "play_sign_in_failed"));
         }
         if result.token.is_empty() {
-            return Err(KernelError::InvalidArgument(
-                "play_sign_in_failed: 没有取得 Google 授权令牌".into(),
-            ));
+            return Err(KernelError::InvalidArgument("没有取得 Google 授权令牌".into())
+                .with_code("play", "play_sign_in_failed"));
         }
 
         let device = host::device_profile().map_err(map_error)?;
@@ -147,7 +142,8 @@ pub async fn sign_in(kernel: &KernelContext) -> Result<PlayAccountStatus, Kernel
 /// Read Minecraft's current listing for the signed-in account.
 pub async fn details(kernel: &KernelContext) -> Result<AppDetails, KernelError> {
     let mut account = session::load(kernel)?
-        .ok_or_else(|| KernelError::InvalidArgument("play_unauthorized: 请先登录 Google 账号".into()))?;
+        .ok_or_else(|| KernelError::InvalidArgument("请先登录 Google 账号".into())
+            .with_code("play", "play_unauthorized"))?;
     let device = host::device_profile().map_err(map_error)?;
     let client = PlayClient::new(device).map_err(map_error)?;
     client
@@ -181,15 +177,11 @@ pub fn install(
     version_code: u64,
     name: &str,
 ) -> Result<apk::ApkImportResult, KernelError> {
-    if INSTALL_ACTIVE
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(KernelError::Conflict("已有一次实例导入正在进行".into()));
-    }
-    let _guard = InstallGuard;
+    let _guard = kernel.game_install().play.try_lock()
+        .map_err(|_| KernelError::Conflict("已有一次实例导入正在进行".into()))?;
     let record = download::downloaded(kernel, version_code)
-        .ok_or_else(|| KernelError::InvalidArgument("play_download_missing: 下载尚未完成".into()))?;
+        .ok_or_else(|| KernelError::InvalidArgument("下载尚未完成".into())
+            .with_code("play", "play_download_missing"))?;
     let root = kernel.versions_root();
     let transaction = root.join(".import").join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&transaction)?;
@@ -214,14 +206,6 @@ pub fn install(
     Ok(result)
 }
 
-struct InstallGuard;
-
-impl Drop for InstallGuard {
-    fn drop(&mut self) {
-        INSTALL_ACTIVE.store(false, Ordering::Release);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,8 +213,22 @@ mod tests {
     #[test]
     fn error_codes_stay_machine_readable() {
         let error = PlayError::new(PlayErrorKind::NotPurchased, "尚未购买");
-        let mapped = map_error(error);
-        assert!(mapped.to_string().contains("play_not_purchased"));
+        let mapped = crate::error::CommandError::from_kernel(&map_error(error));
+        assert_eq!(mapped.kind, "invalid_argument");
+        assert_eq!(mapped.context.code, "play_not_purchased");
+        assert_eq!(mapped.context.source, "play");
+    }
+
+    #[test]
+    fn error_code_survives_redaction_and_cancel_kind_is_preserved() {
+        let network = PlayError::new(PlayErrorKind::Network, "request failed for https://example.invalid/private");
+        let mapped = crate::error::CommandError::from_kernel(&map_error(network));
+        assert_eq!(mapped.context.code, "play_network");
+        assert!(!mapped.message.contains("example.invalid"));
+        let cancel = PlayError::new(PlayErrorKind::Cancelled, "下载已取消");
+        let mapped = crate::error::CommandError::from_kernel(&map_error(cancel));
+        assert_eq!(mapped.kind, "cancelled");
+        assert_eq!(mapped.context.code, "play_cancelled");
     }
 
     #[test]

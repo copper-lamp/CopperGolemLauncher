@@ -7,5 +7,25 @@ pub mod bepack;
 pub mod content_download;
 pub mod game_download;
 pub mod home;
-pub mod lip;
 pub mod loader;
+
+use std::sync::Arc;
+
+use crate::{registry::modules::ModuleRegistry, state::KernelContext};
+
+/// Register built-ins in their established startup order.
+pub(crate) fn register_builtins(registry: &ModuleRegistry) {
+    registry.register(Arc::new(home::HomeModule::default()));
+    registry.register(Arc::new(content_download::ContentDownloadModule::default()));
+    registry.register(Arc::new(game_download::GameDownloadModule::default()));
+}
+
+/// Preserve unfinished install jobs after the kernel has been registered with the host.
+pub(crate) fn recover_jobs(kernel: &KernelContext) {
+    if let Err(error) = bepack::job::recover(kernel) {
+        log::warn!("[bepack] 上次未完成的安装任务标记失败: {error}");
+    }
+    if let Err(error) = loader::job::recover(kernel) {
+        log::warn!("[loader] 上次未完成的加载器任务标记失败: {error}");
+    }
+}

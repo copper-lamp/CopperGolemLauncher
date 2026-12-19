@@ -350,14 +350,7 @@ pub fn run() {
                 Some(registry),
             );
 
-            // 装载模块。当前内置模块：开始页（home）、内容下载（content-download）、游戏下载（game-download）。
-            kernel
-                .modules()
-                .register(Arc::new(modules::home::HomeModule::default()));
-            kernel.modules().register(Arc::new(modules::content_download::ContentDownloadModule::default()));
-            kernel
-                .modules()
-                .register(Arc::new(modules::game_download::GameDownloadModule::default()));
+            modules::register_builtins(kernel.modules());
 
             // DLL 扩展保留 helper 隔离；纯前端扩展由装载器直接注册。
             let loader = ModuleLoader::new(Arc::new(HelperBackend::new(
@@ -394,15 +387,7 @@ pub fn run() {
                 kernel.paths().modules_dir().to_path_buf(),
             ));
             app.manage(kernel);
-            {
-                let kernel = app.state::<KernelContext>();
-                if let Err(error) = modules::bepack::job::recover(kernel.inner()) {
-                    log::warn!("[bepack] 上次未完成的安装任务标记失败: {error}");
-                }
-                if let Err(error) = modules::loader::job::recover(kernel.inner()) {
-                    log::warn!("[loader] 上次未完成的加载器任务标记失败: {error}");
-                }
-            }
+            modules::recover_jobs(app.state::<KernelContext>().inner());
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
             let app_for_addons = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {

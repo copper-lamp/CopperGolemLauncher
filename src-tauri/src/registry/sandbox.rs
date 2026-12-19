@@ -1,12 +1,10 @@
-//! 模块隔离：附加模块的能力授权与越权拦截。
+//! Host capability authorization, not an OS or WebView sandbox.
 //!
-//! 背景：附加模块（第三方）不再以内核同进程的动态库方式加载 —— 同进程共享地址
-//! 空间与全部权限，`permissions` 只能靠自觉，审核红线无法真正执行。因此附加模块
-//! 运行在**受管控的子进程**中，由本模块持有该进程的能力授权表并在每一次跨进程请求
-//! 上强制执行权限，越权直接拒绝并留痕。
-//!
-//! 本模块只负责「授权 + 强制 + 留痕」三件事，不含进程拉起与 IPC 传输（见
-//! `ModuleHost` 契约）。这样权限判定可以独立测试，也便于日后更换传输方式。
+//! The desktop Helper obtains its module identity from the host-managed IPC session,
+//! and its capability calls are checked here. The Helper still runs with the OS user
+//! permissions. Installed frontend code shares the trusted host WebView; Android
+//! native backends run inside the launcher process. Neither is isolated by this table.
+//! Process supervision and transport are separate from capability enforcement.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;

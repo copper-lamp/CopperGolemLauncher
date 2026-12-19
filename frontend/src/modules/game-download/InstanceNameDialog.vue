@@ -20,7 +20,7 @@ import { showToast } from "../../composables/useToast";
 import { useI18n } from "../../i18n";
 import type { GameVersionView } from "./api";
 import type { PackDialogContext } from "./pack-dialog";
-import { playErrorKey, playInstall } from "./playApi";
+import { playErrorKey, playErrorMessage, playInstall } from "./playApi";
 import { useGameDownload } from "./useGameDownload";
 
 const props = defineProps<{
@@ -149,7 +149,7 @@ function confirm() {
       .catch((error) => {
         const key = playErrorKey(error);
         showToast(
-          key ? t(`${MB_KEY}.play.errors.${key}`) : String(error).replace(/^Error:\s*/, ""),
+          key ? t(`${MB_KEY}.play.errors.${key}`) : playErrorMessage(error),
           "error",
         );
       })

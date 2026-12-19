@@ -1,9 +1,9 @@
-//! 版本元数据桥：复用开始页 `home::meta` 约定落 `version.json`，使安装版本可被开始页识别。
+//! 版本元数据桥：复用共享 `services::instance_metadata` 约定落 `version.json`，使安装版本可被开始页识别。
 
 use std::path::{Path, PathBuf};
 
 use crate::error::KernelError;
-use crate::modules::home::meta;
+use crate::services::instance_metadata as meta;
 
 /// 判定实例目录已装好游戏（存在可解析的 `version.json`；与开始页扫描口径一致）。
 pub fn is_installed(dir: &Path) -> bool {
@@ -74,7 +74,7 @@ pub fn write_uwp_meta(
     instance: &str,
     version_id: &str,
     kind: &str,
-    manifest: &super::uwp::PackageManifest,
+    manifest: &crate::platform::uwp::package::PackageManifest,
 ) -> Result<(), KernelError> {
     let mut meta = meta::VersionMeta::read(dir).unwrap_or_default();
     meta.name = instance.to_string();

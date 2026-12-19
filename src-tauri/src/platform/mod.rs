@@ -10,9 +10,10 @@
 //!
 //! 当前已落地的后端：
 //! - [`SecretStore`]：系统安全存储（桌面密钥环 / Android Keystore + AES/GCM）。
+//! - `launch`：启动已有 Windows / Android 实例；其他平台明确不支持。
 //!
 //! 尚未抽象（等对应平台实现就位再抽，避免空接口）：
-//! GameBackend / AuthBackend / StoreBackend / ProcessBackend / UpdaterBackend，
+//! 完整的游戏安装/管理后端、AuthBackend / StoreBackend / ProcessBackend / UpdaterBackend，
 //! 详见 docs/平台适配.md 3.3 TODO。
 
 pub mod secret;
@@ -32,6 +33,11 @@ pub mod logging;
 // (desktop returns `None` for the exit mailbox) and the frontend needs no
 // platform branching to decide which commands exist.
 pub mod android;
+/// 已有实例的平台启动后端。
+pub(crate) mod launch;
+pub(crate) mod game_process;
+pub(crate) mod uwp;
+pub(crate) mod msixvc;
 
 use std::sync::Arc;
 

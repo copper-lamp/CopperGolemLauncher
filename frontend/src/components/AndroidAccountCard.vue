@@ -16,7 +16,7 @@ import { useNetworkStatus } from "../composables/useNetworkStatus";
 import AndroidLoginSheet from "./AndroidLoginSheet.vue";
 import {
   playAccountStatus,
-  playErrorKey,
+  playErrorKey, playErrorMessage,
   playSignIn,
   playSignOut,
   type PlayAccountStatus,
@@ -43,7 +43,7 @@ let unlistenPlay: UnlistenFn | undefined;
 function describePlayError(error: unknown): string {
   const key = playErrorKey(error);
   if (key) return t(`account.android.play_errors.${key}`);
-  return String(error).replace(/^Error:\s*/, "");
+  return playErrorMessage(error);
 }
 
 async function loadPlayStatus() {

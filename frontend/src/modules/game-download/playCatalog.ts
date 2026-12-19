@@ -16,6 +16,7 @@ import {
   playAccountStatus,
   playDownloaded,
   playErrorKey,
+  playErrorMessage,
   playVersionCatalog,
   type PlayAccountStatus,
   type PlayCatalogVersion,
@@ -30,7 +31,7 @@ const downloaded = ref<PlayDownloadedVersion[]>([]);
 const installedGameVersions = ref<Set<string>>(new Set());
 const account = ref<PlayAccountStatus | null>(null);
 const loading = ref(false);
-const error = ref<string | null>(null);
+const error = ref<unknown>(null);
 const task = ref<PlayDownloadEvent | null>(null);
 
 let inflight: Promise<void> | null = null;
@@ -75,7 +76,7 @@ export function findPlayVersion(id: string): GameVersionView | null {
 export function playCatalogErrorText(): string {
   if (!error.value) return "";
   const key = playErrorKey(error.value);
-  return key || error.value;
+  return key || playErrorMessage(error.value);
 }
 
 export function usePlayCatalog() {
@@ -125,7 +126,7 @@ export function loadPlayCatalog(): Promise<void> {
       const [rows] = await Promise.all([playVersionCatalog(), refreshLocalState()]);
       catalog.value = rows;
     } catch (cause) {
-      error.value = String(cause);
+      error.value = cause;
     } finally {
       loading.value = false;
       inflight = null;

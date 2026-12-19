@@ -9,9 +9,9 @@
 use std::path::Path;
 
 use crate::error::KernelError;
-use crate::modules::home::meta::{self, AndroidVersionMeta, VersionMeta};
+use crate::services::instance_metadata::{self as meta, AndroidVersionMeta, VersionMeta};
 
-use super::apk;
+use crate::services::android_package as apk;
 
 /// Unpack `source` into `staging`, place it as `<root>/<name>`, and self-check.
 ///

@@ -7,6 +7,7 @@
 // ——下载中心是任务的事实源，这里只负责「清单」与「投递」。
 
 import { readonly, ref } from "vue";
+import { applyVersionSource, extensionRevision } from "../addonExtensions";
 
 import { showToast } from "../../composables/useToast";
 import {
@@ -39,6 +40,8 @@ import {
 const manifest = ref<GameManifestView | null>(null);
 const loading = ref(false);
 const manifestError = ref<string | null>(null);
+const sourceLabel = ref<string | null>(null);
+const sourceFallbackError = ref<string | null>(null);
 const MANIFEST_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 let lastManifestSuccess = 0;
 let lastManifestAttempt = 0;
@@ -100,7 +103,11 @@ export function loadManifest(refresh = false): Promise<boolean> {
   lastManifestAttempt = Date.now();
   manifestInflight = (async () => {
     try {
-      manifest.value = await gameManifest(refresh);
+      const baseline = await gameManifest(refresh);
+      const sourced = await applyVersionSource(refresh, baseline);
+      manifest.value = sourced.manifest;
+      sourceLabel.value = sourced.label;
+      sourceFallbackError.value = sourced.fallbackError;
       lastManifestSuccess = Date.now();
       return true;
     } catch (e) {
@@ -227,6 +234,9 @@ export function useGameDownload() {
     dismissStoreDeviceGroupFull: () => { storeDeviceGroupFull.value = null; },
     loading: readonly(loading),
     manifestError: readonly(manifestError),
+    sourceLabel: readonly(sourceLabel),
+    sourceFallbackError: readonly(sourceFallbackError),
+    extensionRevision,
     manifestNeedsValidation,
     loaderCatalogs: readonly(loaderCatalogs),
     loadManifest,

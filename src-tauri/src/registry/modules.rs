@@ -1,9 +1,8 @@
 //! 模块契约与注册表：铜内核的插拔能力载体。
 //!
-//! 模块 = Rust crate（后端）+ Vue 包（前端）。内置模块静态编译进内核，
-//! 由本注册表装载并驱动生命周期；附加模块（动态加载）未来复用同一 trait。
-//!
-//! 模块间不直接依赖，一切协同经事件总线 + 意图注册表中转。
+//! 内置模块是编译进内核的领域模块；本注册表驱动生命周期。
+//! 跨域的实例数据和安装能力优先经共享服务访问；异步通知使用事件总线，
+//! 跨模块请求可经意图注册表。历史跨域引用由 launcher 依赖守卫跟踪。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -321,6 +320,14 @@ impl ModuleRegistry {
                 .write()
                 .insert(m.id().to_string(), ModuleState::Stopped);
         }
+    }
+
+    /// Read the installed manifest namespace for a settings contribution.
+    /// The caller authorizes the contribution before requesting this metadata.
+    pub(crate) fn settings_namespace(&self, modules_dir: &Path, id: &str) -> Result<String, KernelError> {
+        let path = resolve_module_dir(modules_dir, id)?.join("module.json");
+        let raw = std::fs::read(path)?;
+        Ok(crate::registry::manifest::ModuleManifest::parse(&raw)?.i18n_namespace)
     }
 
     /// 模块是否启用（设置 `modules.<id>.enabled`，默认启用）。

@@ -19,7 +19,7 @@ fn real_package_reaches_authorization_boundary() {
     }
 
     let (header, metadata) =
-        super::msixvc::parse_file_metadata(path).expect("真实包头解析必须成功");
+        crate::platform::msixvc::parse_file_metadata(path).expect("真实包头解析必须成功");
     eprintln!(
         "头部: 格式版本={} 容器类型={} 用户区长度={} XVC 长度={}",
         header.format_version, header.container_type, header.user_data_length, header.xvc_data_length
@@ -28,7 +28,7 @@ fn real_package_reaches_authorization_boundary() {
     assert_eq!(metadata.header_len, 100, "XVD 段元数据头固定为 100 字节");
     assert!(metadata.segment_count > 0, "真实包必须包含段");
 
-    let identifiers = super::msixvc::read_package_identifiers(path).expect("包标识必须可读");
+    let identifiers = crate::platform::msixvc::read_package_identifiers(path).expect("包标识必须可读");
     eprintln!(
         "包标识: content_id={} key_id={}",
         identifiers.content_id, identifiers.key_id
@@ -36,11 +36,11 @@ fn real_package_reaches_authorization_boundary() {
     assert!(!identifiers.content_id.is_empty());
     assert!(!identifiers.key_id.is_empty());
 
-    let paths = super::msixvc::validate_segment_plan(&metadata).expect("全部段路径必须安全");
+    let paths = crate::platform::msixvc::validate_segment_plan(&metadata).expect("全部段路径必须安全");
     assert_eq!(paths.len(), metadata.segments.len());
     eprintln!("路径校验通过，共 {} 条", paths.len());
 
-    let encrypted = super::msixvc::has_encrypted_regions(path).expect("区域表必须可解析");
+    let encrypted = crate::platform::msixvc::has_encrypted_regions(path).expect("区域表必须可解析");
     eprintln!("含加密区域={encrypted}");
 
     // 用真实内容密钥跑完整解包：这是「能不能装上」的决定性验证。

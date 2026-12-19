@@ -22,10 +22,8 @@ use serde_json::Value;
 use crate::error::KernelError;
 use crate::state::KernelContext;
 
-use super::meta::resolve_version_dir;
+use crate::services::instance_metadata::resolve_version_dir;
 
-/// 模组目录名。
-pub const MODS_DIR: &str = "mods";
 /// 清单文件名。
 pub const MANIFEST_FILE: &str = "manifest.json";
 /// 停用态清单后缀（改名即停用）。
@@ -134,52 +132,19 @@ fn ensure_mod_manageable(root: &Path, folder: &str) -> Result<PathBuf, KernelErr
 
 // ---------------------------------------------------------------- 上下文绑定层
 
-/// 解析版本的模组目录；`create` 为真时不存在则创建。
-///
-/// 目录落在 `<versions_root>/<版本名>/mods`，与版本隔离无关，也不依赖 AppX 包。
-/// 实例内的模组目录（`<版本目录>/mods`）。
-pub(crate) fn mods_dir_at(version_dir: &Path) -> PathBuf {
-    version_dir.join(MODS_DIR)
-}
-
-fn ensure_mod_management_allowed(version_dir:&Path)->Result<(),KernelError>{if super::compatibility::is_bound(version_dir){return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));}Ok(())}
-
-#[cfg(test)]
-#[test]
-fn bound_mod_management_rejected_without_creating_private_mods(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());std::fs::create_dir_all(&root).unwrap();std::fs::write(root.join("copper-external-binding.json"),b"{}").unwrap();assert!(ensure_mod_management_allowed(&root).unwrap_err().to_string().contains("compat_mode_unsupported"));assert!(!root.join(MODS_DIR).exists());std::fs::remove_dir_all(root).unwrap();}
+pub(crate) use crate::services::instance_metadata::mods_dir_at;
+use crate::services::instance_metadata::ensure_mod_management_allowed;
 
 pub fn mods_dir(kernel: &KernelContext, name: &str, create: bool) -> Result<PathBuf, KernelError> {
-    let version_dir = resolve_version_dir(&kernel.versions_root(), name)?;
-    ensure_mod_management_allowed(&version_dir)?;
-    if !version_dir.is_dir() {
-        return Err(KernelError::InvalidArgument(format!("版本 `{name}` 不存在")));
-    }
-    let dir = version_dir.join(MODS_DIR);
-    if create {
-        std::fs::create_dir_all(&dir)?;
-    }
-    Ok(dir)
+    crate::services::instance_metadata::mods_dir(&kernel.versions_root(), name, create)
 }
 
 /// 列出模组。
-///
-/// 顺手把每个模组对应的内容下载记录 id 填进 `source_id`：详情页跳转要用它，
-/// 但记录查询在数据库层，纯文件层的 `list_mods_at` 不碰。
 pub fn list_mods(kernel: &KernelContext, name: &str) -> Result<ModListResult, KernelError> {
     let dir = mods_dir(kernel, name, true)?;
     let mut result = list_mods_at(&dir)?;
     // 加载器本体由实例加载器管理：列表里隐藏，避免用户把它当普通模组删除。
     result.mods.retain(|view| !is_levilamina_view(view));
-    let records = crate::modules::content_download::records(kernel).unwrap_or_default();
-    for view in &mut result.mods {
-        let mod_path = Path::new(&view.path);
-        view.source_id = records
-            .iter()
-            .find(|record| {
-                record.state == "installed" && record_covers(record.dest.as_deref(), mod_path)
-            })
-            .map(|record| record.id.clone());
-    }
     Ok(result)
 }
 
@@ -1107,165 +1072,6 @@ fn mod_icon(dir: &Path, declared: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- 更新检查
 
-/// 一个可更新的模组。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct ModUpdateView {
-    /// 模组文件夹名（与 `ModView.folder` 对齐）。
-    pub folder: String,
-    /// 目录里的最新版本号（仅用于提示，不代替用户确认）。
-    pub latest_version: String,
-    /// 来源记录 id（`一键更新` 据此重新投递）。
-    pub record_id: String,
-}
-
-/// 检查可更新的模组。
-///
-/// 只有**来自内容目录**的模组才有更新来源：下载记录里存着安装时的目录版本与跨源 id，
-/// 拿它查一次目录详情就能对比出有没有新版本。手动导入的 ZIP / DLL 没有来源信息，
-/// 这里直接跳过 —— 不联网、不猜、不误报。
-///
-/// 返回的是"有更新"的模组子集；调用方按 `folder` 匹配即可。
-pub async fn check_updates(
-    kernel: &KernelContext,
-    name: &str,
-) -> Result<Vec<ModUpdateView>, KernelError> {
-    let mods = list_mods(kernel, name)?.mods;
-    if mods.is_empty() {
-        return Ok(Vec::new());
-    }
-    // 记录读不到（数据库异常）时按"没有来源"处理：不阻断开始页。
-    let records = crate::modules::content_download::records(kernel).unwrap_or_default();
-    let mut out = Vec::new();
-    for view in mods {
-        let mod_path = Path::new(&view.path);
-        let Some(record) = records.iter().find(|record| {
-            record.state == "installed" && record_covers(record.dest.as_deref(), mod_path)
-        }) else {
-            continue;
-        };
-        let Ok(detail) =
-            crate::modules::content_download::ContentDownloadModule::detail(kernel, &record.id).await
-        else {
-            // 单个模组查询失败不影响其它模组：网络抖动不该把整块徽标打没。
-            continue;
-        };
-        let Some(latest) = newest_version(&detail.files) else {
-            continue;
-        };
-        if latest == record.version {
-            continue;
-        }
-        out.push(ModUpdateView {
-            folder: view.folder,
-            latest_version: latest,
-            record_id: record.id.clone(),
-        });
-    }
-    Ok(out)
-}
-
-/// 应用更新：把选中的模组按目录里的最新版本重新投递到下载队列。
-///
-/// 只处理**有更新来源**的模组（见 [`check_updates`]）；投递成功返回任务数，
-/// 单个模组失败不打断其它模组，失败原因汇总后一次性返回。
-pub async fn apply_updates(
-    kernel: &KernelContext,
-    name: &str,
-    folders: &[String],
-) -> Result<usize, KernelError> {
-    let updates = check_updates(kernel, name).await?;
-    let selected: Vec<ModUpdateView> = updates
-        .into_iter()
-        .filter(|update| folders.iter().any(|folder| folder == &update.folder))
-        .collect();
-    if selected.is_empty() {
-        return Err(KernelError::InvalidArgument(
-            "没有可更新的模组（只有从内容目录安装的模组才有更新来源）".into(),
-        ));
-    }
-    let mut queued = 0usize;
-    let mut failures: Vec<String> = Vec::new();
-    for update in &selected {
-        let detail = crate::modules::content_download::ContentDownloadModule::detail(
-            kernel,
-            &update.record_id,
-        )
-        .await;
-        let Ok(detail) = detail else {
-            failures.push(format!("{}: 目录详情不可用", update.folder));
-            continue;
-        };
-        // 按最新版本挑文件：同一版本可能有多个文件（不同加载器变体），取第一个有直链的。
-        let Some(file) = detail
-            .files
-            .iter()
-            .find(|file| file.version == update.latest_version && !file.download_url.trim().is_empty())
-        else {
-            failures.push(format!("{}: 最新版本没有可用直链", update.folder));
-            continue;
-        };
-        match crate::modules::content_download::ContentDownloadModule::download(
-            kernel,
-            &update.record_id,
-            &file.id,
-            Some(name),
-        )
-        .await
-        {
-            Ok(_) => queued += 1,
-            Err(error) => failures.push(format!("{}: {error}", update.folder)),
-        }
-    }
-    if queued == 0 {
-        return Err(KernelError::InvalidArgument(format!(
-            "更新投递失败：{}",
-            failures.join("；")
-        )));
-    }
-    if !failures.is_empty() {
-        log::warn!("[mods] 部分更新投递失败: {}", failures.join("；"));
-    }
-    Ok(queued)
-}
-
-/// 下载记录的落点是否就是该模组目录（或其内部）。
-///
-/// 安卓目录源的落点是 `<版本>/mods/<modId>`，与模组文件夹一一对应；
-/// 只做"等于或包含在内"的判断，绝不反向匹配，免得把 `mods/` 根目录的记录算到每个模组上。
-fn record_covers(dest: Option<&str>, mod_path: &Path) -> bool {
-    let Some(dest) = dest else {
-        return false;
-    };
-    let dest = Path::new(dest);
-    dest == mod_path || dest.starts_with(mod_path)
-}
-
-/// 版本号里的数字段，用于自然序比较（`1.10 > 1.2`，`v1.2` 与 `1.2` 等价）。
-fn version_parts(version: &str) -> Vec<u64> {
-    version
-        .split(|ch: char| !ch.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
-        .collect()
-}
-
-/// 目录里的最新版本号；全部为空时返回 `None`（不把空版本当成新版本）。
-/// 一组版本号里的最新者；全部为空时返回 None（不把空版本当成新版本）。
-fn newest_of_versions(versions: &[String]) -> Option<String> {
-    versions
-        .iter()
-        .filter(|version| !version.trim().is_empty())
-        .max_by(|a, b| version_parts(a).cmp(&version_parts(b)))
-        .cloned()
-}
-
-/// 目录里的最新版本号。
-fn newest_version(files: &[crate::modules::content_download::model::ContentFile]) -> Option<String> {
-    let versions: Vec<String> = files.iter().map(|file| file.version.clone()).collect();
-    newest_of_versions(&versions)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1341,36 +1147,6 @@ mod tests {
         assert_eq!(map.get("version").and_then(Value::as_str), Some("26.51.10"));
         // 作者清空时键直接移除，而不是留一个空字符串。
         assert!(!map.contains_key("author"));
-    }
-
-    #[test]
-    fn version_parts_compare_naturally() {
-        assert!(version_parts("1.10.0") > version_parts("1.2.9"));
-        assert_eq!(version_parts("v1.2"), version_parts("1.2"));
-        assert!(version_parts("2.0.0-beta") > version_parts("1.9.9"));
-    }
-
-    #[test]
-    fn picks_the_newest_non_empty_version() {
-        let versions = vec![
-            "1.0.0".to_string(),
-            String::new(),
-            "1.2.0".to_string(),
-            "1.1.9".to_string(),
-        ];
-        assert_eq!(newest_of_versions(&versions).as_deref(), Some("1.2.0"));
-        assert_eq!(newest_of_versions(&[]), None);
-        assert_eq!(newest_of_versions(&[String::new()]), None);
-    }
-
-    #[test]
-    fn record_matches_only_its_own_mod_folder() {
-        let mod_path = Path::new("/v/inst/mods/alpha");
-        assert!(record_covers(Some("/v/inst/mods/alpha"), mod_path));
-        assert!(record_covers(Some("/v/inst/mods/alpha/file.dll"), mod_path));
-        assert!(!record_covers(Some("/v/inst/mods/beta"), mod_path));
-        assert!(!record_covers(Some("/v/inst/mods"), mod_path));
-        assert!(!record_covers(None, mod_path));
     }
 
     #[test]

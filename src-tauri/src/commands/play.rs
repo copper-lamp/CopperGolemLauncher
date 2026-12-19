@@ -7,7 +7,7 @@ use tauri::State;
 
 use crate::commands::into_command_error;
 use crate::error::CommandResult;
-use crate::modules::game_download::apk;
+use crate::services::android_package as apk;
 use crate::modules::game_download::play::{self, AppDetails, DownloadedVersion};
 use crate::modules::game_download::play::session::PlayAccountStatus;
 use crate::state::KernelContext;

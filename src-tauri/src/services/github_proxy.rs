@@ -1201,3 +1201,9 @@ mod tests {
         assert!(Capabilities::DOWNLOADS.supports(GithubUrlKind::Asset));
     }
 }
+
+pub(crate) fn fixed_github_release(url: &reqwest::Url) -> bool {
+    let Some(segments) = url.path_segments() else { return false; };
+    matches!(segments.collect::<Vec<_>>().as_slice(), [owner, repo, "releases", "download", tag, asset]
+        if !owner.is_empty() && !repo.is_empty() && !asset.is_empty() && !tag.is_empty() && !tag.eq_ignore_ascii_case("latest"))
+}

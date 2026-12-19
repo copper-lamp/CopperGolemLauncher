@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use super::{native_backend::NativeError, native_grants::require_capability};
-use crate::{modules::{content_download::{instance_source_selected_receipts, SourceReceipt}, home::{compatibility, content, isolate, meta::VersionMeta}}, state::KernelContext};
+use crate::{services::{content_records::installed_content_preview, instance_layout as isolate, instance_metadata::{self, VersionMeta}, instance_receipts::{read_selected_source_receipts, read_source_receipts, SourceReceipt}}, state::KernelContext};
 
 const ID_FILE: &str = ".copper-instance-source-id";
 const INVENTORY_LIMIT: usize = 4096;
@@ -134,7 +134,7 @@ impl SessionSources {
         let mut snapshot = if request.preview {
             build_preview(kernel, instance, request.include_tree)?
         } else {
-            build_snapshot(kernel, instance, previous.map(|s| &s.digests), request.include_tree, &skip_protected_dirs)?
+            build_snapshot(instance, previous.map(|s| &s.digests), request.include_tree, &skip_protected_dirs)?
         };
         if let Some(old) = previous.filter(|s| s.revision == snapshot.revision) {
             if old.files.values().all(|file| snapshot.digests.get(&file.path).is_some_and(|d| d.stamp == file.digest.stamp)) {
@@ -176,7 +176,7 @@ impl SessionSources {
                 let instance = managed_instance_for_publish(&kernel.versions_root(), &request.instance_id, deadline)?;
                 let paths = selections.iter().filter(|row| publish_remote_kind(&row.kind))
                     .map(|row| publish_path(&instance.dir, &row.path)).collect::<Vec<_>>();
-                let receipts = instance_source_selected_receipts(&kernel, &paths, deadline).map_err(|_| scan_error())?;
+                let receipts = read_selected_source_receipts(&paths);
                 let snapshot = build_publish_snapshot(instance, selections, &receipts, &cached, deadline)?;
                 let first_page = snapshot.page(0)?;
                 Ok((snapshot, first_page))
@@ -200,7 +200,7 @@ impl SessionSources {
         let (instance, record) = selected.or_else(|| find(&self.state.lock())).ok_or_else(stale)?;
         // Check that the instance still owns this directory, including after removal or relocation.
         let versions = kernel.versions_root().canonicalize().map_err(|_| stale())?;
-        if record.boundary.parent() != Some(versions.as_path()) || compatibility::is_bound(&record.boundary) || read_instance_id(&record.boundary).as_deref() != Some(instance.as_str()) {
+        if record.boundary.parent() != Some(versions.as_path()) || instance_metadata::is_bound(&record.boundary) || read_instance_id(&record.boundary).as_deref() != Some(instance.as_str()) {
             return Err(stale());
         }
         encode(read_chunk(&record, request.offset, request.length)?)
@@ -287,8 +287,8 @@ fn managed_instances(root: &Path) -> Result<BTreeMap<String, ManagedInstance>, N
     let mut duplicates = HashSet::new();
     for entry in entries {
         let dir = entry.path();
-        if !checked_metadata(&root, &dir).is_ok_and(|meta| meta.is_dir()) || compatibility::is_bound(&dir) { continue; }
-        if open_scoped(&dir, &dir.join(crate::modules::home::meta::META_FILE)).is_err() { continue; }
+        if !checked_metadata(&root, &dir).is_ok_and(|meta| meta.is_dir()) || instance_metadata::is_bound(&dir) { continue; }
+        if open_scoped(&dir, &dir.join(crate::services::instance_metadata::META_FILE)).is_err() { continue; }
         let Some(meta) = VersionMeta::read(&dir) else { continue };
         if meta.game_version.trim().is_empty() { continue; }
         let id = instance_id(&dir).map_err(|_| err("instance_id_unavailable", "A managed instance ID could not be persisted"))?;
@@ -314,10 +314,10 @@ fn managed_instance_for_publish(root: &Path, id: &str, deadline: Instant) -> Res
         let entry = entry.map_err(|_| scan_error())?;
         if !entry.file_type().is_ok_and(|ty| ty.is_dir()) { continue; }
         let dir = entry.path();
-        if read_instance_id(&dir).as_deref() != Some(id) || compatibility::is_bound(&dir) {
+        if read_instance_id(&dir).as_deref() != Some(id) || instance_metadata::is_bound(&dir) {
             continue;
         }
-        if open_scoped(&dir, &dir.join(crate::modules::home::meta::META_FILE)).is_err() { continue; }
+        if open_scoped(&dir, &dir.join(crate::services::instance_metadata::META_FILE)).is_err() { continue; }
         let Some(meta) = VersionMeta::read(&dir) else { continue; };
         if meta.game_version.trim().is_empty() { continue; }
         // A copied ID is ambiguous just as it is in the regular inventory.
@@ -370,7 +370,7 @@ const PACK_DIRS: &[(&str, &str)] = &[
 
 fn build_preview(kernel: &KernelContext, instance: ManagedInstance, include_tree: bool) -> Result<Snapshot, NativeError> {
     let boundary = &instance.dir;
-    let records = crate::modules::content_download::instance_source_preview_records(kernel, boundary)
+    let records = installed_content_preview(kernel.db(), boundary)
         .map_err(|_| scan_error())?;
     preview_snapshot(instance, include_tree, records)
 }
@@ -496,10 +496,10 @@ fn resource_id(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn build_snapshot(kernel: &KernelContext, instance: ManagedInstance, cached: Option<&HashMap<PathBuf, FileDigest>>, include_tree: bool, skip_protected_dirs: &HashSet<&str>) -> Result<Snapshot, NativeError> {
+fn build_snapshot(instance: ManagedInstance, cached: Option<&HashMap<PathBuf, FileDigest>>, include_tree: bool, skip_protected_dirs: &HashSet<&str>) -> Result<Snapshot, NativeError> {
     let boundary = &instance.dir;
     let roots = isolate::content_roots_existing(boundary, &instance.meta);
-    let receipts = crate::modules::content_download::instance_source_receipts(kernel, boundary).map_err(|_| scan_error())?;
+    let receipts = read_source_receipts(boundary);
     let mut categories = Vec::new();
     for (dir, kind) in PACK_DIRS { categories.push((roots.com_mojang.join(dir), *kind)); }
     categories.extend([(boundary.join("mods"), "native-mod"), (boundary.join("shaderpacks"), "shader-pack"), (boundary.join("mods/arke/shaderpacks"), "shader-pack")]);
@@ -514,7 +514,7 @@ fn build_snapshot(kernel: &KernelContext, instance: ManagedInstance, cached: Opt
         }
         categories.push((roots.com_mojang.join(isolate::WORLDS_DIR), "world"));
     }
-    if let Some(dir) = content::screenshots_dir(&roots) { categories.push((dir, "screenshot")); }
+    if let Some(dir) = isolate::screenshots_dir(&roots) { categories.push((dir, "screenshot")); }
     categories.sort_unstable();
     categories.dedup();
     let mut snap = Snapshot {
@@ -1090,14 +1090,14 @@ fn installed_loader(boundary: &Path) -> Option<Loader> {
     }))
 }
 
-fn read_lip_state(boundary: &Path) -> Option<crate::modules::lip::State> {
+fn read_lip_state(boundary: &Path) -> Option<crate::services::lip_engine::State> {
     let raw = limited_read(boundary, &boundary.join(".lip/state.json"), 8 * 1024 * 1024).ok()?;
-    let state: crate::modules::lip::State = serde_json::from_slice(&raw).ok()?;
+    let state: crate::services::lip_engine::State = serde_json::from_slice(&raw).ok()?;
     state.validate().ok()?;
     Some(state)
 }
 
-fn lip_loader(state: &crate::modules::lip::State, installed: impl Fn(&crate::modules::lip::InstalledPackage) -> bool) -> Option<Loader> {
+fn lip_loader(state: &crate::services::lip_engine::State, installed: impl Fn(&crate::services::lip_engine::InstalledPackage) -> bool) -> Option<Loader> {
     let mut loaders = state.packages.iter().filter(|package| {
         package.manifest.id.eq_ignore_ascii_case("github.com/liteldev/levilamina")
             || package.manifest.id.eq_ignore_ascii_case("liteldev/levilamina")

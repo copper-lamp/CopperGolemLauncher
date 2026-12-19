@@ -46,7 +46,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::KernelError;
 
-use super::{isolate, meta::VersionMeta};
+use super::{isolate};
+use crate::services::instance_metadata::VersionMeta;
 
 /// 每用户选项文件名（相对 `.../com.mojang/minecraftpe/`）。
 pub const OPTIONS_FILE: &str = "options.txt";

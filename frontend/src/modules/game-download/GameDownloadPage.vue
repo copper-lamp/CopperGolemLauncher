@@ -28,6 +28,7 @@ import { usePlatform } from "../../composables/usePlatform";
 import TipsRotator from "../../components/TipsRotator.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import CoButton from "../../components/ui/CoButton.vue";
+import CoBadge from "../../components/ui/CoBadge.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
 import {
   apkImportBusy,
@@ -54,6 +55,9 @@ import {
 
 const { t } = useI18n();
 const gd = useGameDownload();
+const sourceLabel = computed(() => gd.sourceLabel.value);
+const sourceFallback = computed(() => gd.sourceFallbackError.value);
+watch(gd.extensionRevision, () => { if (!isAndroid.value) void gd.loadManifest(false); });
 const { account } = useAccount();
 const { platform, isAndroid } = usePlatform();
 const play = usePlayCatalog();
@@ -446,6 +450,8 @@ function cancelInstanceName() {
             </button>
           </div>
 
+          <CoBadge v-if="!isAndroid && sourceLabel" tone="accent" size="sm" :label="sourceLabel" />
+
           <button
             v-if="canImport"
             class="gd-import-button"
@@ -495,6 +501,10 @@ function cancelInstanceName() {
             </div>
           </div>
         </div>
+
+        <p v-if="!isAndroid && sourceFallback" class="gd-page__import-error" role="status">
+          {{ t(`${MB_KEY}.sourceFallback`) }}
+        </p>
 
         <!-- 任务进度：只在有任务时出现，位于搜索框与最新版本之间。 -->
         <ApkImportCard />

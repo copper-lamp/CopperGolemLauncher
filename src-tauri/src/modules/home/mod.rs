@@ -14,15 +14,14 @@ use crate::error::KernelError;
 use crate::registry::events::Subscription;
 use crate::registry::intents::IntentHandler;
 use crate::registry::modules::Module;
-use crate::modules::content_download::{lip_install, loader_catalog};
+use crate::services::lip_install;
+use crate::services::loader_catalog;
 use crate::state::KernelContext;
 
 pub mod content;
-pub mod compatibility;
+use crate::services::instance_compatibility as compatibility;
 /// 默认模式列表区：跨实例的世界与外部服务器扫描。
 pub mod dashboard;
-/// 触控层布局（屏幕控件）的事实源：`<版本目录>/controls.json`。
-pub mod controls;
 /// 账户—profile 一致性检查（启动前诊断，防止静默恢复别人的账户）。
 pub mod account_check;
 /// 第三方客户端库：导入、存储、选择与注入编排。
@@ -38,7 +37,7 @@ pub mod inject;
 #[cfg(windows)]
 pub mod injector;
 /// 实例隔离与版本硬规则的唯一事实源（数据目录布局、编辑器门槛）。
-pub mod isolate;
+use crate::services::instance_layout as isolate;
 /// 登录态导入：把本机已登录的 Microsoft 帐户痕迹写进新实例 profile。
 ///
 /// 空 profile 上游戏自身的交互式登录在当前环境走不通（零网络请求、永远
@@ -51,7 +50,7 @@ pub mod login_state;
 /// `XblProfileCache`、`minecraftpe` 缓存一律不搬。
 pub mod inherit;
 pub mod launch;
-pub mod meta;
+use crate::services::instance_metadata as meta;
 pub mod mods;
 /// 启动后监控：确认成功、区分失败原因、观察生命周期。
 pub mod monitor;
@@ -67,39 +66,8 @@ use meta::VersionMeta;
 /// 模块唯一标识。
 pub const MODULE_ID: &str = "home";
 
-/// 版本清单视图（供前端展示）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct VersionView {
-    pub name: String,
-    pub game_version: String,
-    pub version_type: String,
-    pub is_android: bool,
-    /// 恒为 `true`：隔离强制开启，没有关闭入口。仍然下发是为了让前端
-    /// 能明确告诉用户「本实例的数据是独立的」，而不是让用户猜。
-    pub enable_isolation: bool,
-    pub enable_editor_mode: bool,
-    /// 以控制台子系统启动（改写游戏 exe 的 PE Subsystem，启动链路消费）。
-    pub enable_console: bool,
-    /// 该游戏版本是否支持编辑器模式。不支持时 `enable_editor_mode` 会被忽略，
-    /// 前端据此禁用开关并说明原因，而不是给一个必然启动失败的 `-Editor true`。
-    pub editor_supported: bool,
-    pub registered: bool,
-    /// 该实例已安装的加载器版本（`None` = 未装）。
-    pub loader: Option<String>,
-    /// 实例模式：`original` / `levi` / `client`（旧实例按 loader 推导）。
-    pub mode: String,
-    /// 实例创建时间（RFC3339，前端只取日期部分展示）。
-    pub created_at: String,
-    /// 客户端模式要注入的客户端库记录 id。
-    pub client_id: Option<String>,
-    /// 旧版客户端 DLL 路径（已弃用，仅兼容旧数据）。
-    pub client_dll: Option<String>,
-    pub logo_data_url: Option<String>,
-    /// 版本目录绝对路径（前端打开文件夹用）。
-    pub folder: String,
-    pub compatibility: Option<compatibility::CompatibilityStatus>,
-}
+pub use crate::services::instance_query::VersionView;
+use crate::services::instance_query::{self, to_view};
 
 /// 版本设置部分更新（仅覆盖提供的字段）。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -171,25 +139,12 @@ impl HomeModule {
         }
     }
 
-    /// 版本清单（实时扫描；`version.installed` / `version.removed` 事件直达前端触发刷新）。
     pub fn list_versions(kernel: &KernelContext) -> Vec<VersionView> {
-        let root = kernel.versions_root();
-        let mut metas = meta::scan_versions(&root);
-        metas.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        metas.into_iter().map(|m| to_view(&root, m)).collect()
+        instance_query::list_versions(&kernel.versions_root())
     }
 
-    /// 单个版本视图。
     pub fn get_version(kernel: &KernelContext, name: &str) -> Result<VersionView, KernelError> {
-        let root = kernel.versions_root();
-        let dir = meta::resolve_version_dir(&root, name)?;
-        let meta = VersionMeta::read(&dir)
-            .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
-        Ok(to_view(&root, meta))
+        instance_query::get_version(&kernel.versions_root(), name)
     }
 
     /// 获取该游戏版本支持的 LeviLamina 版本。
@@ -217,25 +172,25 @@ impl HomeModule {
         if !catalog.options_for(&meta.game_version).iter().any(|option| option.version == selected) {
             return Err(KernelError::InvalidArgument("loader_version_incompatible".into()));
         }
-        let engine = crate::modules::lip::Engine::new_with_proxy(
-            crate::modules::lip::Environment::current(),
+        let engine = crate::services::lip_engine::Engine::new_with_proxy(
+            crate::services::lip_engine::Environment::current(),
             kernel.paths().cache_dir().join("lip"),
             kernel.github_proxy().resolver(),
         )
         .map_err(|e| KernelError::InvalidArgument(format!("LIP: {}", e)))?;
-        let sink = crate::modules::lip::Sink::new({
+        let sink = crate::services::lip_engine::Sink::new({
             let events = kernel.events().clone();
             let instance = name.to_owned();
             move |event| {
                 let (stage, progress, detail) = match event {
-                    crate::modules::lip::LipEvent::Stage(stage) => (stage.to_string(), None, None),
-                    crate::modules::lip::LipEvent::Progress { item, percent } => ("download.stage.lip_installing".to_string(), percent, Some(item)),
-                    crate::modules::lip::LipEvent::Log(text) => ("download.stage.lip_installing".to_string(), None, Some(text)),
+                    crate::services::lip_engine::LipEvent::Stage(stage) => (stage.to_string(), None, None),
+                    crate::services::lip_engine::LipEvent::Progress { item, percent } => ("download.stage.lip_installing".to_string(), percent, Some(item)),
+                    crate::services::lip_engine::LipEvent::Log(text) => ("download.stage.lip_installing".to_string(), None, Some(text)),
                 };
                 events.publish("home.levilamina.progress", serde_json::json!({"name":instance,"stage":stage,"progress":progress,"detail":detail}));
             }
         });
-        let cancel = crate::modules::lip::Cancel::new();
+        let cancel = crate::services::lip_engine::Cancel::new();
         let outcome = lip_install::install_resolved(&engine, loader_catalog::LEVILAMINA_CLIENT_PACKAGE_REF, selected, &dir, true, Some(&sink), &cancel).await;
         if !outcome.success { return Err(KernelError::InvalidArgument(outcome.stderr)); }
         meta.loader = Some(selected.to_owned());
@@ -411,44 +366,6 @@ impl HomeModule {
     pub fn preload_summary(kernel: &KernelContext, name: &str) -> Result<preload::PreloadSummary, KernelError> {
         let dir = meta::resolve_version_dir(&kernel.versions_root(), name)?;
         Ok(preload::detect_at(&dir))
-    }
-}
-
-/// 构建前端视图（附带图标 data URL、加载器与目录路径）。
-/// 实例有效模式：显式字段优先，旧数据按是否装了加载器推导。
-fn effective_mode(meta: &VersionMeta) -> String {
-    if let Some(mode) = meta.mode.as_deref().filter(|m| !m.is_empty()) {
-        return mode.to_string();
-    }
-    if meta.loader.is_some() {
-        "levi".to_string()
-    } else {
-        "original".to_string()
-    }
-}
-
-fn to_view(root: &std::path::Path, mut meta: VersionMeta) -> VersionView {
-    let dir = root.join(&meta.name);
-    if compatibility::is_automatic(&dir){meta.mode=Some("original".into());meta.loader=None;meta.client_id=None;meta.client_dll=None;meta.enable_console=false;meta.enable_editor_mode=false;}
-    VersionView {
-        editor_supported: !compatibility::is_automatic(&dir)&&isolate::supports_editor_mode(&meta.game_version, &meta.version_type),
-        name: meta.name.clone(),
-        game_version: meta.game_version.clone(),
-        version_type: meta.version_type.clone(),
-        is_android: meta.android.is_some(),
-        // 隔离强制开启：元数据里的 false 一律按 true 对外.
-        enable_isolation: true,
-        enable_editor_mode: meta.enable_editor_mode,
-        enable_console: meta.enable_console,
-        registered: meta.registered,
-        loader: meta.loader.clone(),
-        mode: effective_mode(&meta),
-        created_at: meta.created_at.clone(),
-        client_id: meta.client_id.clone(),
-        client_dll: meta.client_dll.clone(),
-        logo_data_url: meta::logo_data_url(&dir),
-        folder: dir.to_string_lossy().into_owned(),
-        compatibility: compatibility::status(&dir),
     }
 }
 

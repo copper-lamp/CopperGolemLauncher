@@ -10,7 +10,7 @@ name: build
 # 因此每个平台都需装两份依赖：根（@tauri-apps/cli）与 frontend/（Vue 工具链）。
 on:
   push:
-    branches: [main]
+    branches: [main, dev, develop]
   pull_request:
 
 jobs:
@@ -27,6 +27,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: 验证契约守卫的放行和拒绝行为
+        run: node --test scripts/check-launcher-contracts.test.mjs
+
+      - name: 检查启动器前后端契约与依赖
+        run: node scripts/check-launcher-contracts.mjs
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable

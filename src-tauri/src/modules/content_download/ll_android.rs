@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::modules::lip::{manifest, Environment};
+use crate::services::lip_engine::{manifest, Environment};
 use crate::state::KernelContext;
 
 use super::model::{
@@ -323,7 +323,7 @@ fn parse_mod(raw: &Value) -> Option<CatalogMod> {
     let (host, owner, repo) = catalog_parts(&id)?;
     let name = str_field(raw, "name").unwrap_or_else(|| repo.to_string());
     // 加载器本体不属于内容市场。
-    if super::is_levilamina_identifier(&id) || super::is_levilamina_name(&name) {
+    if crate::services::loader_catalog::is_levilamina_identifier(&id) || crate::services::loader_catalog::is_levilamina_name(&name) {
         return None;
     }
     // 与 LeviLaunchroid clientPackages 一致：side 含 client 且 platform 含 android-arm64。
@@ -359,7 +359,7 @@ fn parse_detail(json: &Value, expected: &str) -> Result<CatalogDetail, KernelErr
     let (host, owner, repo) = catalog_parts(&id)
         .ok_or_else(|| KernelError::Module("levimc_catalog_invalid".into()))?;
     let name = str_field(json, "name").unwrap_or_else(|| repo.to_string());
-    if super::is_levilamina_name(&name) {
+    if crate::services::loader_catalog::is_levilamina_name(&name) {
         return Err(KernelError::InvalidArgument(
             super::LEVILAMINA_MANAGED_ERROR.into(),
         ));
@@ -1273,9 +1273,9 @@ pub fn resolve_install_target(
 ) -> Result<InstallTarget, (&'static str, String)> {
     let mod_dir = mod_dir_name(mod_id)
         .ok_or((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id {mod_id}")))?;
-    let dir = crate::modules::home::meta::resolve_version_dir(&kernel.versions_root(), version)
+    let dir = crate::services::instance_metadata::resolve_version_dir(&kernel.versions_root(), version)
         .map_err(|e| (ERR_LLA_TARGET_NOT_FOUND, e.payload()))?;
-    let meta = crate::modules::home::meta::VersionMeta::read(&dir).ok_or((
+    let meta = crate::services::instance_metadata::VersionMeta::read(&dir).ok_or((
         ERR_LLA_TARGET_NOT_FOUND,
         format!("版本 {version} 元数据缺失"),
     ))?;
@@ -1416,7 +1416,7 @@ pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, K
     if mod_id.is_empty() {
         return Err(KernelError::InvalidArgument("模组 id 不能为空".into()));
     }
-    if super::is_levilamina_identifier(mod_id) {
+    if crate::services::loader_catalog::is_levilamina_identifier(mod_id) {
         return Err(KernelError::InvalidArgument(
             super::LEVILAMINA_MANAGED_ERROR.into(),
         ));
@@ -1775,17 +1775,28 @@ pub(super) fn install_archive_with_evidence(
     Ok(evidence)
 }
 
-/// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
-fn prepare_bare_library(archive: &Path, staging: &Path) -> Result<(), (&'static str, String)> {
+/// 裸库没有发布方清单，入口名由本模块固定，详见 [`BARE_LIBRARY_ENTRY`]。
+const BARE_LIBRARY_ENTRY: &str = "libmodule.so";
+
+/// 校验裸 `.so` 资产（ELF 头）。
+///
+/// 单文件 `.so` 没有 zip 容器，正常的归档预检走不通；导入预检必须先确认它确实是
+/// 一个可加载的共享库，再交给安装链路生成清单。
+pub fn verify_bare_library(archive: &Path) -> Result<(), (&'static str, String)> {
     use std::io::Read;
     let mut source = std::fs::File::open(archive)
-        .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("打开模组库失败：{e}")))?;
+        .map_err(|e| ("read_failed", format!("打开模组库失败：{e}")))?;
     let mut magic = [0u8; 4];
-    if source.read_exact(&mut magic).is_err() || &magic != b"\x7fELF" {
-        return Err((ERR_LLA_BAD_ARCHIVE, "裸 .so 资产不是 ELF 文件".into()));
+    if source.read_exact(&mut magic).is_err() || &magic != b"ELF" {
+        return Err(("invalid_archive", "裸 .so 资产不是 ELF 共享库".into()));
     }
-    const ENTRY: &str = "libmodule.so";
-    std::fs::copy(archive, staging.join(ENTRY))
+    Ok(())
+}
+
+/// 裸库没有发布方清单，以目录元数据生成 loader 可读取的清单。
+fn prepare_bare_library(archive: &Path, staging: &Path) -> Result<(), (&'static str, String)> {
+    verify_bare_library(archive)?;
+    std::fs::copy(archive, staging.join(BARE_LIBRARY_ENTRY))
         .and_then(|_| std::fs::write(staging.join(MANIFEST_FILE), b"{}"))
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("暂存模组库失败：{e}")))?;
     Ok(())

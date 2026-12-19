@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use crate::{error::KernelError, modules::{game_download::extractor::pe_machine, home::{isolate, launch, mods}}};
+use crate::{error::KernelError, pe::pe_machine, services::{instance_layout as isolate, instance_metadata::mods_dir_at}};
 use super::{archive::{Archive, MAX_BYTES}, checked_path, invalid, manifest::{self, Kind, Manifest, Source}, path_key, portable};
 
 const METADATA_LIMIT: u64 = 1024 * 1024;
@@ -203,9 +203,9 @@ fn pack_metadata(source: &Path, kind: Kind, game: &str) -> Result<PackMetadata, 
 }
 
 fn verify_world(source: &Path, template: bool) -> Result<(), KernelError> {
-    use crate::modules::content_download::install_target;
+    use crate::services::content_archive::{resolve_template_root, resolve_world_root};
     use std::io::Read;
-    let resolved = if template { install_target::resolve_template_root(source)? } else { install_target::resolve_world_root(source)? };
+    let resolved = if template { resolve_template_root(source)? } else { resolve_world_root(source)? };
     if resolved != source || fs::read_dir(source.join("db"))?.next().transpose()?.is_none() { return Err(invalid("world", "expected one world with LevelDB data")); }
     let mut file = fs::File::open(source.join("level.dat"))?;
     let mut header = [0; 8];
@@ -350,7 +350,7 @@ pub async fn prepare_tolerant(
                 }
                 Kind::ShaderPack => {}
             }
-            let display_name = crate::modules::home::content::metadata_name(&source, item.kind == Kind::World)
+            let display_name = isolate::metadata_name(&source, item.kind == Kind::World)
                 .unwrap_or_else(|| name.clone());
             Ok((Resource { index, display_name, kind: item.kind, name, source, native_machine }, required))
         }.await;
@@ -442,8 +442,8 @@ fn target_path(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<&str>, 
             Some(id) => roots.users_root.join(id).join(isolate::SHARED_GAME_DIR).join(isolate::WORLDS_DIR),
             None => roots.com_mojang.join(isolate::WORLDS_DIR),
         }),
-        Kind::NativeMod => mods::mods_dir_at(stage),
-        Kind::ShaderPack => mods::mods_dir_at(stage).join("arke/shaderpacks"),
+        Kind::NativeMod => mods_dir_at(stage),
+        Kind::ShaderPack => mods_dir_at(stage).join("arke/shaderpacks"),
     };
     root.join(&item.name)
 }
@@ -474,7 +474,7 @@ pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<
                 return Err(invalid(&field, "resource placement collision"));
             }
             if let Some(machine) = item.native_machine {
-                if Some(machine) != pe_machine(&launch::game_exe_path(stage)) {
+                if Some(machine) != pe_machine(&crate::services::instance_access::game_exe_path(stage)) {
                     warnings.push(ResourceFailure { field: field.clone(), reason: "Native mod architecture differs from the runtime".into() });
                 }
             }
@@ -496,7 +496,7 @@ pub fn place_tolerant(stage: &Path, roots: &isolate::ContentRoots, xuid: Option<
         }
     }
     if items.iter().any(|item| item.kind == Kind::ShaderPack && installed.contains(&item.index)) {
-        let arke = mods::mods_dir_at(stage).join("arke");
+        let arke = mods_dir_at(stage).join("arke");
         if !(arke.join("arke.dll").is_file() || arke.join("manifest.json").is_file()) {
             warnings.push(ResourceFailure { field: "shader-pack".into(), reason: "Shader files were installed, but Arke is missing".into() });
         }

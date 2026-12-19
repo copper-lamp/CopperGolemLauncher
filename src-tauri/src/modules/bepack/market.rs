@@ -22,10 +22,10 @@ use sha2::{Digest, Sha256};
 use crate::{
     error::KernelError,
     modules::{
-        content_download::bepack_market,
-        game_download::installer,
-        home::{isolate, meta},
+        content_download::pack_source,
+        game_download::install_api,
     },
+    services::{instance_layout as isolate, instance_metadata as meta},
     state::KernelContext,
 };
 
@@ -164,10 +164,9 @@ async fn download(
         let _ = std::fs::remove_file(&target);
     }
 
-    let client = crate::modules::content_download::http::client();
     let mut last_error = None;
     for candidate in kernel.github_proxy().candidates_for(url) {
-        let response = match client.get(&candidate).timeout(DOWNLOAD_TIMEOUT).send().await {
+        let response = match pack_source::fetch_package(&candidate, DOWNLOAD_TIMEOUT).await {
             Ok(response) => response,
             Err(error) => {
                 last_error = Some(error.to_string());
@@ -200,8 +199,8 @@ async fn download(
                     reporter.percent(fraction.min(99));
                     reporter.detail_text(&format!(
                         "{} / {}",
-                        installer::human_bytes(written),
-                        installer::human_bytes(expected_size)
+                        install_api::human_bytes(written),
+                        install_api::human_bytes(expected_size)
                     ));
                 }
                 Ok(None) => break,
@@ -242,7 +241,7 @@ async fn resolve(
     version: &str,
     reporter: &dyn InstallReporter,
 ) -> Result<Resolved, KernelError> {
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{pack_id}")).await?;
+    let detail = pack_source::detail(kernel, &format!("bedrockmod:{pack_id}")).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let version = pack
         .versions
@@ -269,7 +268,7 @@ async fn resolve(
         _ => return Err(invalid("loader", "package loader differs from the catalog")),
     }
     if let Some(loader) = &manifest.loader {
-        let catalog = crate::modules::content_download::loader_catalog::LoaderCatalog::load(
+        let catalog = crate::services::loader_catalog::LoaderCatalog::load(
             &kernel.paths().cache_dir(),
             kernel.github_proxy(),
         )
@@ -291,8 +290,8 @@ pub async fn preview(kernel: &KernelContext, request: &PrepareRequest) -> Result
     if !cfg!(target_os = "windows") {
         return Err(invalid("target", "integration packs install on Windows only"));
     }
-    let ctx = installer::Ctx::from_kernel(kernel);
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", request.pack_id)).await?;
+    let ctx = install_api::InstallSession::new(kernel);
+    let detail = pack_source::detail(kernel, &format!("bedrockmod:{}", request.pack_id)).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let version = pack
         .versions
@@ -304,7 +303,7 @@ pub async fn preview(kernel: &KernelContext, request: &PrepareRequest) -> Result
         return Err(invalid("target", format!("unsupported runtime {:?}", version.target)));
     }
     // 先确认游戏版本能落到官方清单条目上，避免用户命名完才发现装不了。
-    installer::resolve_game_version_id(&ctx, &version.game_version).await?;
+    ctx.resolve_version(&version.game_version).await?;
     let suggested_instance = pack_instance_name(&ctx, &detail.item.name);
     Ok(PackPreview {
         pack_id: request.pack_id.clone(),
@@ -318,7 +317,7 @@ pub async fn preview(kernel: &KernelContext, request: &PrepareRequest) -> Result
 ///
 /// 与游戏安装的「版本号」命名不同：整合包实例代表一个作品，名字要能一眼认出是谁，
 /// 而不是它绑定的游戏版本。规整与唯一性仍由内核统一判定（`check_instance_name`）。
-fn pack_instance_name(ctx: &installer::Ctx, pack_name: &str) -> String {
+fn pack_instance_name(ctx: &install_api::InstallSession, pack_name: &str) -> String {
     let sanitized = meta::sanitize_instance_name(pack_name);
     let base: String = if sanitized.is_empty() {
         "pack".to_owned()
@@ -331,7 +330,7 @@ fn pack_instance_name(ctx: &installer::Ctx, pack_name: &str) -> String {
         } else {
             format!("{base}-{index}")
         };
-        let check = installer::check_instance_name(ctx, &candidate);
+        let check = ctx.check_name(&candidate);
         if check.available && check.name == candidate {
             return candidate;
         }
@@ -354,7 +353,7 @@ pub async fn run_job(
     // 任务结束（取消或失败）时一并中止内核安装批次：否则批次会继续跑成孤儿，
     // 占着安装锁让后面的任务一直排队。
     if !matches!(result, Ok(JobOutcome::Done(_))) {
-        installer::abort(instance);
+        install_api::abort(kernel, instance);
     }
     result
 }
@@ -370,7 +369,7 @@ async fn run_job_inner(
     if !cfg!(target_os = "windows") {
         return Err(invalid("target", "integration packs install on Windows only"));
     }
-    let ctx = installer::Ctx::from_kernel(kernel);
+    let ctx = install_api::InstallSession::new(kernel);
     if kind == super::job::KIND_UPDATE {
         return upgrade_job(kernel, &ctx, instance, version, reporter).await;
     }
@@ -378,14 +377,14 @@ async fn run_job_inner(
     // 已装好的实例是重试入口：这时名字当然「被占用」，但它就是我们要继续的实例。
     let installed = instance_installed(&ctx, instance)?;
     if !installed {
-        match installer::instance_state(&ctx, instance)? {
+        match ctx.instance_state(instance)? {
             // 上次中断留下的 installing 记录：标成失败后重新入队，失败记录不占名字。
             Some((state, _)) if state != "failed" && state != "installed" => {
-                installer::mark_instance_failed(&ctx, instance, "retry after interruption")?;
+                ctx.mark_interrupted(instance)?;
             }
             Some(_) => {}
             None => {
-                let check = installer::check_instance_name(&ctx, instance);
+                let check = ctx.check_name(instance);
                 if check.name != instance || !check.available {
                     return Err(invalid("instance", "choose an available portable instance name"));
                 }
@@ -399,7 +398,7 @@ async fn run_job_inner(
         return Ok(JobOutcome::Cancelled);
     }
 
-    let game_version_id = installer::resolve_game_version_id(&ctx, &resolved.manifest.game_version).await?;
+    let game_version_id = ctx.resolve_version(&resolved.manifest.game_version).await?;
     let loader = resolved.manifest.loader.as_ref().map(|loader| loader.version.clone());
     let dir = ctx.install_dir(instance);
 
@@ -450,14 +449,14 @@ async fn run_job_inner(
 }
 
 /// 实例是否已经装好（游戏与加载器都在）。
-fn instance_installed(ctx: &installer::Ctx, instance: &str) -> Result<bool, KernelError> {
-    Ok(matches!(installer::instance_state(ctx, instance)?, Some((state, _)) if state == "installed"))
+fn instance_installed(ctx: &install_api::InstallSession, instance: &str) -> Result<bool, KernelError> {
+    Ok(matches!(ctx.instance_state(instance)?, Some((state, _)) if state == "installed"))
 }
 
 /// 升级任务：从装加载器开始，只替换加载器与新包声明的资源。
 async fn upgrade_job(
     kernel: &KernelContext,
-    ctx: &installer::Ctx,
+    ctx: &install_api::InstallSession,
     instance: &str,
     version: &str,
     reporter: &dyn InstallReporter,
@@ -472,7 +471,7 @@ async fn upgrade_job(
         return Err(invalid("pack", "imported packs cannot be updated from the catalog"));
     }
 
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
+    let detail = pack_source::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let wanted = if version.trim().is_empty() {
         pack.versions.first().cloned()
@@ -490,7 +489,7 @@ async fn upgrade_job(
     reporter.phase("payload");
     let mut resolved = resolve(kernel, &current.pack_id, &wanted.version, reporter).await?;
     if let Some(loader) = &resolved.manifest.loader {
-        installer::install_bepack_loader(ctx, &dir, &loader.version, instance)
+        ctx.install_loader(&dir, &loader.version, instance)
             .await
             .map_err(|error| invalid("loader", error))?;
     }
@@ -537,14 +536,13 @@ async fn upgrade_job(
 ///
 /// 这一步就是「游戏下载」的安装入口：实例记录、进度、取消与重试全部由内核负责。
 async fn stage_game(
-    ctx: &installer::Ctx,
+    ctx: &install_api::InstallSession,
     version_id: &str,
     instance: &str,
     loader: Option<&str>,
     reporter: &dyn InstallReporter,
 ) -> Result<(), KernelError> {
-    let lock = installer::install_lock();
-    let task = installer::enqueue(ctx, &lock, version_id, instance, loader)
+    let task = ctx.enqueue(version_id, instance, loader)
         .await
         .map_err(|error| invalid("runtime", error))?;
     let mut last = u8::MAX;
@@ -565,7 +563,7 @@ async fn stage_game(
         if reporter.cancelled() {
             return Ok(());
         }
-        match installer::instance_state(ctx, instance)? {
+        match ctx.instance_state(instance)? {
             Some((state, _)) if state == "installed" => {
                 reporter.percent(100);
                 return Ok(());
@@ -577,7 +575,7 @@ async fn stage_game(
             None => return Err(invalid("runtime", "installation was cancelled")),
         }
         // 优先用安装流水线的阶段快照：复用本地整包时没有下载任务，只有这里有进度。
-        if let Some((stage, overall, text)) = installer::install_progress(instance) {
+        if let Some((stage, overall, text)) = ctx.install_progress(instance) {
             if last_stage.as_deref() != Some(stage.as_str()) {
                 last_stage = Some(stage.clone());
                 reporter.detail(&stage);
@@ -597,8 +595,8 @@ async fn stage_game(
                 last_change = std::time::Instant::now();
             }
         } else if task != 0 {
-            if let Some((phase, _stage)) = installer::task_phase(ctx, task) {
-                let percent = (phase.unwrap_or(0.0) * 100.0).clamp(0.0, 100.0) as u8;
+            if let Some(phase) = ctx.download_progress(task) {
+                let percent = (phase * 100.0).clamp(0.0, 100.0) as u8;
                 if percent != last {
                     last = percent;
                     reporter.percent(percent);
@@ -673,8 +671,8 @@ pub(crate) async fn apply_content(
                 "{}/{} · {} / {}",
                 index + 1,
                 total_items,
-                installer::human_bytes(done),
-                installer::human_bytes(total)
+                install_api::human_bytes(done),
+                install_api::human_bytes(total)
             ));
         }
     };
@@ -886,7 +884,7 @@ pub async fn check_update(kernel: &KernelContext, instance: &str) -> Result<Upda
             notes: vec!["imported".into()],
         });
     }
-    let detail = bepack_market::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
+    let detail = pack_source::detail(kernel, &format!("bedrockmod:{}", current.pack_id)).await?;
     let pack = detail.pack.ok_or_else(|| invalid("pack", "catalog entry has no versions"))?;
     let latest = pack.versions.first();
     let latest_version = latest.map(|version| version.version.clone());
@@ -998,7 +996,7 @@ pub(crate) fn cache_bundle(kernel: &KernelContext, path: &Path, sha256: &str) ->
 
 /// 本地导入的游戏安装阶段：与目录安装共用同一个内核安装队列入口。
 pub(crate) async fn stage_game_public(
-    ctx: &installer::Ctx,
+    ctx: &install_api::InstallSession,
     version_id: &str,
     instance: &str,
     loader: Option<&str>,
@@ -1016,4 +1014,27 @@ pub(crate) async fn install_content_public(
 ) -> Result<(), KernelError> {
     apply_content(kernel, dir, manifest, archive, identity, None, false, &SilentReporter).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disable_moves_only_the_retired_resource_and_preserves_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let retired = "resource_packs/old";
+        std::fs::create_dir_all(root.join(retired)).unwrap();
+        std::fs::write(root.join(retired).join("manifest.json"), b"retired pack").unwrap();
+        std::fs::write(root.join("instance-note.txt"), b"keep me").unwrap();
+
+        disable(root, retired, "test-upgrade").unwrap();
+        disable(root, retired, "test-upgrade").unwrap();
+
+        assert!(!root.join(retired).exists());
+        let disabled = root.join(".bepack/disabled/test-upgrade").join(retired).join("manifest.json");
+        assert_eq!(std::fs::read(disabled).unwrap(), b"retired pack");
+        assert_eq!(std::fs::read(root.join("instance-note.txt")).unwrap(), b"keep me");
+    }
 }

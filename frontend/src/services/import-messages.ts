@@ -19,7 +19,7 @@ const en = {
   commit: 'Import', cancel: 'Cancel', working: 'Importing…', picking: 'Opening file picker…', success: 'Import completed',
   loading: 'Loading instances…', next: 'Queued files', hash: 'SHA-256', unknown: 'Not supplied',
   pack: 'Resource / behavior pack', addon: 'Add-on', world: 'World', template: 'World template', module: 'Launcher module', llomd: 'LL mod archive', llomdNeedsWorkspace: 'This .mcmod archive is identified as an llomd mod asset. Open it from the llomd workspace to install it.',
-  native_module: 'Native module', mod: 'LeviLamina mod',
+  native_module: 'Native module', mod: 'LeviLamina mod', shader: 'Shader pack',
   drop: 'Drop files to inspect and confirm import', failed: 'Import failed. The ticket remains available for retry until it expires.',
   lockedInstance: 'Target instance (fixed for this import)', queued: 'Queued files', failureTitle: 'Import failed', dismiss: 'Dismiss',
   waiting: 'Reading the selected file…', waitTimedOut: 'Reading timed out. Please select the file again.', retryPick: 'Select again', cancelWaiting: 'Cancel',
@@ -42,7 +42,7 @@ const zh: Record<keyof typeof en, string> = {
   conflict: '此导入与已存在的内容冲突。请检查错误详情，明确同意替换后重试。', worldCopy: '世界将作为新副本导入，已有世界会保留。',
   commit: '导入', cancel: '取消', working: '正在导入…', picking: '正在打开文件选择器…', success: '导入完成', loading: '正在读取实例…',
   next: '排队文件', hash: 'SHA-256', unknown: '未提供', pack: '资源／行为包', addon: '附加包', world: '世界', template: '世界模板', module: '启动器模块', llomd: 'LL 模组归档', llomdNeedsWorkspace: '已识别为 llomd 模组资源。请在 llomd 工作区中打开并安装此 .mcmod 文件。',
-  native_module: '原生模块', mod: 'LeviLamina 模组',
+  native_module: '原生模块', mod: 'LeviLamina 模组', shader: '光影包',
   drop: '拖放文件以检查并确认导入', failed: '导入失败，票据过期前可在此重试。',
   lockedInstance: '目标实例（本次导入固定）', queued: '排队文件', failureTitle: '导入失败', dismiss: '知道了',
   waiting: '正在读取所选文件…', waitTimedOut: '读取超时，请重新选择文件。', retryPick: '重新选择', cancelWaiting: '取消',
@@ -52,7 +52,7 @@ const zh: Record<keyof typeof en, string> = {
 /** 失败码 → 用户可读原因。后端只返回稳定码，文案集中在这里。 */
 const failures = {
   en: {
-    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod, levipack or cglm.',
+    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod, levipack, cglm, a shader .zip or (Android) a bare .so.',
     wrong_page: 'This file does not belong to the current page. Open the matching resource, native module or mod page.',
     invalid_archive: 'The file is not a valid archive and may be damaged.',
     missing_manifest: 'The archive has no manifest.json, so it cannot be recognized as game content.',
@@ -60,6 +60,8 @@ const failures = {
     missing_entry: 'The archive has no loadable .so entry.',
     multiple_modules: 'The archive contains multiple modules; the launcher cannot choose one.',
     resource_invalid: 'The resource pack is incomplete or its manifest has no usable module.',
+    archive_too_large: 'The archive has too many files or expands too large to install safely.',
+    shader_invalid: 'The shader pack could not be written to the instance Arke folder.',
     world_invalid: 'The world is incomplete and missing required data.',
     module_invalid: 'The launcher module cannot be installed.',
     conflict: 'Content with the same name already exists. Approve replacement to continue.',
@@ -81,7 +83,7 @@ const failures = {
     restart_required: 'This module already ran its native backend in this launcher session. Restart the launcher before replacing, re-enabling or removing it.',
   },
   zh: {
-    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack、cglm。',
+    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack、cglm、光影包 zip，以及（安卓）单独的 .so。',
     wrong_page: '该文件与当前页面不匹配，请在对应的资源、原生模块或模组页导入。',
     invalid_archive: '文件不是有效的压缩包，可能已损坏。',
     missing_manifest: '压缩包内缺少 manifest.json，无法识别为游戏资源。',
@@ -89,6 +91,8 @@ const failures = {
     missing_entry: '压缩包内没有可加载的 .so 入口。',
     multiple_modules: '压缩包内包含多个模组，无法确定安装哪一个。',
     resource_invalid: '资源包结构不完整，或 manifest 缺少可用模块。',
+    archive_too_large: '压缩包条目过多或展开后体积过大，无法安全安装。',
+    shader_invalid: '光影包无法写入该实例的 Arke 光影目录。',
     world_invalid: '世界结构不完整，缺少必要的世界数据。',
     module_invalid: '启动器模块无法安装。',
     conflict: '已存在同名内容，需要确认替换后才能继续。',
