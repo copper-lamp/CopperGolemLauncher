@@ -5,7 +5,8 @@
 //! 逐字对齐（snake_case，不改名）：清单是跨仓库契约，改名只会制造第二套命名。
 //!
 //! 分工：本文件只负责「读得出来 + 语义合规」；是否装载由
-//! [`crate::registry::loader`] 决策，加载后端由 [`crate::registry::dylib_backend`] 提供。
+//! [`crate::registry::loader`] 决策；部署使用 [`crate::registry::helper_backend`]，
+//! 新原生模块的运行由 [`crate::registry::native_backend`] 管理。
 //!
 //! 与 `registry/modules.rs` 的关系：模块 **id** 形态（两段式 `author.module`）
 //! 复用同一套校验（[`crate::registry::modules::is_valid_module_id`]），避免两处

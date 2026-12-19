@@ -1,15 +1,14 @@
-//! 内容下载模块 · 内置 Rust LIP 安装编排。
+//! 内容市场、游戏下载与实例管理共用的 LIP 安装编排。
 //!
 //! 将界面包标识规范化为 LIP package ref，解析具体游戏目录，并调用内置引擎完成依赖求解、
 //! 资产获取与事务安装。游戏下载复用同一安装核心与进度事件接口。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::state::KernelContext;
+use crate::services::loader_catalog::{is_levilamina_identifier, LEVILAMINA_MANAGED_ERROR};
 
-use crate::modules::lip::{self, Cancel, Environment, LipError, Sink};
+use crate::services::lip_engine::{self as lip, Cancel, Environment, LipError, Sink};
 
 /// LeviLamina 客户端包引用（安装前置依赖）。
 const LEVI_LAMINA_CLIENT_PACKAGE_REF_BASE: &str = "github.com/LiteLDev/LeviLamina#client";
@@ -26,49 +25,6 @@ pub const ERR_TARGET_NOT_FOUND: &str = "ERR_TARGET_NOT_FOUND";
 pub const ERR_LIP_CANCELLED: &str = "ERR_LIP_CANCELLED";
 /// 安装 / 更新失败。
 pub const ERR_LIP_PACKAGE_INSTALL_FAILED: &str = "ERR_LIP_PACKAGE_INSTALL_FAILED";
-
-// ---------------------------------------------------------------- 取消登记
-
-/// 正在执行的安装任务 → 取消标记。
-///
-/// 登记表放在模块级而不是 `KernelContext` 上：上下文按设计只聚合服务、不持有业务状态，
-/// 而「哪个作业正在跑」正是短生命周期的业务状态。键是作业 id（内容安装的
-/// `lip-job:<uuid>`、游戏下载的 `game:<实例名>`），值是该作业的取消标记。
-static ACTIVE_JOBS: OnceLock<Mutex<HashMap<String, Arc<Cancel>>>> = OnceLock::new();
-
-fn active_jobs() -> &'static Mutex<HashMap<String, Arc<Cancel>>> {
-    ACTIVE_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 登记一次安装作业，返回它的取消标记（同一作业重复登记会替换旧标记）。
-pub fn begin_job(job: &str) -> Arc<Cancel> {
-    let cancel = Arc::new(Cancel::new());
-    if let Ok(mut jobs) = active_jobs().lock() {
-        jobs.insert(job.to_string(), Arc::clone(&cancel));
-    }
-    cancel
-}
-
-/// 作业结束后撤销登记。只移除仍指向自己那个标记的条目，避免误删同名后续作业。
-pub fn finish_job(job: &str, cancel: &Arc<Cancel>) {
-    if let Ok(mut jobs) = active_jobs().lock() {
-        if jobs.get(job).is_some_and(|current| Arc::ptr_eq(current, cancel)) {
-            jobs.remove(job);
-        }
-    }
-}
-
-/// 请求取消作业；找不到（已完成 / 未开始）返回 `false`。
-pub fn cancel_job(job: &str) -> bool {
-    let cancel = active_jobs().lock().ok().and_then(|jobs| jobs.get(job).cloned());
-    match cancel {
-        Some(cancel) => {
-            cancel.cancel();
-            true
-        }
-        None => false,
-    }
-}
 
 /// lip 安装结果（域内失败以 `success=false` + `error_code` 表达，不抛内核错误）。
 #[derive(Debug, serde::Serialize)]
@@ -228,7 +184,7 @@ fn is_identifier_char(c: char) -> bool {
 ///
 /// - 显式 `dir` 非空：直接采用（要求已是目录）；
 /// - 否则取设置 `launch.default_version`，解析为版本根下的具体版本目录并要求存在。
-pub(super) fn resolve_target_dir(kernel: &KernelContext, dir: Option<&str>) -> Result<PathBuf, &'static str> {
+pub(crate) fn resolve_target_dir(kernel: &KernelContext, dir: Option<&str>) -> Result<PathBuf, &'static str> {
     if let Some(dir) = dir.map(str::trim).filter(|d| !d.is_empty()) {
         let path = PathBuf::from(dir);
         return if path.is_dir() {
@@ -246,7 +202,7 @@ pub(super) fn resolve_target_dir(kernel: &KernelContext, dir: Option<&str>) -> R
     if version.is_empty() {
         return Err(ERR_TARGET_NOT_FOUND);
     }
-    let path = crate::modules::home::meta::resolve_version_dir(&kernel.versions_root(), &version)
+    let path = crate::services::instance_metadata::resolve_version_dir(&kernel.versions_root(), &version)
         .map_err(|_| ERR_TARGET_NOT_FOUND)?;
     if path.is_dir() {
         Ok(path)
@@ -279,10 +235,10 @@ pub async fn install(
         _ => identifier,
     };
     // 加载器必须走实例加载器卡片，内容市场不能把它当模组安装。
-    if super::is_levilamina_identifier(&identifier) {
+    if is_levilamina_identifier(&identifier) {
         return LipInstallOutcome::failure(
             "levilamina_managed_by_loader",
-            super::LEVILAMINA_MANAGED_ERROR,
+            LEVILAMINA_MANAGED_ERROR,
         );
     }
 
@@ -336,7 +292,7 @@ pub async fn install_resolved(
     sink: Option<&Sink>,
     cancel: &Cancel,
 ) -> LipInstallOutcome {
-    if crate::modules::home::compatibility::is_bound(target_dir) { return LipInstallOutcome::failure("compat_mode_unsupported", "兼容绑定不支持加载器或模组安装"); }
+    if crate::services::instance_metadata::is_bound(target_dir) { return LipInstallOutcome::failure("compat_mode_unsupported", "兼容绑定不支持加载器或模组安装"); }
     let version = version.trim();
     if version.is_empty() {
         return LipInstallOutcome::failure(ERR_LIP_PACKAGE_VERSION_REQUIRED, "lip 安装需要指定版本号");

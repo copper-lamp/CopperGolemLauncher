@@ -11,7 +11,7 @@
 //!
 //! 1. **不能保留包签名**：包内有 `AppxSignature.p7x` 时注册会被拒（`0x80073CFF`
 //!    「Windows Store 源的程序包不能使用开发人员模式选项端加载」）。解包器因此跳过
-//!    签名文件（见 `uwp.rs`），这里不做任何补救——复制/删除签名都不该由部署层负责。
+//!    签名文件（见同目录的 `package` 模块），这里不做任何补救——复制/删除签名都不该由部署层负责。
 //! 2. **不能改全信任清单**：给 `Application` 加 `uap10:TrustLevel="mediumIL"` 并加
 //!    `rescap:runFullTrust` 之后（LeviLauncher 的做法，用于让桌面 DLL 进入进程），
 //!    MCBE `1.21.114.1` **启动即崩**（`0xe06d7363`，KERNELBASE RaiseException）；
@@ -39,7 +39,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::uwp::{PackageManifest, UwpError, APPX_MANIFEST};
+use super::package::{PackageManifest, UwpError, APPX_MANIFEST};
 
 /// 会被重定向到实例目录的包状态子目录。
 ///

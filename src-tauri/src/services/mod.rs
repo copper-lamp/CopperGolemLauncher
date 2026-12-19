@@ -4,10 +4,24 @@
 //! 但不允许反向依赖命令层。
 
 pub mod account;
+pub mod android_package;
+pub mod instance_metadata;
+pub mod instance_layout;
+pub(crate) mod instance_access;
+pub(crate) mod instance_query;
+pub(crate) mod instance_compatibility;
+pub mod instance_receipts;
+pub(crate) mod content_archive;
+pub(crate) mod content_records;
 pub mod bedrock_auth;
 pub mod xal_export;
 pub mod game_prerequisites;
 pub mod github_proxy;
+pub mod loader_catalog;
+pub(crate) mod loader_recovery;
+pub mod lip_engine;
+pub mod lip_install;
+pub(crate) mod lip_jobs;
 pub mod system_runtime;
 pub mod database;
 pub mod download;
@@ -35,3 +49,4 @@ pub mod theme;
 pub mod tips;
 pub mod updater;
 pub mod window;
+pub(crate) mod game_install_state;

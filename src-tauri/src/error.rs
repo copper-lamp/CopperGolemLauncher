@@ -57,6 +57,14 @@ pub enum KernelError {
     #[error("配置错误: {0}")]
     Config(String),
 
+    /// Stable diagnostic metadata that survives message redaction.
+    #[error("{source}")]
+    Coded {
+        code: &'static str,
+        domain: &'static str,
+        source: Box<KernelError>,
+    },
+
     #[error("商店授权验证失败: {0}")]
     StoreEntitlement(#[from] crate::services::store_entitlement::StoreEntitlementError),
 
@@ -81,6 +89,33 @@ impl KernelError {
         }
     }
 
+    pub fn with_code(self, domain: &'static str, code: &'static str) -> Self {
+        Self::Coded { code, domain, source: Box::new(self) }
+    }
+
+    fn command_kind(&self) -> &'static str {
+        match self {
+            Self::Coded { source, .. } => source.command_kind(),
+            Self::InvalidArgument(_) => "invalid_argument",
+            Self::Conflict(_) => "conflict",
+            Self::Cancelled(_) => "cancelled",
+            Self::Io(_) => "io",
+            Self::Database(_) => "database",
+            Self::Serde(_) => "serde",
+            Self::Http(_) => "http",
+            Self::Download(_) => "download",
+            Self::Secret(_) => "keyring",
+            Self::EventBus(_) => "event_bus",
+            Self::Intent(_) => "intent",
+            Self::Module(_) => "module",
+            Self::Account(_) => "account",
+            Self::Updater(_) => "updater",
+            Self::Config(_) => "config",
+            Self::StoreEntitlement(_) => "store_entitlement",
+            Self::Startup { .. } => "startup",
+        }
+    }
+
     /// 人类可读的短消息（去掉内部技术细节，仅保留首句）。
     pub fn friendly(&self) -> String {
         self.to_string()
@@ -101,6 +136,7 @@ impl KernelError {
             | Self::Account(m)
             | Self::Updater(m)
             | Self::Config(m) => m.clone(),
+            Self::Coded { source, .. } => source.payload(),
             Self::Io(e) => e.to_string(),
             Self::Startup { step, source } => {
                 format!("启动失败于「{step}」: {}", source.payload())
@@ -145,26 +181,7 @@ impl CommandError {
 
     pub fn from_kernel(e: &KernelError) -> Self {
         Self {
-            kind: match e {
-                KernelError::InvalidArgument(_) => "invalid_argument",
-                KernelError::Conflict(_) => "conflict",
-                KernelError::Cancelled(_) => "cancelled",
-                KernelError::Io(_) => "io",
-                KernelError::Database(_) => "database",
-                KernelError::Serde(_) => "serde",
-                KernelError::Http(_) => "http",
-                KernelError::Download(_) => "download",
-                KernelError::Secret(_) => "keyring",
-                KernelError::EventBus(_) => "event_bus",
-                KernelError::Intent(_) => "intent",
-                KernelError::Module(_) => "module",
-                KernelError::Account(_) => "account",
-                KernelError::Updater(_) => "updater",
-                KernelError::Config(_) => "config",
-                KernelError::StoreEntitlement(_) => "store_entitlement",
-                KernelError::Startup { .. } => "startup",
-            }
-            .to_string(),
+            kind: e.command_kind().to_string(),
             message: errtips::redact_message(&e.friendly()),
             context: errtips::ErrorContext::from_kernel(e),
         }
@@ -200,6 +217,20 @@ mod tests {
             1,
             "包装后前缀只应出现一次: {wrapped}"
         );
+    }
+
+    #[test]
+    fn coded_play_error_keeps_kind_and_code_when_message_is_redacted() {
+        let error = KernelError::Account("https://example.invalid/?token=private".into());
+        let original = CommandError::from_kernel(&error);
+        let wrapped = CommandError::from_kernel(&error.with_code("play", "play_unauthorized"));
+        assert_eq!(wrapped.kind, original.kind);
+        assert_eq!(wrapped.context.code, "play_unauthorized");
+        assert_eq!(wrapped.context.source, "play");
+        assert_eq!(wrapped.message, original.message);
+        let serialized = serde_json::to_string(&wrapped).unwrap();
+        assert!(!serialized.contains("example.invalid"));
+        assert!(!serialized.contains("token=private"));
     }
 
     /// `Startup` 是唯一带 step 的变体，`payload` 展开后不应丢步骤名，也不应重复前缀。

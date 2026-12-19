@@ -1,11 +1,11 @@
 //! 实例级加载器（LeviLamina 客户端 workspace）管理。
 //!
 //! 分层边界：
-//! - 协议与事务在 [`crate::modules::lip`]：清单解析、依赖求解、下载、journal 安装/卸载；
+//! - 协议与事务在 [`crate::services::lip_engine`]：清单解析、依赖求解、下载、journal 安装/卸载；
 //! - 本模块只负责「实例」语义：平台环境、版本可用性、状态查询、启动前恢复与事件。
 //!
 //! 平台差异：
-//! - 桌面沿用 [`crate::modules::lip::Environment::current`]（win-x64 / osx-* / linux-*）；
+//! - 桌面沿用 [`crate::services::lip_engine::Environment::current`]（win-x64 / osx-* / linux-*）；
 //! - Android 固定 `client` + `android-arm64`，与宿主 ABI 一致。
 //!
 //! 上游当前没有 Android 构建时，远程版本列表必须为空并给出原因；本地包仍可安装，
@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::KernelError;
-use crate::modules::home::meta::{resolve_version_dir, VersionMeta};
-use crate::modules::lip::source::{GitRef, PackageSource};
-use crate::modules::lip::{self, Cancel, Environment, LipError, Sink};
+use crate::services::instance_metadata::{resolve_version_dir, VersionMeta};
+use crate::services::lip_engine::source::{GitRef, PackageSource};
+use crate::services::lip_engine::{self as lip, Cancel, Environment, Sink};
+use crate::services::loader_recovery::map_lip;
 use crate::state::KernelContext;
 
 pub mod job;
@@ -120,20 +121,6 @@ fn engine(kernel: &KernelContext) -> Result<lip::Engine, KernelError> {
     .map_err(|error| KernelError::Module(format!("初始化加载器引擎失败：{error}")))
 }
 
-fn map_lip(error: LipError) -> KernelError {
-    match error {
-        LipError::WorkspaceLocked => {
-            KernelError::Conflict("loader_workspace_busy: 实例加载器正被其它操作占用".into())
-        }
-        LipError::InvalidWorkspace => {
-            KernelError::InvalidArgument("loader_workspace_invalid: 实例目录不可用".into())
-        }
-        LipError::Cancelled => KernelError::Cancelled("加载器操作已取消".into()),
-        LipError::Unsupported(message) => KernelError::InvalidArgument(message),
-        other => KernelError::Module(format!("loader: {other}")),
-    }
-}
-
 fn current_version(state: &lip::State) -> Option<String> {
     state
         .packages
@@ -149,7 +136,7 @@ pub fn status(kernel: &KernelContext, instance: &str) -> Result<LoaderStatus, Ke
     let version = current_version(&state);
     let pending_recovery = lip::workspace::has_pending(&dir);
     let mut blockers = Vec::new();
-    if crate::modules::home::compatibility::is_bound(&dir) {
+    if crate::services::instance_metadata::is_bound(&dir) {
         blockers.push(LoaderBlocker {
             code: "compat_mode_unsupported".into(),
             detail: "兼容绑定实例不支持加载器管理".into(),
@@ -189,7 +176,7 @@ pub async fn versions(
     let env = environment();
     #[cfg(not(target_os = "android"))]
     {
-        let catalog = crate::modules::content_download::loader_catalog::LoaderCatalog::load(
+        let catalog = crate::services::loader_catalog::LoaderCatalog::load(
             kernel.paths().cache_dir(),
             kernel.github_proxy(),
         )
@@ -311,7 +298,7 @@ pub async fn install_with_sink(
     sink: &Sink,
 ) -> Result<LoaderStatus, KernelError> {
     let dir = instance_dir(kernel, instance)?;
-    if crate::modules::home::compatibility::is_bound(&dir) {
+    if crate::services::instance_metadata::is_bound(&dir) {
         return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));
     }
     let Some(meta) = VersionMeta::read(&dir) else {
@@ -320,8 +307,8 @@ pub async fn install_with_sink(
     if meta.is_uwp() {
         return Err(KernelError::InvalidArgument("uwp_loader_unsupported".into()));
     }
-    if crate::modules::home::launch::is_process_running_at_path(
-        &crate::modules::home::launch::game_exe_path(&dir),
+    if crate::platform::game_process::is_process_running_at_path(
+        &crate::platform::game_process::owned_game_exe_path(&dir),
     ) {
         return Err(KernelError::InvalidArgument("game_running".into()));
     }
@@ -399,7 +386,7 @@ pub async fn uninstall(
     instance: &str,
 ) -> Result<LoaderStatus, KernelError> {
     let dir = instance_dir(kernel, instance)?;
-    if crate::modules::home::compatibility::is_bound(&dir) {
+    if crate::services::instance_metadata::is_bound(&dir) {
         return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));
     }
     lip::workspace::recover_pending(&dir).map_err(map_lip)?;
@@ -439,18 +426,6 @@ pub fn recover(kernel: &KernelContext, instance: &str) -> Result<LoaderStatus, K
     let dir = instance_dir(kernel, instance)?;
     lip::workspace::recover_pending(&dir).map_err(map_lip)?;
     status(kernel, instance)
-}
-
-/// 启动前恢复：未完成的 journal 不处理会让游戏加载到一半的文件。
-///
-/// 失败必须阻止启动：这时的 `mods/` 可能是半套文件，继续只会得到更难诊断的崩溃。
-pub fn recover_before_launch(dir: &Path) -> Result<(), KernelError> {
-    if !lip::workspace::has_pending(dir) {
-        return Ok(());
-    }
-    lip::workspace::recover_pending(dir).map_err(map_lip)?;
-    log::info!("[loader] 实例 `{}` 已恢复中断的加载器操作", dir.display());
-    Ok(())
 }
 
 fn update_meta_loader(dir: &Path, version: Option<&str>) -> Result<(), KernelError> {

@@ -58,7 +58,7 @@ pub async fn fetch(kernel: &KernelContext) -> Result<Vec<CatalogVersion>, Kernel
                 log::warn!("[play] version catalog cache not written: {error}");
             }
             parse(&raw).map_err(|error| {
-                KernelError::Module(format!("play_catalog_malformed: {error}"))
+                KernelError::Module(error.to_string()).with_code("play", "play_catalog_malformed")
             })
         }
         Err(error) => {
@@ -71,7 +71,7 @@ pub async fn fetch(kernel: &KernelContext) -> Result<Vec<CatalogVersion>, Kernel
                 }
             }
             parse(BUNDLED.as_bytes()).map_err(|error| {
-                KernelError::Module(format!("play_catalog_malformed: {error}"))
+                KernelError::Module(error.to_string()).with_code("play", "play_catalog_malformed")
             })
         }
     }
@@ -86,21 +86,21 @@ async fn download() -> Result<Vec<u8>, KernelError> {
         .await?;
     if !response.status().is_success() {
         return Err(KernelError::Module(format!(
-            "play_catalog_http: HTTP {}",
+            "HTTP {}",
             response.status().as_u16()
-        )));
+        )).with_code("play", "play_catalog_http"));
     }
     if let Some(length) = response.content_length() {
         if length as usize > MAX_BYTES {
-            return Err(KernelError::Module("play_catalog_too_large".into()));
+            return Err(KernelError::Module("Play catalog exceeds the size limit".into()).with_code("play", "play_catalog_too_large"));
         }
     }
     let raw = response.bytes().await?;
     if raw.len() > MAX_BYTES {
-        return Err(KernelError::Module("play_catalog_too_large".into()));
+        return Err(KernelError::Module("Play catalog exceeds the size limit".into()).with_code("play", "play_catalog_too_large"));
     }
     if raw.is_empty() {
-        return Err(KernelError::Module("play_catalog_empty".into()));
+        return Err(KernelError::Module("Play catalog is empty".into()).with_code("play", "play_catalog_empty"));
     }
     Ok(raw.to_vec())
 }

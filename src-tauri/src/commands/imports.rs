@@ -122,7 +122,7 @@ fn safe_detail(message: &str) -> Option<String> {
 }
 
 fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
-    let roots = install_target::discover_addon_pack_roots(root);
+    let roots = crate::services::content_archive::discover_addon_pack_roots(root);
     if roots.is_empty() { return Err(KernelError::InvalidArgument("Resource archive has no manifest.json".into())); }
     let found_count = roots.len();
     let mut first_name = None;
@@ -155,9 +155,9 @@ fn sha256_of(path: &Path) -> Result<String, InspectError> {
 }
 
 fn inspect_mcmod(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String) -> Result<Ticket, InspectError> {
-    let archive = crate::modules::lip::archive::ArchiveView::from_zip(snapshot)
+    let archive = crate::services::lip_engine::archive::ArchiveView::from_zip(snapshot)
         .map_err(|e| InspectError { code: "invalid_archive", detail: safe_detail(&e.to_string()) })?;
-    let name = crate::modules::lip::workspace::inspect_mcmod_name(&archive)
+    let name = crate::services::lip_engine::workspace::inspect_mcmod_name(&archive)
         .map_err(|e| InspectError { code: "invalid_manifest", detail: safe_detail(&e.to_string()) })?;
     Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), module: None, preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None } })
 }
@@ -281,9 +281,9 @@ fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Re
         install_target::extract_archive(&snapshot, &extracted).map_err(|e| InspectError::kernel(e, fallback))?;
         let ext = install_target::classify(&filename).ok_or_else(|| InspectError::code("unsupported_type"))?;
         preview.kind = match ext { ExtKind::World => "world", ExtKind::Template => "template", ExtKind::Addon => "addon", ExtKind::Pack => "pack", ExtKind::Zip => {
-            if let Ok(root) = install_target::resolve_world_root(&extracted) {
+            if let Ok(root) = crate::services::content_archive::resolve_world_root(&extracted) {
                 if root.join("manifest.json").exists() {
-                    install_target::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
+                    crate::services::content_archive::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
                     "template"
                 } else {
                     "world"
@@ -294,9 +294,9 @@ fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Re
             }
         }, _ => return Err(InspectError::code("unsupported_type")) }.into();
         match preview.kind.as_str() {
-            "world" => { install_target::resolve_world_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?; }
+            "world" => { crate::services::content_archive::resolve_world_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?; }
             "template" => {
-                let root = install_target::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
+                let root = crate::services::content_archive::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
                 let (_, name) = resource_manifest(&root).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
                 preview.name = name;
             }
@@ -642,7 +642,7 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
         } else {
             verify_snapshot(&item.path, &item.preview.sha256)?;
             let instance = instance.ok_or_else(|| CommandError::import_failure("instance_required", "请选择目标实例。"))?;
-            let roots = crate::modules::home::content::content_roots_for_write(kernel, &instance)
+            let roots = crate::services::instance_access::content_roots_for_write(&kernel.versions_root(), &instance)
                 .map_err(|_| CommandError::import_failure("instance_not_found", "目标实例不存在或不可写入。"))?;
             if item.preview.kind == "llomd" {
                 return Err(CommandError::import_failure("wrong_page", "该文件应在安卓端的原生模块或模组页导入。"));

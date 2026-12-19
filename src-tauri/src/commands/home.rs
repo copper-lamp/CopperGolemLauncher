@@ -12,8 +12,11 @@ use crate::modules::home::content;
 use crate::modules::home::dashboard;
 use crate::modules::home::launch::LaunchOutcome;
 use crate::modules::home::mods;
-use crate::modules::home::{meta, OpenDirKind, VersionMetaUpdate, VersionView};
+use crate::modules::home::{OpenDirKind, VersionMetaUpdate, VersionView};
+use crate::services::instance_metadata as meta;
 use crate::state::KernelContext;
+
+use super::mod_market;
 
 /// 版本清单。
 #[tauri::command]
@@ -23,7 +26,7 @@ pub fn home_versions_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec
 
 /// 查询当前游戏版本可用的 LeviLamina 版本。
 #[tauri::command]
-pub async fn home_levilamina_options(kernel: State<'_ , KernelContext>, name: String) -> CommandResult<Vec<crate::modules::content_download::loader_catalog::LoaderOption>> {
+pub async fn home_levilamina_options(kernel: State<'_ , KernelContext>, name: String) -> CommandResult<Vec<crate::services::loader_catalog::LoaderOption>> {
     crate::modules::home::HomeModule::levilamina_options(kernel.inner(), &name).await.map_err(into_command_error)
 }
 
@@ -99,7 +102,7 @@ pub async fn home_connect_server(
 ) -> CommandResult<LaunchOutcome> {
     #[cfg(target_os = "windows")]
     {
-        let target = crate::modules::home::launch::quick_play_server_target(&address, port)
+        let target = crate::platform::launch::quick_play::quick_play_server_target(&address, port)
             .map_err(into_command_error)?;
         let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
         return tauri::async_runtime::spawn_blocking(move || {
@@ -116,7 +119,7 @@ pub async fn home_connect_server(
     }
     #[cfg(target_os = "android")]
     {
-        let target = crate::modules::home::launch::quick_play_server_target(&address, port)
+        let target = crate::platform::launch::quick_play::quick_play_server_target(&address, port)
             .map_err(into_command_error)?;
         let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
         return tauri::async_runtime::spawn_blocking(move || {
@@ -444,8 +447,8 @@ pub fn home_client_reinject(kernel: State<'_, KernelContext>, name: String) -> C
 pub async fn home_mods_updates(
     kernel: State<'_, KernelContext>,
     name: String,
-) -> CommandResult<Vec<mods::ModUpdateView>> {
-    mods::check_updates(kernel.inner(), &name)
+) -> CommandResult<Vec<mod_market::ModUpdateView>> {
+    mod_market::check_updates(kernel.inner(), &name)
         .await
         .map_err(into_command_error)
 }
@@ -458,7 +461,7 @@ pub fn home_mods_list(
     kernel: State<'_, KernelContext>,
     name: String,
 ) -> CommandResult<mods::ModListResult> {
-    mods::list_mods(kernel.inner(), &name).map_err(into_command_error)
+    mod_market::list_mods(kernel.inner(), &name).map_err(into_command_error)
 }
 
 /// List Android preload-native modules only.
@@ -573,7 +576,7 @@ pub async fn home_mods_apply_updates(
     name: String,
     folders: Vec<String>,
 ) -> CommandResult<usize> {
-    mods::apply_updates(kernel.inner(), &name, &folders)
+    mod_market::apply_updates(kernel.inner(), &name, &folders)
         .await
         .map_err(into_command_error)
 }

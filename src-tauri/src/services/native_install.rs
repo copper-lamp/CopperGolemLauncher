@@ -29,7 +29,7 @@ use base64::Engine as _;
 #[cfg(windows)]
 use serde::{Deserialize, Serialize};
 
-use crate::modules::game_download::msixvc;
+use crate::platform::msixvc;
 
 pub(crate) use crate::services::store_entitlement::ContentKeyLease;
 use crate::services::store_key_cache::{self, KeyCacheError};
@@ -170,20 +170,20 @@ pub fn read_identifiers(package: &Path) -> Result<PackageIdentity, NativeInstall
 
 /// Load a cached Full content key bound to the current account.
 pub(crate) fn load_cached_key(
-    ctx: &crate::modules::game_download::installer::Ctx,
+    cache_dir: &Path,
     key_id: &str,
     xuid: &str,
 ) -> Result<Option<ContentKeyLease>, KeyCacheError> {
-    store_key_cache::load(&ctx.store_key_dir(), key_id, xuid)
+    store_key_cache::load(cache_dir, key_id, xuid)
 }
 
 /// Save a Full content key for offline reinstall.
 pub(crate) fn save_cached_key(
-    ctx: &crate::modules::game_download::installer::Ctx,
+    cache_dir: &Path,
     lease: &ContentKeyLease,
     xuid: &str,
 ) -> Result<(), KeyCacheError> {
-    store_key_cache::save(&ctx.store_key_dir(), lease.key_id(), lease, xuid)
+    store_key_cache::save(cache_dir, lease.key_id(), lease, xuid)
 }
 
 /// Device state persisted under DPAPI. Every field is secret except the PUID,
@@ -972,7 +972,7 @@ mod tests {
             u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
             u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
         ));
-        let blocks = crate::modules::game_download::msixvc::parse_license_blocks(raw)
+        let blocks = crate::platform::msixvc::parse_license_blocks(raw)
             .expect("许可证 TLV 解析失败");
         let mut ids: Vec<_> = blocks.iter().map(|(id, bytes)| (*id, bytes.len())).collect();
         ids.sort();

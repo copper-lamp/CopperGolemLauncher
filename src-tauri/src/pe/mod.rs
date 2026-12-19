@@ -87,3 +87,30 @@ pub fn parse(data: Vec<u8>) -> Result<Image, PeError> {
 pub fn dll_is_imported(data: &[u8], dll: &str) -> Result<bool, PeError> {
     Image::parse(data.to_vec())?.dll_is_imported(dll)
 }
+
+/// Read the PE machine field without parsing the full image.
+pub(crate) fn pe_machine(path: &std::path::Path) -> Option<u16> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 4096];
+    let n = file.read(&mut buf).ok()?;
+    if n < 64 || &buf[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes([buf[60], buf[61], buf[62], buf[63]]) as usize;
+    if pe_off + 6 > n {
+        // PE 头在 4 KiB 之外（极罕见），再读一次覆盖。
+        let mut file2 = std::fs::File::open(path).ok()?;
+        let mut buf2 = vec![0u8; pe_off + 64];
+        let n2 = file2.read(&mut buf2).ok()?;
+        if n2 < pe_off + 6 || &buf2[pe_off..pe_off + 4] != b"PE\0\0" {
+            return None;
+        }
+        return Some(u16::from_le_bytes([buf2[pe_off + 4], buf2[pe_off + 5]]));
+    }
+    if &buf[pe_off..pe_off + 4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes([buf[pe_off + 4], buf[pe_off + 5]]))
+}

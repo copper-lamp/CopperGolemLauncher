@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::modules::home::{launch, meta::VersionMeta};
+use crate::modules::home::launch;
+use crate::services::instance_metadata::VersionMeta;
 use crate::registry::events::EventBus;
 use crate::services::account::AccountService;
 use crate::services::database::DatabaseService;
@@ -93,6 +94,7 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         paths.clone(),
     ));
     let ctx = Ctx {
+        coordination: Arc::default(),
         events: events.clone(),
         db,
         paths,
@@ -114,11 +116,10 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
 /// 订阅 `download.status` 驱动安装（等价于模块 `init()` 里的那条订阅）。
 fn subscribe_install(ctx: &Ctx, events: &Arc<EventBus>) {
     let sub_ctx = ctx.clone();
-    let lock = installer::install_lock();
     // 订阅句柄是 Copy 的 id，丢弃不会退订（退订要走 events.unsubscribe）；
     // 测试进程即将退出，也不需要显式退订。
     let _ = events.subscribe("download.status", move |_name, payload: &Value| {
-        installer::handle_status(&sub_ctx, &lock, payload);
+        installer::handle_status(&sub_ctx, payload);
     });
 }
 
@@ -148,7 +149,6 @@ fn live_uwp_downloads_from_windows_update() {
     let task_id = runtime
         .block_on(installer::enqueue(
             &ctx,
-            &installer::install_lock(),
             LIVE_VERSION,
             "uwp-download-probe",
             None,
@@ -208,7 +208,6 @@ fn live_uwp_installs_instance() {
     let task_id = runtime
         .block_on(installer::enqueue(
             &ctx,
-            &installer::install_lock(),
             LIVE_VERSION,
             instance,
             None,
@@ -240,22 +239,22 @@ fn live_uwp_installs_instance() {
     // 加载器字段必须为空：UWP 实例不支持 LeviLamina。
     assert!(meta.loader.is_none(), "UWP 实例不应带加载器: {:?}", meta.loader);
 
-    // 开始页扫描口径：`home::meta::scan_versions` 必须能看到它。
-    let scanned = crate::modules::home::meta::scan_versions(&versions_root);
+    // 开始页扫描口径：`instance_metadata::scan_versions` 必须能看到它。
+    let scanned = crate::services::instance_metadata::scan_versions(&versions_root);
     assert!(
         scanned.iter().any(|item| item.name == instance),
         "开始页扫描必须收录该实例"
     );
 
     // 内容根（不启动游戏也要能解析出正确落点，内容下载依赖它）。
-    let data_dir = crate::modules::home::isolate::data_dir(&instance_dir, &meta);
+    let data_dir = crate::services::instance_layout::data_dir(&instance_dir, &meta);
     println!("[live-uwp] 隔离数据根 = {}", data_dir.display());
     assert_eq!(
         data_dir,
         instance_dir.join("Minecraft Bedrock"),
         "正式版 UWP 实例的数据根必须是 `Minecraft Bedrock`"
     );
-    let roots = crate::modules::home::isolate::content_roots(&instance_dir, &meta);
+    let roots = crate::services::instance_layout::content_roots(&instance_dir, &meta);
     assert_eq!(
         roots.com_mojang,
         data_dir.join("games").join("com.mojang")
@@ -311,7 +310,7 @@ fn live_uwp_launch_and_isolation() {
     println!("[live-uwp] 游戏 pid = {pid}");
     assert!(pid != 0, "激活后必须能按 exe 路径找到游戏进程");
 
-    let data_dir = crate::modules::home::isolate::data_dir(&instance_dir, &meta);
+    let data_dir = crate::services::instance_layout::data_dir(&instance_dir, &meta);
     let games = data_dir.join("games").join("com.mojang");
     let arrived = wait_until(Duration::from_secs(120), || {
         games.read_dir().map(|mut dir| dir.next().is_some()).unwrap_or(false)
@@ -329,7 +328,7 @@ fn live_uwp_launch_and_isolation() {
 
     // 系统侧确认：包注册指向的就是这个实例目录。
     let identity = meta.uwp_identity().expect("包身份");
-    let registered = super::uwp_deploy::query(&identity.identity_name)
+    let registered = crate::platform::uwp::deploy::query(&identity.identity_name)
         .expect("查询包注册")
         .expect("启动后包必须处于已注册状态");
     println!(

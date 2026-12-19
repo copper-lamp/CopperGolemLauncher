@@ -3,9 +3,8 @@
 #[tauri::command]
 pub fn settings_module_register(kernel: State<'_, KernelContext>, module_id:String, section:contributions::Section)->CommandResult<()> {
  check_module(kernel.inner(),&module_id,&section.id).map_err(into_command_error)?;
- let raw=std::fs::read(kernel.paths().modules_dir().join(&module_id).join("module.json")).map_err(|e|into_command_error(e.into()))?;
- let manifest=crate::registry::manifest::ModuleManifest::parse(&raw).map_err(into_command_error)?;
- contributions::register(&module_id,&manifest.i18n_namespace,section).map_err(into_command_error)
+ let namespace=kernel.modules().settings_namespace(kernel.paths().modules_dir(),&module_id).map_err(into_command_error)?;
+ contributions::register(&module_id,&namespace,section).map_err(into_command_error)
 }
 #[tauri::command]
 pub fn settings_module_unregister(kernel:State<'_,KernelContext>,module_id:String,section_id:String)->CommandResult<()> {if !crate::registry::modules::is_valid_module_id(&module_id) {return Err(into_command_error(crate::error::KernelError::InvalidArgument("Invalid settings owner".into())));}let _=kernel;contributions::unregister(&module_id,&section_id);Ok(())}

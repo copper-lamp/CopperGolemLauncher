@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::modules::lip::{manifest, Environment};
+use crate::services::lip_engine::{manifest, Environment};
 use crate::state::KernelContext;
 
 use super::model::{
@@ -323,7 +323,7 @@ fn parse_mod(raw: &Value) -> Option<CatalogMod> {
     let (host, owner, repo) = catalog_parts(&id)?;
     let name = str_field(raw, "name").unwrap_or_else(|| repo.to_string());
     // 加载器本体不属于内容市场。
-    if super::is_levilamina_identifier(&id) || super::is_levilamina_name(&name) {
+    if crate::services::loader_catalog::is_levilamina_identifier(&id) || crate::services::loader_catalog::is_levilamina_name(&name) {
         return None;
     }
     // 与 LeviLaunchroid clientPackages 一致：side 含 client 且 platform 含 android-arm64。
@@ -359,7 +359,7 @@ fn parse_detail(json: &Value, expected: &str) -> Result<CatalogDetail, KernelErr
     let (host, owner, repo) = catalog_parts(&id)
         .ok_or_else(|| KernelError::Module("levimc_catalog_invalid".into()))?;
     let name = str_field(json, "name").unwrap_or_else(|| repo.to_string());
-    if super::is_levilamina_name(&name) {
+    if crate::services::loader_catalog::is_levilamina_name(&name) {
         return Err(KernelError::InvalidArgument(
             super::LEVILAMINA_MANAGED_ERROR.into(),
         ));
@@ -1273,9 +1273,9 @@ pub fn resolve_install_target(
 ) -> Result<InstallTarget, (&'static str, String)> {
     let mod_dir = mod_dir_name(mod_id)
         .ok_or((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id {mod_id}")))?;
-    let dir = crate::modules::home::meta::resolve_version_dir(&kernel.versions_root(), version)
+    let dir = crate::services::instance_metadata::resolve_version_dir(&kernel.versions_root(), version)
         .map_err(|e| (ERR_LLA_TARGET_NOT_FOUND, e.payload()))?;
-    let meta = crate::modules::home::meta::VersionMeta::read(&dir).ok_or((
+    let meta = crate::services::instance_metadata::VersionMeta::read(&dir).ok_or((
         ERR_LLA_TARGET_NOT_FOUND,
         format!("版本 {version} 元数据缺失"),
     ))?;
@@ -1416,7 +1416,7 @@ pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, K
     if mod_id.is_empty() {
         return Err(KernelError::InvalidArgument("模组 id 不能为空".into()));
     }
-    if super::is_levilamina_identifier(mod_id) {
+    if crate::services::loader_catalog::is_levilamina_identifier(mod_id) {
         return Err(KernelError::InvalidArgument(
             super::LEVILAMINA_MANAGED_ERROR.into(),
         ));

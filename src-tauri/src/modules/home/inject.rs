@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use copper_core_hook::contract as contract;
 
 use crate::error::KernelError;
-use crate::modules::home::meta::VersionMeta;
+use crate::services::instance_metadata::VersionMeta;
 // `pe` 只在 Windows 分支被调用，非 Windows 目标上这两个别名都不存在。
 #[cfg(windows)]
 use crate::pe::{self, PeError};

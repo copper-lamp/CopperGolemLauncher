@@ -22,7 +22,8 @@ use zip::ZipArchive;
 
 use crate::error::KernelError;
 
-use super::axml::{self, AndroidManifestIdentity};
+mod axml;
+use axml::AndroidManifestIdentity;
 
 /// Minecraft Bedrock's official package name.
 pub const MCBE_PACKAGE: &str = "com.mojang.minecraftpe";
@@ -351,6 +352,34 @@ pub(crate) fn write_test_apk(path: &Path, package: &str, version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apk_import_result_uses_frontend_field_names() {
+        let result = ApkImportResult {
+            instance_name: "My_Instance".into(),
+            package_info: ApkPackageInfo {
+                package_name: "example.app".into(),
+                version_code: 42,
+                version_name: "1.2.3".into(),
+                abi: "arm64-v8a".into(),
+                sha256: "digest".into(),
+                has_splits: true,
+                icon_png: None,
+            },
+        };
+        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::json!({
+            "instanceName": "My_Instance",
+            "packageInfo": {
+                "packageName": "example.app",
+                "versionCode": 42,
+                "versionName": "1.2.3",
+                "abi": "arm64-v8a",
+                "sha256": "digest",
+                "hasSplits": true,
+                "iconPng": null
+            }
+        }));
+    }
 
     #[test]
     fn fresh_import_records_manifest_version_and_rejects_zero() {

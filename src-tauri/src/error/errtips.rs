@@ -97,6 +97,11 @@ impl ErrorContext {
                 };
             }
             KernelError::Startup { source, .. } => self.inspect(source),
+            KernelError::Coded { code, domain, source } => {
+                self.inspect(source);
+                self.code = code;
+                self.source = domain;
+            },
             KernelError::InvalidArgument(_) => self.code = "invalid_argument",
             KernelError::Conflict(_) => self.code = "conflict",
             KernelError::Cancelled(_) => self.code = "cancelled",

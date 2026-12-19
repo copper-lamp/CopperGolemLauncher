@@ -1,9 +1,9 @@
 // Google Play 正版下载 API（仅 Android）。
 //
-// 失败信息由内核带稳定前缀（play_not_purchased / play_unauthorized …），
-// 页面据此给出可操作提示，而不是把英文协议错误直接抛给用户。
+// 内核在结构化错误上下文中返回稳定码，提示文案独立脱敏。
 
-import { invoke } from "@tauri-apps/api/core";
+import { call, isKernelApiError } from "../../api/core";
+import type { ApkImportResult } from "./api";
 
 export interface PlayAccountStatus {
   signedIn: boolean;
@@ -43,46 +43,36 @@ export interface PlayDownloadEvent {
   bytesDone: number;
   bytesTotal: number;
   error: string | null;
-}
-
-export interface PlayImportResult {
-  instanceName: string;
-  packageInfo: {
-    package_name: string;
-    version_code: number;
-    version_name: string;
-    abi: string;
-    has_splits: boolean;
-  };
+  errorCode: string | null;
 }
 
 export function playAccountStatus(): Promise<PlayAccountStatus> {
-  return invoke("play_account_status");
+  return call("play_account_status");
 }
 
 export function playSignIn(): Promise<PlayAccountStatus> {
-  return invoke("play_sign_in");
+  return call("play_sign_in");
 }
 
 export function playSignOut(): Promise<void> {
-  return invoke("play_sign_out");
+  return call("play_sign_out");
 }
 
 export function playDetails(): Promise<PlayAppDetails> {
-  return invoke("play_details");
+  return call("play_details");
 }
 
 /** Public catalog: available without a Google account. */
 export function playVersionCatalog(): Promise<PlayCatalogVersion[]> {
-  return invoke("play_version_catalog");
+  return call("play_version_catalog");
 }
 
 export function playDownloaded(): Promise<PlayDownloadedVersion[]> {
-  return invoke("play_downloaded");
+  return call("play_downloaded");
 }
 
 export function playDownload(details: PlayAppDetails): Promise<PlayDownloadedVersion> {
-  return invoke("play_download", { details });
+  return call("play_download", { details });
 }
 
 /** Download a catalog build by version code. */
@@ -90,31 +80,37 @@ export function playDownloadVersion(
   versionCode: number,
   versionName: string,
 ): Promise<PlayDownloadedVersion> {
-  return invoke("play_download_version", { versionCode, versionName });
+  return call("play_download_version", { versionCode, versionName });
 }
 
 export function playCancelDownload(versionCode: number): Promise<void> {
-  return invoke("play_cancel_download", { versionCode });
+  return call("play_cancel_download", { versionCode });
 }
 
 export function playDeleteDownload(versionCode: number): Promise<void> {
-  return invoke("play_delete_download", { versionCode });
+  return call("play_delete_download", { versionCode });
 }
 
-export function playInstall(versionCode: number, name: string): Promise<PlayImportResult> {
-  return invoke("play_install", { versionCode, name });
+export function playInstall(versionCode: number, name: string): Promise<ApkImportResult> {
+  return call("play_install", { versionCode, name });
 }
 
-/** 把内核错误前缀映射到页面提示；未知错误原样返回。 */
+/** 将稳定错误码映射到本地化提示，不从可读文本推导分类。 */
 export function playErrorKey(error: unknown): string {
-  const text = String(error).replace(/^Error:\s*/, "");
-  if (text.includes("play_not_purchased")) return "not_purchased";
-  if (text.includes("play_unauthorized")) return "unauthorized";
-  if (text.includes("play_not_available")) return "not_available";
-  if (text.includes("play_unsupported_platform")) return "unsupported";
-  if (text.includes("play_network")) return "network";
-  if (text.includes("play_rate_limited")) return "rate_limited";
-  if (text.includes("play_sign_in_timeout")) return "sign_in_timeout";
-  if (text.includes("play_sign_in_failed")) return "sign_in_failed";
-  return "";
+  if (!isKernelApiError(error)) return "";
+  switch (error.context.code) {
+    case "play_not_purchased": return "not_purchased";
+    case "play_unauthorized": return "unauthorized";
+    case "play_not_available": return "not_available";
+    case "play_unsupported_platform": return "unsupported";
+    case "play_network": return "network";
+    case "play_rate_limited": return "rate_limited";
+    case "play_sign_in_timeout": return "sign_in_timeout";
+    case "play_sign_in_failed": return "sign_in_failed";
+    default: return "";
+  }
+}
+
+export function playErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

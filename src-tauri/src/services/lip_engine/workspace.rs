@@ -167,7 +167,7 @@ fn is_fixed_mod_asset(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https"
         && url.host_str() == Some("github.com") && url.username().is_empty()
         && url.password().is_none() && url.port().is_none() && url.query().is_none()
-        && url.fragment().is_none() && crate::modules::content_download::fixed_github_release(&url))
+        && url.fragment().is_none() && crate::services::github_proxy::fixed_github_release(&url))
 }
 
 pub struct Applier<'a> {

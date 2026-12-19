@@ -15,8 +15,10 @@ use crate::registry::sandbox::ModuleSandbox;
 use crate::services::account::AccountService;
 use crate::services::database::DatabaseService;
 use crate::services::download::DownloadService;
+use crate::services::game_install_state::GameInstallState;
 use crate::services::github_proxy::GithubProxyService;
 use crate::services::i18n::I18nService;
+use crate::services::lip_jobs::LipJobs;
 use crate::services::llm::LlmConfigService;
 use crate::services::paths::Paths;
 use crate::services::registry::RegistryService;
@@ -42,7 +44,10 @@ pub struct KernelContext {
     tips: Arc<TipsService>,
     /// GitHub 统一加速：更新检查 / 元数据 / 文档 / LIP / 下载队列共用。
     github_proxy: Arc<GithubProxyService>,
-        download: Arc<DownloadService>,
+
+    download: Arc<DownloadService>,
+    game_install: Arc<GameInstallState>,
+    lip_jobs: Arc<LipJobs>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
         /// LLM 配置（内核内任何 AI 相关服务的单一访问器）。
@@ -93,6 +98,8 @@ impl KernelContext {
             tips,
             github_proxy,
             download,
+            game_install: Arc::default(),
+            lip_jobs: Arc::default(),
             account,
             window,
             llm,
@@ -149,6 +156,14 @@ impl KernelContext {
     /// GitHub 统一加速服务（代理候选链 / 测速 / 地区默认）。
     pub fn github_proxy(&self) -> &Arc<GithubProxyService> {
         &self.github_proxy
+    }
+
+    pub(crate) fn game_install(&self) -> &Arc<GameInstallState> {
+        &self.game_install
+    }
+
+    pub(crate) fn lip_jobs(&self) -> &LipJobs {
+        &self.lip_jobs
     }
 
     pub fn download(&self) -> &Arc<DownloadService> {

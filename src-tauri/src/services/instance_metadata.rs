@@ -275,7 +275,7 @@ impl VersionMeta {
     }
 
     fn resolve_legacy_android_version(&mut self, dir: &Path) {
-        use crate::modules::game_download::apk;
+        use crate::services::android_package as apk;
 
         let Some(android) = self.android.as_mut() else { return };
         if android.package_name != apk::MCBE_PACKAGE {
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn legacy_android_version_is_recovered_when_listed() {
-        use crate::modules::game_download::apk;
+        use crate::services::android_package as apk;
 
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("my-custom-instance");
@@ -766,3 +766,41 @@ mod tests {
         assert!(!dir.join(LOGO_FILE).exists());
     }
 }
+pub(crate) const EXTERNAL_BINDING_FILE:&str="copper-external-binding.json";
+/// 发布版整体停用「自动识别外部 Levi/GDK 实例」这条兼容分支：识别到也不绑定，
+/// 实例一律按自有模式（隔离数据目录 + 铜内核启动链）管理。显式绑定（私有控制目录里
+/// 已有 BINDING）仍然保留，避免老绑定实例变成无法解绑的孤儿。
+const AUTO_BINDING_ENABLED:bool=false;
+pub fn is_automatic(source:&Path)->bool{AUTO_BINDING_ENABLED&&(source.join(".copper-compat").exists()||(source.join("MicrosoftGame.config").is_file()&&(source.join("Minecraft.Windows.exe.orig").is_file()||source.join("LeviLauncher.dll").is_file())))}
+pub fn is_bound(control:&Path)->bool{is_automatic(control)||control.join(EXTERNAL_BINDING_FILE).exists()}
+
+/// Instance-local native mod directory.
+const MODS_DIR: &str = "mods";
+
+pub(crate) fn mods_dir_at(version_dir: &Path) -> PathBuf {
+    version_dir.join(MODS_DIR)
+}
+
+pub(crate) fn ensure_mod_management_allowed(version_dir: &Path) -> Result<(), KernelError> {
+    if is_bound(version_dir) {
+        return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn mods_dir(versions_root: &Path, name: &str, create: bool) -> Result<PathBuf, KernelError> {
+    let version_dir = resolve_version_dir(versions_root, name)?;
+    ensure_mod_management_allowed(&version_dir)?;
+    if !version_dir.is_dir() {
+        return Err(KernelError::InvalidArgument(format!("版本 `{name}` 不存在")));
+    }
+    let dir = mods_dir_at(&version_dir);
+    if create {
+        std::fs::create_dir_all(&dir)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+#[test]
+fn bound_mod_management_rejected_without_creating_private_mods(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());std::fs::create_dir_all(&root).unwrap();std::fs::write(root.join("copper-external-binding.json"),b"{}").unwrap();assert!(ensure_mod_management_allowed(&root).unwrap_err().to_string().contains("compat_mode_unsupported"));assert!(!root.join(MODS_DIR).exists());std::fs::remove_dir_all(root).unwrap();}

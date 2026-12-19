@@ -7,35 +7,30 @@
 //!   解密无关、但安装完的实例必须由启动链做系统松散注册才能启动。
 //!
 //! MSIXVC 原生格式校验与解包能力在 `msixvc` 中逐步替代旧兼容后端；UWP 的解包/注册/
-//! 激活分别在 `uwp` / `uwp_deploy` / `home::uwp_launch`，跨模块说明见
+//! 激活分别在 `platform::uwp::package` / `platform::uwp::deploy` / `home::uwp_launch`，跨模块说明见
 //! `docs/uwp-install.md`。安装完成写 `version.json`，使版本进入「开始页」可启动项，
 //! 并经事件总线广播 `version.installed`。
 //!
 //! 联动（经内核中介）：
 //! - 订阅 `download.status`（内核全局下载队列）驱动 下载完成→安装；
 //! - 持久化 `module:game-download`（下载任务→版本，支持重启续装）；
-//! - 复用 `home::meta` 写版本元数据；发布 `version.installed` / `version.download_failed`。
+//! - 复用 `services::instance_metadata` 写版本元数据；发布 `version.installed` / `version.download_failed`。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::error::KernelError;
 use crate::registry::events::Subscription;
 use crate::registry::modules::Module;
 use crate::state::KernelContext;
 
-pub mod apk;
 pub mod import;
-pub mod axml;
 pub mod extractor;
 pub mod installer;
+pub(crate) mod install_api;
 pub mod manifest;
 pub mod play;
 pub mod meta_bridge;
-pub mod play_catalog;
-pub mod msixvc;
-pub mod uwp;
 pub mod uwp_catalog;
-pub mod uwp_deploy;
 pub mod uwp_source;
 #[cfg(test)]
 mod real_package_check;
@@ -51,14 +46,7 @@ pub const MODULE_ID: &str = "game-download";
 pub struct GameDownloadModule {
     /// 事件订阅句柄（stop 时退订）。
     subs: Mutex<Vec<Subscription>>,
-/// 安装单飞锁（一次只解一个包，避免并发 GB 级解压）。
-    ///
-    /// 取自 [`installer::install_lock`] 的进程级单例而非模块实例字段：
-    /// 命令层（`game_download_install`）也要进入同一条安装流水线，但它只
-    /// 持有 `KernelContext`，拿不到模块实例。锁若挂在实例上，命令侧只能新
-    /// 建一把，于是「手动重装」与「下载完成自动安装」会并发解包——正是这把
-    /// 锁要防的场景。
-    install_lock: Arc<tokio::sync::Mutex<()>>,
+
 }
 
 impl Default for GameDownloadModule {
@@ -71,7 +59,6 @@ impl GameDownloadModule {
     pub fn new() -> Self {
         Self {
             subs: Mutex::new(Vec::new()),
-            install_lock: installer::install_lock(),
         }
     }
 }
@@ -110,9 +97,8 @@ impl Module for GameDownloadModule {
 
         // 订阅：全局下载队列状态 → 驱动 下载完成→安装 / 失败落库。
         let ctx = Ctx::from_kernel(kernel);
-        let lock = self.install_lock.clone();
         let sub = kernel.events().subscribe("download.status", move |_name, payload| {
-            installer::handle_status(&ctx, &lock, payload);
+            installer::handle_status(&ctx, payload);
         });
         *self.subs.lock().unwrap() = vec![sub];
 

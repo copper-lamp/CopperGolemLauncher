@@ -2,7 +2,7 @@
 //!
 //! # 为什么不再同进程加载 dylib
 //!
-//! 同进程方案（[`crate::registry::dylib_backend`]）要求插件与内核「同 crate 版本、
+//! 历史同进程方案要求插件与内核「同 crate 版本、
 //! 同工具链、同优化/panic 配置」构建，且插件一旦崩溃会带走整个启动器。本后端把
 //! 插件放进独立进程：内核只经版本化 IPC 与它对话，插件崩溃或卡死只影响自己。
 //!
@@ -35,7 +35,7 @@ use copper_module_abi::ipc::PLUGIN_COMMAND_INTENT_PREFIX;
 use crate::error::KernelError;
 use crate::registry::addon_events::AddonEventBridge;
 use crate::registry::capability::KernelCapabilities;
-use crate::registry::dylib_backend::resolve_artifact;
+use crate::registry::backend_artifact::resolve_artifact;
 use crate::registry::intents::{IntentHandler, IntentRegistry};
 use crate::registry::loader::ModuleLoadBackend;
 use crate::registry::manifest::{EventDeclarations, ModuleManifest};

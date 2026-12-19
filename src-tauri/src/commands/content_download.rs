@@ -158,7 +158,6 @@ pub async fn content_download_lip_env(kernel: State<'_, KernelContext>) -> Comma
 /// 域内失败以 `success=false` + `errorCode` 返回，不走命令错误通道。
 #[tauri::command]
 pub async fn content_download_lip_install(
-    app: tauri::AppHandle,
     kernel: State<'_, KernelContext>,
     id: String,
     version: String,
@@ -167,7 +166,7 @@ pub async fn content_download_lip_install(
     client_request_id: String,
 ) -> CommandResult<LipInstallAccepted> {
     ContentDownloadModule::start_lip_install(
-        app, kernel.inner(), &id, &version, variant.as_deref(), dir.as_deref(), &client_request_id,
+        kernel.inner(), &id, &version, variant.as_deref(), dir.as_deref(), &client_request_id,
     ).await.map_err(into_command_error)
 }
 
@@ -176,6 +175,6 @@ pub async fn content_download_lip_install(
 /// 只请求取消并立即返回；安装作业在可中断点退出、回滚未提交变更并自行写终态。
 /// 作业已结束时返回 `false`，调用方按幂等处理。
 #[tauri::command]
-pub fn content_download_lip_cancel(operation_id: String) -> bool {
-    ContentDownloadModule::cancel_lip_install(&operation_id)
+pub fn content_download_lip_cancel(kernel: State<'_, KernelContext>, operation_id: String) -> bool {
+    ContentDownloadModule::cancel_lip_install(kernel.inner(), &operation_id)
 }

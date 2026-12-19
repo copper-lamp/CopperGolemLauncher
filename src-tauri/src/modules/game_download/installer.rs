@@ -29,10 +29,10 @@ use serde_json::Value;
 
 use crate::error::KernelError;
 use crate::services::store_entitlement::StoreEntitlementError;
-use crate::modules::content_download::lip_install;
-use crate::modules::lip::{self, Environment, LipEvent, Sink};
-use crate::modules::content_download::loader_catalog;
-use crate::modules::home::meta;
+use crate::services::lip_install;
+use crate::services::lip_engine::{self as lip, Environment, LipEvent, Sink};
+use crate::services::loader_catalog;
+use crate::services::instance_metadata as meta;
 use crate::registry::events::EventBus;
 use crate::services::account::AccountService;
 use crate::services::database::DatabaseService;
@@ -43,7 +43,9 @@ use crate::services::paths::Paths;
 use crate::services::settings::SettingsService;
 use crate::state::KernelContext;
 
-use super::{extractor, manifest, meta_bridge, uwp, uwp_catalog, uwp_source};
+use crate::platform::uwp::package as uwp;
+
+use super::{extractor, manifest, meta_bridge, uwp_catalog, uwp_source};
 
 /// 模块在 cache 下的下载子目录。
 const CACHE_SUBDIR: &str = "game-download";
@@ -54,22 +56,10 @@ pub const DOWNLOAD_SUBDIR: &str = ".download";
 /// 启动续传时单个任务允许的最大自动重投次数（防 failed 无限重下）。
 const MAX_RESUME_ATTEMPTS: i64 = 3;
 
-/// 安装单飞锁：进程级单例，一次只解一个包。
-///
-/// 解包是 GB 级同步 IO + 高内存，并发解包会把磁盘与内存同时打满，
-/// 触发后表现为「两个都没装上，还把机器卡死」。故所有安装入口
-/// （下载完成自动安装 / 启动续装 / 用户手动重装）都必须经这把锁。
-///
-/// 用进程级单例而非模块实例字段：命令层只持有 `KernelContext`，
-/// 拿不到模块实例；若命令侧另建一把锁，自动安装与手动重装就会并发解包。
-pub fn install_lock() -> Arc<tokio::sync::Mutex<()>> {
-    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
-    Arc::clone(LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(()))))
-}
-
 /// 安装流水线上下文：把 `KernelContext` 需要跨 async 捕获的能力拆出为可克隆 Arcs。
 #[derive(Clone)]
 pub struct Ctx {
+    pub(crate) coordination: Arc<crate::services::game_install_state::GameInstallState>,
     pub events: Arc<EventBus>,
     pub db: Arc<DatabaseService>,
     pub paths: Arc<Paths>,
@@ -88,6 +78,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn from_kernel(kernel: &KernelContext) -> Self {
         Self {
+            coordination: kernel.game_install().clone(),
             events: kernel.events().clone(),
             db: kernel.db().clone(),
             paths: kernel.paths().clone(),
@@ -280,34 +271,15 @@ const INSTALL_PHASES: &[(&str, f64)] = &[
     ("download.stage.install_finalizing", 0.02),
 ];
 
-/// 用户中止的实例：批次与实例安装都要读它，避免任务已结束后批次继续跑成孤儿。
-fn aborts() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static ABORTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    ABORTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
-/// 请求中止某个实例的安装。批次会在下一个实例前跳过它，正在跑的实例会在阶段边界退出。
-pub(crate) fn abort(instance: &str) {
-    aborts().lock().unwrap_or_else(|error| error.into_inner()).insert(instance.to_owned());
-}
-
-fn aborted(instance: &str) -> bool {
-    aborts().lock().unwrap_or_else(|error| error.into_inner()).contains(instance)
-}
-
-fn clear_abort(instance: &str) {
-    aborts().lock().unwrap_or_else(|error| error.into_inner()).remove(instance);
-}
-
 /// 给一次加载器安装挂上中止监听：用户中止时把 LIP 的取消标记打开。
-fn watch_abort(instance: &str) -> (lip::Cancel, tokio::task::JoinHandle<()>) {
+fn watch_abort(ctx: &Ctx, instance: &str) -> (lip::Cancel, tokio::task::JoinHandle<()>) {
     let cancel = lip::Cancel::new();
     let watcher = cancel.clone();
     let watch_instance = instance.to_owned();
+    let coordination = ctx.coordination.clone();
     let guard = tokio::spawn(async move {
         loop {
-            if aborted(&watch_instance) {
+            if coordination.is_aborted(&watch_instance) {
                 watcher.cancel();
                 return;
             }
@@ -317,35 +289,10 @@ fn watch_abort(instance: &str) -> (lip::Cancel, tokio::task::JoinHandle<()>) {
     (cancel, guard)
 }
 
-/// 进程内的安装阶段快照：实例名 -> (阶段下标, 阶段内进度)。
-fn stage_snapshots() -> &'static std::sync::Mutex<std::collections::HashMap<String, (usize, f64)>> {
-    static SNAPSHOTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (usize, f64)>>> =
-        std::sync::OnceLock::new();
-    SNAPSHOTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-/// 阶段文案快照：实例名 -> 人类可读的细节（例如「下载 12.3 MB / 45.6 MB」）。
-fn stage_texts() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static TEXTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-        std::sync::OnceLock::new();
-    TEXTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn publish_text(instance: &str, text: &str) {
-    let mut map = stage_texts().lock().unwrap_or_else(|error| error.into_inner());
-    map.insert(instance.to_owned(), text.to_owned());
-}
-
-/// 读取某实例的安装进度：阶段键、整段 0.0~1.0 的完成度、以及阶段细节文案。
-///
-/// 供整合包任务在没有下载任务时也能显示「解包到第几成」「正在装加载器」。
-pub(crate) fn install_progress(instance: &str) -> Option<(String, f64, Option<String>)> {
-    let (index, fraction) = {
-        let map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
-        *map.get(instance)?
-    };
+/// Read the installation stage and overall progress for a composite install.
+pub(crate) fn install_progress(ctx: &Ctx, instance: &str) -> Option<(String, f64, Option<String>)> {
+    let (index, fraction, text) = ctx.coordination.progress(instance)?;
     let (key, weight) = INSTALL_PHASES.get(index)?;
-    let text = stage_texts().lock().unwrap_or_else(|error| error.into_inner()).get(instance).cloned();
     Some(((*key).to_owned(), phase_base(index) + weight * fraction.clamp(0.0, 1.0), text))
 }
 
@@ -372,6 +319,7 @@ fn phase_base(index: usize) -> f64 {
 /// 且没有可复用的任务）或任务已被移除时全部静默。上报失败绝不影响安装本身，这是刻意
 /// 的——进度条是观测手段，不能成为安装的失败点。
 struct InstallProgress {
+    coordination: Arc<crate::services::game_install_state::GameInstallState>,
     download: Arc<DownloadService>,
     task_id: Option<u64>,
     /// 当前实例名：用于把阶段与阶段内进度写进可查询快照（无下载任务时也要能看）。
@@ -389,6 +337,7 @@ struct InstallProgress {
 impl InstallProgress {
     fn new(ctx: &Ctx, task_id: Option<u64>, total: usize) -> Self {
         Self {
+            coordination: ctx.coordination.clone(),
             download: ctx.download.clone(),
             task_id,
             instance: None,
@@ -408,8 +357,7 @@ impl InstallProgress {
     /// 把当前阶段与阶段内进度写进进程内快照。
     fn publish_snapshot(&self) {
         let Some(instance) = &self.instance else { return };
-        let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
-        map.insert(instance.clone(), (self.index, self.fraction));
+        self.coordination.report(instance, self.index, self.fraction, None);
     }
 
     /// 把下载任务切到「安装中」并落到首个阶段。
@@ -444,11 +392,9 @@ impl InstallProgress {
     /// 上报当前阶段的内部进度（0.0~1.0）。
     fn inner(&self, fraction: f64, detail: Option<String>) {
         let clamped = fraction.clamp(0.0, 1.0);
-        let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
         if let Some(instance) = &self.instance {
-            map.insert(instance.clone(), (self.index, clamped));
+            self.coordination.report(instance, self.index, clamped, None);
         }
-        drop(map);
         let Some(id) = self.task_id else { return };
         let (key, weight) = INSTALL_PHASES[self.index];
         let value = phase_base(self.index) + weight * fraction.clamp(0.0, 1.0);
@@ -472,6 +418,7 @@ impl InstallProgress {
     fn loader_handle(&self) -> Option<LoaderProgress> {
         // 复用本地整包时没有下载任务；这时仍然要上报，否则加载器阶段在界面上是死的。
         Some(LoaderProgress {
+            coordination: self.coordination.clone(),
             download: self.download.clone(),
             task_id: self.task_id,
             instance: self.instance.clone(),
@@ -483,6 +430,7 @@ impl InstallProgress {
 
 /// 加载器安装阶段的上报句柄（由 [`InstallProgress::loader_handle`] 生成）。
 struct LoaderProgress {
+    coordination: Arc<crate::services::game_install_state::GameInstallState>,
     download: Arc<DownloadService>,
     task_id: Option<u64>,
     instance: Option<String>,
@@ -501,12 +449,7 @@ impl LoaderProgress {
             (self.completed as f64 + phase_base(PHASE_LOADER) + weight * inner) / self.total as f64;
         // 没有下载任务时也要落到实例快照：界面上加载器阶段一直在动。
         if let Some(instance) = &self.instance {
-            let mut map = stage_snapshots().lock().unwrap_or_else(|error| error.into_inner());
-            map.insert(instance.clone(), (PHASE_LOADER, inner));
-            drop(map);
-            if let Some(detail) = &detail {
-                publish_text(instance, detail);
-            }
+            self.coordination.report(instance, PHASE_LOADER, inner, detail.as_deref());
         }
         // 上报是纯观测手段：任务已消失（重启 / 被移除）时服务层只记 debug 日志，
         // 这里没有失败需要处理，也不会因此中断安装。
@@ -1122,7 +1065,6 @@ async fn rank_download_urls(urls: Vec<String>) -> Vec<String> {
 /// 返回下载任务 id；**0 表示整包已在本地、无需下载**（此时安装已经开始）。
 pub async fn enqueue(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     version_id: &str,
     instance: &str,
     loader: Option<&str>,
@@ -1145,7 +1087,7 @@ pub async fn enqueue(
     // Windows Update 下发的摘要、解包是普通 ZIP、且实例启动要经过系统松散注册。
     // 这些差异全部集中在 `uwp_install` / `uwp_source`，此处只做分流。
     if let Some(uwp) = uwp_catalog::find(version_id) {
-        return enqueue_uwp(ctx, lock, uwp, &instance, loader).await;
+        return enqueue_uwp(ctx, uwp, &instance, loader).await;
     }
 
     // 清单取版本条目。
@@ -1204,7 +1146,7 @@ pub async fn enqueue(
                 "[game-download] 实例 {instance} 复用本地整包 {}",
                 pkg.dest.display()
             );
-            spawn_batch(ctx, lock, &slug, pkg.task_id);
+            spawn_batch(ctx, &slug, pkg.task_id);
             return Ok(0);
         }
     }
@@ -1232,7 +1174,7 @@ pub async fn enqueue(
             "[game-download] 实例 {instance} 认领本地已存在的整包 {}（无下载记录）",
             dest.display()
         );
-        spawn_batch(ctx, lock, &slug, None);
+        spawn_batch(ctx, &slug, None);
         return Ok(0);
     }
 
@@ -1315,7 +1257,6 @@ pub async fn enqueue(
 ///    而不是等装完再告诉用户「加载器装了但用不上」。
 async fn enqueue_uwp(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     entry: &'static uwp_catalog::UwpVersion,
     instance: &str,
     loader: Option<String>,
@@ -1393,7 +1334,7 @@ async fn enqueue_uwp(
                 "[game-download] 实例 {instance} 复用本地 UWP 整包 {}",
                 dest.display()
             );
-            spawn_batch(ctx, lock, &slug, None);
+            spawn_batch(ctx, &slug, None);
             return Ok(0);
         }
         // 摘要不符 = 包损坏：删掉它，否则每次安装都卡在同一步。
@@ -1453,7 +1394,6 @@ async fn enqueue_uwp(
 /// 替他下几个 G 的流量是不可预期的。
 pub fn retry_instance(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     instance: &str,
 ) -> Result<(), KernelError> {
     let rec = get_instance(ctx, instance)?
@@ -1463,7 +1403,7 @@ pub fn retry_instance(
             "实例 `{instance}` 已安装完成"
         )));
     }
-    if lock.try_lock().is_err() {
+    if ctx.coordination.batch.try_lock().is_err() {
         return Err(KernelError::Conflict(
             "已有安装正在进行中，请等待当前任务结束".into(),
         ));
@@ -1478,7 +1418,7 @@ pub fn retry_instance(
         )));
     }
     set_instance_state(ctx, instance, "queued", None)?;
-    spawn_batch(ctx, lock, &rec.version_id, pkg.task_id);
+    spawn_batch(ctx, &rec.version_id, pkg.task_id);
     Ok(())
 }
 
@@ -1522,7 +1462,6 @@ fn require_intact_local_package(pkg: &PackageRecord) -> Result<(), KernelError> 
 /// 版本级重试：把该版本下所有未装好的实例重新排进安装（下载中心的「安装」入口）。
 pub fn retry_version(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     version_id: &str,
 ) -> Result<(), KernelError> {
     let pkg = get_package(ctx, version_id)?.ok_or_else(|| {
@@ -1542,7 +1481,7 @@ pub fn retry_version(
     for target in &targets {
         set_instance_state(ctx, &target.instance, "queued", None)?;
     }
-    spawn_batch(ctx, lock, version_id, pkg.task_id);
+    spawn_batch(ctx, version_id, pkg.task_id);
     Ok(())
 }
 
@@ -1628,7 +1567,7 @@ pub struct LoaderOptions {
 // ---------------------------------------------------------------- 事件驱动
 
 /// 处理 `download.status` 事件（同步回调，异步工作经 runtime.spawn）。
-pub fn handle_status(ctx: &Ctx, lock: &Arc<tokio::sync::Mutex<()>>, payload: &Value) {
+pub fn handle_status(ctx: &Ctx, payload: &Value) {
     let Some((task_id, status, _dest)) = parse_snapshot(payload) else {
         return;
     };
@@ -1645,7 +1584,7 @@ pub fn handle_status(ctx: &Ctx, lock: &Arc<tokio::sync::Mutex<()>>, payload: &Va
                     pkg.version_id
                 );
             }
-            spawn_batch(ctx, lock, &pkg.version_id, Some(task_id));
+            spawn_batch(ctx, &pkg.version_id, Some(task_id));
         }
         DownloadStatus::Failed => {
             let message = payload
@@ -1790,7 +1729,6 @@ fn md5_matches_with_progress(
 /// 自己去猜——猜法一旦变化（比如把 failed 排除掉），失败重试就会静默失效。
 fn spawn_batch(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     version_id: &str,
     task_id: Option<u64>,
 ) {
@@ -1806,10 +1744,9 @@ fn spawn_batch(
         return;
     }
     let next_ctx = ctx.clone();
-    let next_lock = lock.clone();
     let version = version_id.to_string();
     ctx.runtime.spawn(async move {
-        run_batch(&next_ctx, &next_lock, version, targets, task_id).await;
+        run_batch(&next_ctx, version, targets, task_id).await;
     });
 }
 
@@ -1819,12 +1756,11 @@ fn spawn_batch(
 /// 在设备缓存上互相打架，每个都报同一句「另一个安装正在使用该设备缓存」。
 pub async fn run_batch(
     ctx: &Ctx,
-    lock: &Arc<tokio::sync::Mutex<()>>,
     version_id: String,
     targets: Vec<InstanceRecord>,
     task_id: Option<u64>,
 ) {
-    let _guard = lock.lock().await;
+    let _guard = ctx.coordination.batch.lock().await;
 
     let total = targets.len();
     let mut progress = InstallProgress::new(ctx, task_id, total);
@@ -1895,8 +1831,8 @@ pub async fn run_batch(
     let mut installed = 0usize;
     for (index, target) in targets.iter().enumerate() {
         progress.set_completed(index);
-        if aborted(&target.instance) {
-            clear_abort(&target.instance);
+        if ctx.coordination.is_aborted(&target.instance) {
+            ctx.coordination.clear_abort(&target.instance);
             let _ = set_instance_state(ctx, &target.instance, "failed", Some("用户已取消安装"));
             continue;
         }
@@ -2080,8 +2016,8 @@ async fn install_instance(
     content_key: Option<&[u8]>,
     progress: &mut InstallProgress,
 ) -> Result<(), KernelError> {
-    if aborted(&target.instance) {
-        clear_abort(&target.instance);
+    if ctx.coordination.is_aborted(&target.instance) {
+        ctx.coordination.clear_abort(&target.instance);
         return Err(KernelError::Module("用户已取消安装".into()));
     }
     set_instance_state(ctx, &target.instance, "installing", None)?;
@@ -2216,7 +2152,7 @@ async fn install_instance(
     {
         if meta_bridge::installed_loader(&install_dir).as_deref() != Some(loader) {
             progress.enter(PHASE_LOADER, Some(format!("LeviLamina {loader}")));
-            let (loader_cancel, guard) = watch_abort(&target.instance);
+            let (loader_cancel, guard) = watch_abort(ctx, &target.instance);
             let loader_result = install_loader(ctx, &install_dir, loader, progress, &loader_cancel).await;
             guard.abort();
             loader_result?;
@@ -2309,7 +2245,7 @@ pub(crate) async fn install_bepack_loader(
     version: &str,
     instance: &str,
 ) -> Result<(), KernelError> {
-    let (cancel, guard) = watch_abort(instance);
+    let (cancel, guard) = watch_abort(ctx, instance);
     let mut progress = InstallProgress::new(ctx, None, 1);
     // LIP 的下载与落位在网络异常时可能永远不返回；超时即失败，让任务可重试。
     match tokio::time::timeout(
@@ -2405,7 +2341,7 @@ async fn store_content_key(
     // Store scope 的 WebAccount.Id 是 PUID；没有 PUID 时退回 XUID 会让取票
     // 永远报 AccountChanged，因此这里必须优先用登录时保存的 PUID。
     let wam_account_id = account.wam_account_id.clone().unwrap_or_else(|| xuid.clone());
-    if let Ok(Some(lease)) = native_install::load_cached_key(ctx, &identifiers.key_id, &xuid) {
+    if let Ok(Some(lease)) = native_install::load_cached_key(&ctx.store_key_dir(), &identifiers.key_id, &xuid) {
         log::info!(
             "[game-download] 命中本地授权缓存 key_id={}（离线）",
             identifiers.key_id
@@ -2430,7 +2366,7 @@ async fn store_content_key(
                 lease.license_type()
             );
             // 缓存失败不影响安装（下次再走在线链）。
-            if let Err(e) = native_install::save_cached_key(ctx, &lease, &xuid) {
+            if let Err(e) = native_install::save_cached_key(&ctx.store_key_dir(), &lease, &xuid) {
                 log::warn!("[game-download] 授权缓存写入失败（不影响本次安装）: {e}");
             }
             Ok(Some(lease))
@@ -2544,7 +2480,7 @@ pub fn cleanup_expired_packages(ctx: &Ctx) {
 // ---------------------------------------------------------------- 续传
 
 /// 启动恢复：对未完成的整包续传/续装，清理无主整包。
-pub fn resume_pending(ctx: &Ctx, lock: &Arc<tokio::sync::Mutex<()>>) {
+pub fn resume_pending(ctx: &Ctx) {
     // `ready` 一并纳入：整包下完但进程在安装前退出（或安装失败保留整包）时会留下该
     // 状态，不恢复就永远不会有实例装上。
     let packages = match list_packages(ctx, &["downloading", "ready", "failed", "cancelling"]) {
@@ -2593,7 +2529,7 @@ pub fn resume_pending(ctx: &Ctx, lock: &Arc<tokio::sync::Mutex<()>>) {
         // 且内容对」是续装的唯一前提，跳过它等于让损坏的包反复把安装打成失败。
         if pkg.dest.is_file() && package_integrity_ok(&pkg) {
             set_package_state(ctx, &pkg.version_id, "ready", None).ok();
-            spawn_batch(ctx, lock, &pkg.version_id, pkg.task_id);
+            spawn_batch(ctx, &pkg.version_id, pkg.task_id);
             continue;
         }
 
@@ -3007,17 +2943,6 @@ mod tests {
         assert_eq!(dest, "C:/tmp/x.msixvc");
 
         assert!(parse_snapshot(&serde_json::json!({ "id": 1, "status": "doing" })).is_none());
-    }
-
-    /// 安装单飞锁必须是进程级同一个实例。
-    ///
-    /// 回归点：锁若挂在模块实例上，命令层（只持有 `KernelContext`）会另建一把，
-    /// 于是「手动重装」与「下载完成自动安装」并发解包——正是这把锁要防的场景。
-    #[test]
-    fn install_lock_is_a_singleton() {
-        let a = install_lock();
-        let b = install_lock();
-        assert!(Arc::ptr_eq(&a, &b), "安装锁不是同一个实例，会导致并发解包");
     }
 
     /// 迁移 SQL 必须把旧表拆成两张表：整包按版本、实例按目录名。

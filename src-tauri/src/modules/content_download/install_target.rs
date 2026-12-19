@@ -27,8 +27,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::modules::home::{content, isolate::TEMPLATES_DIR};
-use crate::modules::home::meta;
+use crate::services::content_archive::{discover_addon_pack_roots, find_world_root, has_template_module, resolve_template_root, resolve_world_root};
+use crate::services::instance_access;
+use crate::services::instance_layout::{ContentRoots, TEMPLATES_DIR};
+use crate::services::instance_metadata as meta;
 use crate::services::paths::ensure_writable_dir;
 use crate::state::KernelContext;
 
@@ -46,10 +48,6 @@ const EXTRACT_DIR: &str = ".copper-extract";
 #[path = "install_transaction.rs"]
 mod transaction;
 static INSTALL_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-/// addon 内层扫描的最大深度：真实包普遍是「顶层目录 / manifest」，少数会多套一层；
-/// 再深就可能是包内资源目录，继续递归既慢又可能把子包误当独立包。
-const ADDON_SCAN_DEPTH: usize = 4;
-
 // ---------------------------------------------------------------- 分类
 
 /// 按后缀名判定的内容种类。
@@ -130,7 +128,7 @@ pub struct InstallPlan {
 
 /// 可序列化的内容根视图。
 ///
-/// 之所以要把 `content::ContentRoots` 转一层再序列化：`ContentRoots` 本身
+/// 之所以要把 `ContentRoots` 转一层再序列化：`ContentRoots` 本身
 /// 不带 `Serialize`（内核内部类型，不该为一次 IPC 暴露），而落点必须连同
 /// 根路径一起下发到前端 `plan` 结果、并冻结进 `target` 列供安装钩子使用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -144,8 +142,8 @@ pub struct ContentRootsView {
     pub worlds: Option<String>,
 }
 
-impl From<&content::ContentRoots> for ContentRootsView {
-    fn from(roots: &content::ContentRoots) -> Self {
+impl From<&ContentRoots> for ContentRootsView {
+    fn from(roots: &ContentRoots) -> Self {
         Self {
             com_mojang: roots.com_mojang.to_string_lossy().into_owned(),
             users_root: roots.users_root.to_string_lossy().into_owned(),
@@ -159,8 +157,8 @@ impl From<&content::ContentRoots> for ContentRootsView {
 
 impl ContentRootsView {
     /// 还原成安装钩子使用的 `ContentRoots`。
-    pub fn to_roots(&self) -> content::ContentRoots {
-        content::ContentRoots {
+    pub fn to_roots(&self) -> ContentRoots {
+        ContentRoots {
             com_mojang: PathBuf::from(&self.com_mojang),
             users_root: PathBuf::from(&self.users_root),
             worlds: self.worlds.as_ref().map(PathBuf::from),
@@ -266,7 +264,7 @@ pub fn resolve(
     // 内容根不可用（实例元数据异常 / 骨架建不出来）→ 报错，不静默降级。
     // 用写入侧口径：投递是写操作，必须落在标准布局上，并顺带把骨架建好，
     // 否则「装完游戏还没启动过」的实例会没有落点目录。
-    let roots = content::content_roots_for_write(kernel, version)?;
+    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), version)?;
 
     // 暂存目录先建好并探测可写：内容根可用但缓存不可写是可能的，
     // 让它在投递前就带着路径报错，而不是等下载完成才失败。
@@ -286,7 +284,7 @@ pub fn resolve(
 
 /// 目标实例是否真实存在（版本目录 + 可读元数据）。
 ///
-/// 与 [`content::content_roots_for_write`] 的存在性前提一致，但**不创建任何
+/// 与 [`instance_access::content_roots_for_write`] 的存在性前提一致，但**不创建任何
 /// 目录**：这里只是判定「有没有可用实例」，不产生副作用。
 fn instance_exists(kernel: &KernelContext, version: &str) -> bool {
     let Ok(dir) = meta::resolve_version_dir(&kernel.versions_root(), version) else {
@@ -313,7 +311,7 @@ fn resolve_shader_pack(
     if !instance_exists(kernel, version) {
         return Ok(download_only(kernel, filename));
     }
-    let shaderpacks = crate::modules::home::mods::mods_dir(kernel, version, true)?
+    let shaderpacks = meta::mods_dir(&kernel.versions_root(), version, true)?
         .join("arke")
         .join("shaderpacks");
     ensure_writable_dir(&shaderpacks, "光影包目录")?;
@@ -436,7 +434,7 @@ pub fn install_staged(
     archive: &Path,
     ext: ExtKind,
     content_type: &str,
-    roots: &content::ContentRoots,
+    roots: &ContentRoots,
     dir_name_hint: &str,
 ) -> Result<PathBuf, KernelError> {
     install_staged_with_receipts(archive, ext, content_type, roots, dir_name_hint, None)
@@ -446,7 +444,7 @@ pub(super) fn install_staged_with_receipts(
     archive: &Path,
     ext: ExtKind,
     content_type: &str,
-    roots: &content::ContentRoots,
+    roots: &ContentRoots,
     dir_name_hint: &str,
     evidence: Option<&super::ReceiptInput>,
 ) -> Result<PathBuf, KernelError> {
@@ -515,7 +513,7 @@ fn record_landed_source(path: &Path, remote: &super::RemoteSource) {
 }
 
 /// Import commit: explicit replacement, and worlds always receive a fresh directory.
-pub fn install_confirmed(archive: &Path, ext: ExtKind, roots: &content::ContentRoots, hint: &str, replace: bool) -> Result<PathBuf, KernelError> {
+pub fn install_confirmed(archive: &Path, ext: ExtKind, roots: &ContentRoots, hint: &str, replace: bool) -> Result<PathBuf, KernelError> {
     let _lock = INSTALL_LOCK.lock();
     let _process_lock = transaction::lock(&roots.com_mojang.join(".copper-transactions"))?;
     transaction::recover(&roots.com_mojang.join(".copper-transactions"))?;
@@ -531,7 +529,7 @@ fn dispatch(
     extracted: PathBuf,
     ext: ExtKind,
     content_type: &str,
-    roots: &content::ContentRoots,
+    roots: &ContentRoots,
     dir_name_hint: &str,
     replace: bool,
 ) -> Result<PathBuf, KernelError> {
@@ -569,7 +567,7 @@ fn dispatch(
 fn place_world_content(
     root: &Path,
     template: bool,
-    roots: &content::ContentRoots,
+    roots: &ContentRoots,
     hint: &str,
     replace: bool,
 ) -> Result<PathBuf, KernelError> {
@@ -597,14 +595,14 @@ fn place_world_content(
 ///    （resources / shader），缺失时用 CF 类别兜底；
 /// 3. 逐个原子落位，任一失败回滚本次已落位的包——只装一半比不装更糟。
 #[cfg(test)]
-fn place_addon(extracted: &Path, content_type: &str, roots: &content::ContentRoots, hint: &str) -> Result<PathBuf, KernelError> {
+fn place_addon(extracted: &Path, content_type: &str, roots: &ContentRoots, hint: &str) -> Result<PathBuf, KernelError> {
     place_addon_confirmed(extracted, content_type, roots, hint, true, None)
 }
 
 fn place_addon_confirmed(
     extracted: &Path,
     content_type: &str,
-    roots: &content::ContentRoots,
+    roots: &ContentRoots,
     dir_name_hint: &str,
     replace: bool,
     remote: Option<&super::RemoteSource>,
@@ -763,52 +761,7 @@ fn push_addon_target(
     ));
 }
 
-/// 在解包目录内递归定位所有包根（含 `manifest.json` 的目录）。
-///
-/// 命中后不再向下：一个包的资源目录里也可能出现同名的 `manifest.json` 副本，
-/// 继续扫描会把同一个包当成多个。目录顺序排序后返回，保证多包同名时的序号稳定。
-pub(crate) fn discover_addon_pack_roots(root: &Path) -> Vec<PathBuf> {
-    discover_content_roots(root, MANIFEST_FILE)
-}
-
-fn discover_content_roots(root: &Path, marker: &str) -> Vec<PathBuf> {
-    fn walk(dir: &Path, marker: &str, depth: usize, out: &mut Vec<PathBuf>) {
-        if depth > ADDON_SCAN_DEPTH {
-            return;
-        }
-        if dir.join(marker).is_file() {
-            out.push(dir.to_path_buf());
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut dirs: Vec<PathBuf> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                if !path.is_dir() {
-                    return None;
-                }
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.starts_with('.') || name == "__macosx" {
-                    return None;
-                }
-                Some(path)
-            })
-            .collect();
-        dirs.sort();
-        for child in dirs {
-            walk(&child, marker, depth + 1, out);
-        }
-    }
-
-    let mut roots = Vec::new();
-    walk(root, marker, 0, &mut roots);
-    roots
-}
-
-fn place_transaction(src: &Path, target: &InstallTargetPath, roots: &content::ContentRoots, replace: bool) -> Result<PathBuf, KernelError> {
+fn place_transaction(src: &Path, target: &InstallTargetPath, roots: &ContentRoots, replace: bool) -> Result<PathBuf, KernelError> {
     let path = target.full_path();
     if path.exists() && !replace { return Err(KernelError::Conflict("Existing resource requires explicit replacement confirmation".into())); }
     transaction::commit(&[(src.to_path_buf(), path.clone())], &roots.com_mojang.join(".copper-transactions"), || Ok(()))?;
@@ -859,7 +812,7 @@ fn place_one(src: &Path, target: &InstallTargetPath) -> Result<PathBuf, KernelEr
 
 /// 世界包落点目录。
 ///
-/// 与 `home/content.rs::first_player_worlds_dir` 同一口径：真实存档在
+/// 与 `instance_layout::first_player_worlds_dir` 同一口径：真实存档在
 /// `<Users>/<首个玩家>/games/com.mojang/minecraftWorlds`，找不到玩家目录时
 /// 退回 `<com_mojang>/minecraftWorlds`。这里重写一遍而不是调用内核的
 /// `content::worlds_dir`，是因为下载完成钩子拿不到 `KernelContext`（落点
@@ -868,7 +821,7 @@ fn place_one(src: &Path, target: &InstallTargetPath) -> Result<PathBuf, KernelEr
 /// 注意 `shared` 是**直接**从 `com_mojang` 往下拼：再补一层
 /// `games/com.mojang` 会得到 `.../com.mojang/games/com.mojang/minecraftWorlds`
 /// 这种游戏永远不读的路径，与 `content::load_dir_for` 的世界兜底也会分叉。
-fn worlds_dir_for(roots: &content::ContentRoots) -> PathBuf {
+fn worlds_dir_for(roots: &ContentRoots) -> PathBuf {
     if let Some(worlds) = &roots.worlds {
         return worlds.clone();
     }
@@ -999,46 +952,6 @@ fn sanitize_relative(rel: &str) -> Option<String> {
 fn resolve_pack_root(extracted: &Path) -> Option<PathBuf> {
     let mut roots = discover_addon_pack_roots(extracted);
     (roots.len() == 1).then(|| roots.remove(0))
-}
-
-fn find_world_root(extracted: &Path) -> Result<Option<PathBuf>, KernelError> {
-    let mut roots = discover_content_roots(extracted, "level.dat").into_iter();
-    let root = roots.next();
-    if roots.next().is_some() {
-        return Err(KernelError::InvalidArgument(
-            "World archive must contain exactly one world root (level.dat)".into(),
-        ));
-    }
-    Ok(root)
-}
-
-pub(crate) fn resolve_world_root(extracted: &Path) -> Result<PathBuf, KernelError> {
-    find_world_root(extracted)?.ok_or_else(|| {
-        KernelError::InvalidArgument(
-            "World archive must contain exactly one world root (level.dat)".into(),
-        )
-    })
-}
-
-pub(crate) fn resolve_template_root(extracted: &Path) -> Result<PathBuf, KernelError> {
-    let root = resolve_world_root(extracted)?;
-    let manifest: Value = serde_json::from_reader(std::fs::File::open(root.join(MANIFEST_FILE))?)
-        .map_err(|err| KernelError::InvalidArgument(format!("Invalid world template manifest: {err}")))?;
-    if !has_template_module(&manifest) {
-        return Err(KernelError::InvalidArgument("World template manifest must declare a world_template module".into()));
-    }
-    Ok(root)
-}
-
-fn has_template_module(manifest: &Value) -> bool {
-    manifest
-        .get("modules")
-        .and_then(Value::as_array)
-        .is_some_and(|modules| {
-            modules.iter().any(|module| {
-                module.get("type").and_then(Value::as_str) == Some("world_template")
-            })
-        })
 }
 
 fn read_manifest(root: &Path) -> Option<Value> {
@@ -1269,7 +1182,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let cm = base.join("Users").join("Shared").join(SHARED_GAME_DIR);
         std::fs::create_dir_all(&cm).unwrap();
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: cm.clone(),
             users_root: base.join("Users"),
             worlds: None,
@@ -1287,7 +1200,7 @@ mod tests {
         assert_eq!(worlds_dir_for(&roots), player_worlds);
 
         let fixed = cm.join(WORLDS_DIR);
-        let roots = content::ContentRoots { worlds: Some(fixed.clone()), ..roots };
+        let roots = ContentRoots { worlds: Some(fixed.clone()), ..roots };
         assert_eq!(worlds_dir_for(&roots), fixed);
 
         let _ = std::fs::remove_dir_all(&base);
@@ -1358,7 +1271,7 @@ mod tests {
 
         let com_mojang = base.join("com.mojang");
         std::fs::create_dir_all(&com_mojang).unwrap();
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: com_mojang.clone(),
             users_root: base.join("Users"),
             worlds: None,
@@ -1386,7 +1299,7 @@ mod tests {
         let base = std::env::temp_dir().join("copper-addon-root-test");
         let _ = std::fs::remove_dir_all(&base);
         let extracted = base.join("extracted");
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.join("com.mojang"),
             users_root: base.join("Users"),
             worlds: None,
@@ -1418,7 +1331,7 @@ mod tests {
             )
             .unwrap();
         }
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.join("com.mojang"),
             users_root: base.join("Users"),
             worlds: None,
@@ -1439,7 +1352,7 @@ mod tests {
         let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
         writer.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
         writer.write_all(br#"{"header":{"name":"Data Pack"},"modules":[{"type":"data"}]}"#).unwrap(); writer.finish().unwrap();
-        let roots = content::ContentRoots { com_mojang: base.join("mojang"), users_root: base.join("users"), worlds: None };
+        let roots = ContentRoots { com_mojang: base.join("mojang"), users_root: base.join("users"), worlds: None };
         let target = install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", false).unwrap();
         assert_eq!(target, roots.com_mojang.join(BEHAVIOR_PACKS).join("Data Pack"));
         std::fs::write(target.join("old"), b"old bytes").unwrap();
@@ -1491,7 +1404,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let com_mojang = base.path().join("instance/runtime/external/games/com.mojang");
         let worlds = com_mojang.join(WORLDS_DIR);
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: com_mojang.clone(),
             users_root: base.path().join("Users"),
             worlds: Some(worlds.clone()),
@@ -1524,7 +1437,7 @@ mod tests {
     fn marketplace_zip_routes_world_template_by_its_own_manifest() {
         let base = tempfile::tempdir().unwrap();
         let archive = base.path().join("Template.zip");
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.path().join("com.mojang"),
             users_root: base.path().join("Users"),
             worlds: None,
@@ -1544,7 +1457,7 @@ mod tests {
     fn marketplace_zip_rejects_multiple_worlds_without_falling_back_to_pack() {
         let base = tempfile::tempdir().unwrap();
         let archive = base.path().join("Maps.zip");
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.path().join("com.mojang"),
             users_root: base.path().join("Users"),
             worlds: None,
@@ -1565,7 +1478,7 @@ mod tests {
     fn marketplace_zip_without_world_still_installs_resource_pack() {
         let base = tempfile::tempdir().unwrap();
         let archive = base.path().join("Texture.zip");
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.path().join("com.mojang"),
             users_root: base.path().join("Users"),
             worlds: None,
@@ -1581,7 +1494,7 @@ mod tests {
     #[test]
     fn marketplace_behavior_pack_stays_a_pack_even_for_a_maps_project() {
         let base = tempfile::tempdir().unwrap();
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.path().join("com.mojang"),
             users_root: base.path().join("Users"),
             worlds: None,
@@ -1611,7 +1524,8 @@ mod tests {
     fn marketplace_mcaddon_receipts_require_verified_selectable_landed_trees() {
         use sha2::{Digest, Sha256};
         use crate::registry::instance_source::installed_pack_digest;
-        use super::super::{receipts, ReceiptInput};
+        use super::super::ReceiptInput;
+        use crate::services::instance_receipts as receipts;
 
         for (ambiguous_behavior, verified, block_resource, expected_count) in [
             (false, true, false, 2),
@@ -1620,8 +1534,8 @@ mod tests {
             (false, true, true, 0),
         ] {
             let base = tempfile::tempdir().unwrap();
-            std::fs::write(base.path().join(crate::modules::home::meta::META_FILE), b"{}").unwrap();
-            let roots = content::ContentRoots {
+            std::fs::write(base.path().join(crate::services::instance_metadata::META_FILE), b"{}").unwrap();
+            let roots = ContentRoots {
                 com_mojang: base.path().join("com.mojang"),
                 users_root: base.path().join("Users"),
                 worlds: None,
@@ -1712,7 +1626,7 @@ mod tests {
             }
             zip.finish().unwrap();
         }
-        let roots = content::ContentRoots {
+        let roots = ContentRoots {
             com_mojang: base.join("com.mojang"),
             users_root: base.join("Users"),
             worlds: None,

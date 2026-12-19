@@ -41,7 +41,8 @@ use self::model::{
 };
 
 pub use self::install_target::{ArkeStatus, Placement as ContentPlacement};
-pub use self::lip_install::LipInstallOutcome;
+pub use crate::services::lip_install::LipInstallOutcome;
+use crate::services::lip_install;
 
 /// 安卓平台的 LL 模组来源（LeviMC 官方 v5 目录 `.mcmod` / `.so` 直装）。
 ///
@@ -53,36 +54,7 @@ fn android_ll_source() -> bool {
     cfg!(target_os = "android")
 }
 
-/// LeviLamina 由实例加载器管理：内容市场不展示、不提供详情、也不允许安装。
-pub(crate) const LEVILAMINA_MANAGED_ERROR: &str =
-    "levilamina_managed_by_loader: LeviLamina 由实例加载器管理，请在版本设置的加载器卡片中安装或升级";
-
-/// 规范化 `owner/repo`（去 `lip:` 前缀、variant、协议与 host）。
-fn normalize_repo(value: &str) -> Option<String> {
-    let mut raw = value.trim().trim_start_matches("lip:");
-    raw = raw.split('#').next().unwrap_or(raw).trim();
-    raw = raw
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    let parts: Vec<&str> = raw.split('/').filter(|part| !part.is_empty()).collect();
-    match parts.as_slice() {
-        [owner, repo] if !owner.contains('.') => Some(format!("{owner}/{repo}")),
-        [host, owner, repo, ..] if host.contains('.') => Some(format!("{owner}/{repo}")),
-        _ => None,
-    }
-}
-
-/// 标识或名称是否指向 LeviLamina 本体。
-pub(crate) fn is_levilamina_identifier(value: &str) -> bool {
-    is_levilamina_name(value)
-        || normalize_repo(value)
-            .is_some_and(|repo| repo.eq_ignore_ascii_case("liteldev/levilamina"))
-}
-
-pub(crate) fn is_levilamina_name(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case("levilamina")
-}
+use crate::services::loader_catalog::{is_levilamina_identifier, is_levilamina_name, LEVILAMINA_MANAGED_ERROR};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,17 +82,15 @@ pub struct ContentDownloadRecord {
     pub stage: Option<String>,
 }
 
-pub mod bepack_market;
+mod bepack_market;
+pub(crate) mod pack_source;
 pub mod curseforge;
 pub mod http;
 pub mod install_target;
 pub mod lip;
-pub mod lip_install;
-pub mod lip_queue;
 pub mod ll_android;
-pub mod loader_catalog;
 pub mod model;
-pub mod receipts;
+use crate::services::instance_receipts as receipts;
 
 /// 模块唯一标识。
 pub const MODULE_ID: &str = "content-download";
@@ -575,7 +545,6 @@ impl ContentDownloadModule {
 
     /// Freeze the target and persist before starting a job; a repeated request is idempotent.
     pub async fn start_lip_install(
-        app: tauri::AppHandle,
         kernel: &KernelContext,
         id: &str,
         version: &str,
@@ -604,7 +573,7 @@ impl ContentDownloadModule {
                 if existing != fingerprint { return Err(KernelError::InvalidArgument("Install request id reused with different parameters".into())); }
                 return Ok(false);
             }
-            // 同一个实例不允许并发执行，但允许排队：真正的串行由安装闸门（lip_queue）
+            // 同一个实例不允许并发执行，但允许排队：真正的串行由安装闸门
             // 与引擎的工作区锁保证。这里再拒绝一次只会让第二个模组连队都排不上。
             record_lip_install_conn(conn, &operation_id, &detail.item, version, &dest, &fingerprint)?;
             Ok(true)
@@ -616,12 +585,11 @@ impl ContentDownloadModule {
             let variant = variant.map(str::to_string);
             let job_id = operation_id.clone();
             // 取消登记必须在 spawn 之前完成：否则用户在校验后才点取消会找不到作业。
-            let cancel = lip_install::begin_job(&job_id);
+            let cancel = kernel.lip_jobs().begin_job(&job_id);
+            let context = kernel.clone();
             kernel.runtime().spawn(async move {
-                use tauri::Manager;
-                let state = app.state::<KernelContext>();
-                Self::lip_install(state.inner(), &job_id, &id, &version, variant.as_deref(), Some(&dest), &cancel).await;
-                lip_install::finish_job(&job_id, &cancel);
+                Self::lip_install(&context, &job_id, &id, &version, variant.as_deref(), Some(&dest), &cancel).await;
+                context.lip_jobs().finish_job(&job_id, &cancel);
             });
         }
         Ok(LipInstallAccepted { operation_id })
@@ -634,7 +602,7 @@ impl ContentDownloadModule {
         version: &str,
         variant: Option<&str>,
         dir: Option<&str>,
-        cancel: &crate::modules::lip::Cancel,
+        cancel: &crate::services::lip_engine::Cancel,
     ) -> LipInstallOutcome {
         let db = kernel.db().clone();
         let sink = lip_progress_sink(db.clone(), kernel.events().clone(), operation_id.to_string())
@@ -646,7 +614,7 @@ impl ContentDownloadModule {
         let queue_dest = lip_install::resolve_target_dir(kernel, dir)
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let permit = lip_queue::acquire(
+        let permit = kernel.lip_jobs().acquire(
             &queue_dest,
             || kernel.settings().get_or("download.concurrency", 3usize),
             cancel,
@@ -660,10 +628,10 @@ impl ContentDownloadModule {
                 drop(permit);
                 outcome
             }
-            Err(crate::modules::lip::LipError::Cancelled) => LipInstallOutcome::lip_failure(
+            Err(crate::services::lip_engine::LipError::Cancelled) => LipInstallOutcome::lip_failure(
                 "",
                 lip_install::ERR_LIP_CANCELLED,
-                crate::modules::lip::LipError::Cancelled,
+                crate::services::lip_engine::LipError::Cancelled,
             ),
             Err(error) => LipInstallOutcome::lip_failure("", lip_install::ERR_LIP_PACKAGE_INSTALL_FAILED, error),
         };
@@ -692,8 +660,8 @@ impl ContentDownloadModule {
     /// 未提交的变更，最终由安装任务自己写终态（`cancelled`）并发事件。这样 IPC 不会
     /// 被一次安装卡住，也不会出现「界面已取消、磁盘还在写」的窗口。
     /// 返回 `false` 表示该作业已结束（或从未开始），调用方按幂等处理。
-    pub fn cancel_lip_install(operation_id: &str) -> bool {
-        lip_install::cancel_job(operation_id)
+    pub fn cancel_lip_install(kernel: &KernelContext, operation_id: &str) -> bool {
+        kernel.lip_jobs().cancel_job(operation_id)
     }
 }
 
@@ -1558,7 +1526,7 @@ fn update_lip_progress(
 /// 两处节流是必需的：lipd 的 `ReportProgress` 频率不可控，直接落库会在安装期间
 /// 刷出成千上万条 UPDATE（每一条都是一次 fsync 级别的写）。事件则按 120ms
 /// 一帧推送——比内核下载引擎的 200ms 更密，因为这里的一帧只改一个 DOM 宽度。
-fn lip_progress_sink(db: Arc<DatabaseService>, events: Arc<EventBus>, item_id: String) -> crate::modules::lip::Sink {
+fn lip_progress_sink(db: Arc<DatabaseService>, events: Arc<EventBus>, item_id: String) -> crate::services::lip_engine::Sink {
     const EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
     /// 进度至少动了 1% 才值得写库。
     const PERSIST_DELTA: f64 = 0.01;
@@ -1579,15 +1547,15 @@ fn lip_progress_sink(db: Arc<DatabaseService>, events: Arc<EventBus>, item_id: S
         persisted_progress: 0.0,
     }));
 
-    crate::modules::lip::Sink::new(move |event| {
+    crate::services::lip_engine::Sink::new(move |event| {
         let (target, stage, detail) = match event {
-            crate::modules::lip::LipEvent::Stage(stage) => (None, stage.to_string(), None),
-            crate::modules::lip::LipEvent::Progress { item, percent } => (
+            crate::services::lip_engine::LipEvent::Stage(stage) => (None, stage.to_string(), None),
+            crate::services::lip_engine::LipEvent::Progress { item, percent } => (
                 percent.map(lip_install_progress),
                 STAGE_LIP_INSTALLING.to_string(),
                 (!item.trim().is_empty()).then_some(item),
             ),
-            crate::modules::lip::LipEvent::Log(text) => {
+            crate::services::lip_engine::LipEvent::Log(text) => {
                 let current = tracker.lock();
                 (current.progress, current.stage.clone(), Some(text))
             }
@@ -1651,71 +1619,6 @@ fn update_lip_record(
     })
 }
 
-pub(crate) struct SourceReceipt {
-    pub tree_sha256: String,
-    /// 可验证外链；没有（例如 LeviLamina 包引用）时为 `None`，按随包处理。
-    pub remote: Option<copper_native_module_protocol::instance_source::RemoteSource>,
-}
-
-pub(crate) fn instance_source_receipts(_kernel: &KernelContext, instance: &std::path::Path) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
-    let mut receipts = std::collections::HashMap::new();
-    for (key, receipt) in receipts::read(instance) {
-        let path = instance.join(key.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let Some(tree) = receipt.tree_sha256 else { continue };
-        receipts.insert(path, SourceReceipt {
-            tree_sha256: tree,
-            remote: receipt.url.zip(receipt.archive_sha256).map(|(url, sha256)| RemoteSource { url, sha256 }),
-        });
-    }
-    Ok(receipts)
-}
-
-/// Use the receipt primary key for publish checks instead of walking the instance's receipts.
-pub(crate) fn instance_source_selected_receipts(
-    _kernel: &KernelContext, paths: &[PathBuf], _deadline: std::time::Instant,
-) -> Result<std::collections::HashMap<PathBuf, SourceReceipt>, KernelError> {
-    let mut receipts = std::collections::HashMap::new();
-    if paths.is_empty() { return Ok(receipts); }
-    let Some(instance) = paths.iter().find_map(|path| receipts::instance_root(path)) else { return Ok(receipts) };
-    let file = receipts::read(&instance);
-    for path in paths {
-        let Some(key) = receipts::relative_key(&instance, path) else { continue };
-        let Some(receipt) = file.get(&key) else { continue };
-        let Some(tree) = receipt.tree_sha256.clone() else { continue };
-        receipts.insert(path.clone(), SourceReceipt {
-            tree_sha256: tree,
-            remote: receipt.url.clone().zip(receipt.archive_sha256.clone()).map(|(url, sha256)| RemoteSource { url, sha256 }),
-        });
-    }
-    Ok(receipts)
-}
-
-pub(crate) fn instance_source_preview_records(
-    kernel: &KernelContext, instance: &std::path::Path,
-) -> Result<Vec<(PathBuf, Option<String>)>, KernelError> {
-    kernel.db().with_conn(|conn| {
-        let prefix = format!("{}{}", instance.to_string_lossy(), std::path::MAIN_SEPARATOR);
-        // Receipts use a canonical path; download records may use ordinary Windows paths.
-        #[cfg(windows)]
-        let ordinary = prefix.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}"))
-            .or_else(|| prefix.strip_prefix(r"\\?\").map(str::to_owned));
-        #[cfg(not(windows))]
-        let ordinary: Option<String> = None;
-        let collation = if cfg!(windows) { "NOCASE" } else { "BINARY" };
-        let sql = format!(
-            "SELECT dest, name FROM module_content_download_record
-             WHERE state = 'installed' AND (substr(dest, 1, length(?1)) = ?1 COLLATE {collation}
-                OR substr(dest, 1, length(?2)) = ?2 COLLATE {collation})
-             ORDER BY 1, 2 DESC"
-        );
-        let mut statement = conn.prepare(&sql)?;
-        let rows = statement.query_map(rusqlite::params![prefix, ordinary], |row| {
-            Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
-        })?;
-        rows.collect::<Result<_, _>>().map_err(KernelError::from)
-    })
-}
-
 type RemoteSource = copper_native_module_protocol::instance_source::RemoteSource;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1732,7 +1635,7 @@ fn receipt_input(file: &ContentFile, github: bool) -> Option<ReceiptInput> {
     }
     let host = url.host_str()?;
     let valid_url = if github {
-        host == "github.com" && fixed_github_release(&url)
+        host == "github.com" && crate::services::github_proxy::fixed_github_release(&url)
     } else {
         host == "forgecdn.net" || host.ends_with(".forgecdn.net")
     };
@@ -1740,12 +1643,6 @@ fn receipt_input(file: &ContentFile, github: bool) -> Option<ReceiptInput> {
     let expected_sha256 = file.sha256.as_ref().map(|value| value.to_ascii_lowercase())
         .filter(|sha256| sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()));
     Some(ReceiptInput { url: url.to_string(), expected_sha256 })
-}
-
-pub(crate) fn fixed_github_release(url: &reqwest::Url) -> bool {
-    let Some(segments) = url.path_segments() else { return false; };
-    matches!(segments.collect::<Vec<_>>().as_slice(), [owner, repo, "releases", "download", tag, asset]
-        if !owner.is_empty() && !repo.is_empty() && !asset.is_empty() && !tag.is_empty() && !tag.eq_ignore_ascii_case("latest"))
 }
 
 fn write_source_receipt(landed: &std::path::Path, tree: &str, remote: &RemoteSource) {
@@ -1793,7 +1690,7 @@ pub(crate) fn write_instance_receipt(
         tree_sha256: Some(tree.to_owned()),
         package,
         name: canonical.file_name().and_then(|name| name.to_str()).map(str::to_owned),
-        installed_at: crate::modules::home::meta::now_rfc3339(),
+        installed_at: crate::services::instance_metadata::now_rfc3339(),
     };
     if let Err(error) = receipts::record(&instance, &key, receipt) {
         log::warn!("[content-download] could not write instance receipt: {error}");

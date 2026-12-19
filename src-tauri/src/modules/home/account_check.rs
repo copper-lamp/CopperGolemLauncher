@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::KernelError;
 
-use super::{login_state, meta::VersionMeta};
+use super::{login_state};
+use crate::services::instance_metadata::VersionMeta;
 
 /// 一致性诊断结果。
 #[derive(Debug, Clone)]

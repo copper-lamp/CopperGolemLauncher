@@ -28,10 +28,10 @@
 use std::path::Path;
 
 use crate::error::KernelError;
-use crate::modules::game_download::uwp_deploy;
+use crate::platform::uwp::deploy as uwp_deploy;
 
 use super::isolate;
-use super::meta::{UwpVersionMeta, VersionMeta};
+use crate::services::instance_metadata::{UwpVersionMeta, VersionMeta};
 
 /// 启动前的完整准备：注册包 → 重定向数据目录，返回游戏进程 pid。
 ///

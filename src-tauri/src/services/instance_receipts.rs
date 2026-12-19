@@ -8,7 +8,9 @@
 //! 现在收敛为实例内的一个文件：`<实例>/.copper/receipts.json`。数据库仅作为旧数据的
 //! 只读兜底，不再作为写入目标。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use copper_native_module_protocol::instance_source::RemoteSource;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -84,10 +86,10 @@ pub fn instance_root(landed: &Path) -> Option<PathBuf> {
     let mut current = landed;
     for _ in 0..8 {
         current = current.parent()?;
-        if current.join(crate::modules::home::meta::META_FILE).is_file() {
+        if current.join(crate::services::instance_metadata::META_FILE).is_file() {
             return Some(current.to_path_buf());
         }
-        if current.join(crate::modules::home::meta::META_FILE).is_file() {
+        if current.join(crate::services::instance_metadata::META_FILE).is_file() {
             return Some(current.to_path_buf());
         }
     }
@@ -151,5 +153,43 @@ pub fn forget(instance: &Path, key: &str) {
 }
 
 fn now() -> String {
-    crate::modules::home::meta::now_rfc3339()
+    crate::services::instance_metadata::now_rfc3339()
 }
+
+pub(crate) struct SourceReceipt {
+    pub tree_sha256: String,
+    /// 可验证外链；没有（例如 LeviLamina 包引用）时为 `None`，按随包处理。
+    pub remote: Option<copper_native_module_protocol::instance_source::RemoteSource>,
+}
+
+pub(crate) fn read_source_receipts(instance: &Path) -> HashMap<PathBuf, SourceReceipt> {
+    let mut receipts = HashMap::new();
+    for (key, receipt) in read(instance) {
+        let path = instance.join(key.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Some(tree) = receipt.tree_sha256 else { continue };
+        receipts.insert(path, SourceReceipt {
+            tree_sha256: tree,
+            remote: receipt.url.zip(receipt.archive_sha256).map(|(url, sha256)| RemoteSource { url, sha256 }),
+        });
+    }
+    receipts
+}
+
+/// Use the receipt primary key for publish checks instead of walking the instance's receipts.
+pub(crate) fn read_selected_source_receipts(paths: &[PathBuf]) -> HashMap<PathBuf, SourceReceipt> {
+    let mut receipts = HashMap::new();
+    if paths.is_empty() { return receipts; }
+    let Some(instance) = paths.iter().find_map(|path| instance_root(path)) else { return receipts };
+    let file = read(&instance);
+    for path in paths {
+        let Some(key) = relative_key(&instance, path) else { continue };
+        let Some(receipt) = file.get(&key) else { continue };
+        let Some(tree) = receipt.tree_sha256.clone() else { continue };
+        receipts.insert(path.clone(), SourceReceipt {
+            tree_sha256: tree,
+            remote: receipt.url.clone().zip(receipt.archive_sha256.clone()).map(|(url, sha256)| RemoteSource { url, sha256 }),
+        });
+    }
+    receipts
+}
+

@@ -19,12 +19,15 @@ use crate::error::KernelError;
 use crate::state::KernelContext;
 
 use super::isolate::{self, SHARED_GAME_DIR, TEMPLATES_DIR, WORLDS_DIR};
-use super::meta::{resolve_version_dir, VersionMeta};
+use crate::services::instance_metadata::resolve_version_dir;
+use crate::services::instance_access;
 
 /// 内容根视图的对外转出：目录规则住在 `isolate`，但既有调用点
 /// （`content_download::install_target` 等）按 `content::ContentRoots` 引用，
 /// 保持这条路径不变以免规则与调用点两处都在动。
-pub use super::isolate::ContentRoots;
+pub use crate::services::instance_layout::ContentRoots;
+pub(crate) use crate::services::instance_layout::first_player_worlds_dir;
+use crate::services::instance_layout::{metadata_name, screenshots_dir};
 
 /// 内容类型（前端过滤用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -80,48 +83,9 @@ pub struct ContentItem {
     pub modified: Option<i64>,
 }
 
-/// 解析版本内容根目录（读取侧口径）。
-///
-/// 目录规则全部委托给 [`isolate`]：隔离强制开启，没有「非隔离」分支，
-/// 也不再需要 AppX 包族名查询（那条路径只在共享官方数据目录时才成立）。
-pub fn content_roots(kernel: &KernelContext, name: &str) -> Result<ContentRoots, KernelError> {
-    let dir = resolve_version_dir(&kernel.versions_root(), name)?;
-    let meta = read_meta_for(&dir, name)?;
-    if super::compatibility::is_bound(&dir) { return bound_content_roots(&dir); }
-    Ok(isolate::content_roots_existing(&dir, &meta))
-}
-
-/// 解析版本内容根目录（写入侧口径：标准布局，并确保骨架存在）。
-///
-/// 内容删除 / 移动这类写操作必须落在标准布局上，不能因为读取侧探测到扁平
-/// 布局就把内容写进另一个目录 —— 那样内容会出现在游戏读不到的地方。
-pub fn content_roots_for_write(
-    kernel: &KernelContext,
-    name: &str,
-) -> Result<ContentRoots, KernelError> {
-    let dir = resolve_version_dir(&kernel.versions_root(), name)?;
-    let meta = read_meta_for(&dir, name)?;
-    if super::compatibility::is_bound(&dir) {
-        // Sensitive writes revalidate the entire source binding before resolving the same shared roots.
-        let _spec=super::compatibility::resolve(&dir)?;
-        return bound_content_roots(&dir);
-    }
-    isolate::ensure_skeleton(&dir, &meta)?;
-    Ok(isolate::content_roots(&dir, &meta))
-}
-
-fn bound_content_roots(control:&Path)->Result<ContentRoots,KernelError>{let shared=super::compatibility::shared_data(control)?;super::compatibility::require_unambiguous_player(&shared.users)?;Ok(ContentRoots{com_mojang:shared.shared,users_root:shared.users,worlds:None})}
-
-/// 读取实例元数据，缺失即报错（带实例名，便于前端定位）。
-fn read_meta_for(dir: &Path, name: &str) -> Result<VersionMeta, KernelError> {
-    VersionMeta::read(dir)
-        .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 元数据缺失")))
-}
-
-
 /// 列出已加入资源（加载目录 + 截图）。
 pub fn list_content(kernel: &KernelContext, name: &str) -> Result<Vec<ContentItem>, KernelError> {
-    let roots = content_roots(kernel, name)?;
+    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
     let mut items = Vec::new();
     collect_dir_items(
         &roots.com_mojang.join("resource_packs"),
@@ -186,26 +150,6 @@ fn collect_image_items(dir: &Path, out: &mut Vec<ContentItem>) {
 }
 
 /// 元数据名称只用于显示；路径、条目 ID 和安全校验仍使用文件名。
-pub(crate) fn metadata_name(path: &Path, world: bool) -> Option<String> {
-    use std::io::Read;
-    if !path.is_dir() { return None; }
-    let file = path.join(if world { "levelname.txt" } else { "manifest.json" });
-    const LIMIT: u64 = 1024 * 1024;
-    let metadata = std::fs::symlink_metadata(&file).ok()?;
-    if !metadata.is_file() || metadata.len() > LIMIT { return None; }
-    let mut text = String::new();
-    std::fs::File::open(&file).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    if text.len() as u64 > LIMIT { return None; }
-    let text = text.trim_start_matches('\u{feff}').trim();
-    let name = if world {
-        text.to_owned()
-    } else {
-        let manifest: serde_json::Value = serde_json::from_str(text).ok()?;
-        manifest.pointer("/header/name").or_else(|| manifest.get("name"))?.as_str()?.trim().to_owned()
-    };
-    (!name.is_empty()).then_some(name)
-}
-
 /// 由路径构造条目，并读一次元数据（大小 / 修改时间）。
 fn item_from_path(kind: ContentKind, name: String, path: PathBuf) -> ContentItem {
     let (is_dir, size, modified) = inspect(&path);
@@ -249,42 +193,7 @@ fn inspect(path: &Path) -> (bool, Option<u64>, Option<i64>) {
 /// MCBE 的截图落点没有公开文档，而且随渠道（UWP / GDK）与版本变化。这里按
 /// 上述顺序探测并只采用**实际存在**的目录：没有截图时清单里就不出现这一分类，
 /// 不猜也不建空目录。
-pub fn existing_screenshots_dir(kernel:&KernelContext,name:&str)->Result<PathBuf,KernelError>{let roots=content_roots(kernel,name)?;screenshots_dir(&roots).ok_or_else(||KernelError::InvalidArgument("screenshots_directory_missing".into()))}
-
-pub fn screenshots_dir(roots: &ContentRoots) -> Option<PathBuf> {
-    let data_root = if roots.users_root.as_os_str().is_empty() {
-        // UWP：com_mojang = <数据根>/games/com.mojang。
-        roots
-            .com_mojang
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-    } else {
-        roots.users_root.parent().map(Path::to_path_buf)
-    };
-    let mut candidates = Vec::new();
-    if let Some(data) = data_root {
-        candidates.push(data.join("Screenshots"));
-    }
-    candidates.push(roots.com_mojang.join("Screenshots"));
-    if !roots.users_root.as_os_str().is_empty() {
-        if let Ok(entries) = std::fs::read_dir(&roots.users_root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.eq_ignore_ascii_case("Shared") || name.starts_with('.') {
-                    continue;
-                }
-                candidates.push(path.join("Screenshots"));
-                candidates.push(path.join(SHARED_GAME_DIR).join("Screenshots"));
-            }
-        }
-    }
-    candidates.into_iter().find(|dir| dir.is_dir())
-}
+pub fn existing_screenshots_dir(kernel:&KernelContext,name:&str)->Result<PathBuf,KernelError>{let roots=instance_access::content_roots(&kernel.versions_root(),name)?;screenshots_dir(&roots).ok_or_else(||KernelError::InvalidArgument("screenshots_directory_missing".into()))}
 
 /// 压缩包扩展名（MCBE 资源可打包为 zip / mcpack / mcaddon / addon）。
 ///
@@ -307,34 +216,6 @@ fn backup_dir_for(kind: ContentKind, com_mojang: &Path) -> PathBuf {
     }
 }
 
-/// 定位世界目录：UWP 用确定落点，GDK 用 `<Users>/<首个用户>/games/com.mojang/minecraftWorlds`。
-pub(crate) fn first_player_worlds_dir(roots: &ContentRoots) -> Option<PathBuf> {
-    // UWP 和安卓：世界就在 `games/com.mojang/minecraftWorlds`。
-    if let Some(worlds) = roots.worlds.as_ref() {
-        return worlds.is_dir().then(|| worlds.clone());
-    }
-    let users = &roots.users_root;
-    if users.as_os_str().is_empty() || !users.is_dir() {
-        return None;
-    }
-    let entries = std::fs::read_dir(users).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.eq_ignore_ascii_case("Shared") || name.starts_with('.') {
-            continue;
-        }
-        let worlds = path.join(SHARED_GAME_DIR).join(WORLDS_DIR);
-        if worlds.exists() {
-            return Some(worlds);
-        }
-    }
-    None
-}
-
 /// 定位世界（存档）目录，供「打开存档目录」使用。
 ///
 /// 优先取首个玩家目录下的 `minecraftWorlds`；玩家目录尚未生成时退回首个非 Shared
@@ -350,7 +231,7 @@ pub fn worlds_dir(
         // Opening Users needs no account choice and never invents a world directory.
         return Ok(super::compatibility::shared_data(&control)?.users);
     }
-    let roots = content_roots_for_write(kernel, name)?;
+    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
     let dir = first_player_worlds_dir(&roots).unwrap_or_else(|| {
         // UWP 和安卓均提供确定落点。
         if let Some(worlds) = roots.worlds.as_ref() {
@@ -447,7 +328,7 @@ pub fn set_content_enabled(
     item_id: &str,
     enabled: bool,
 ) -> Result<(), KernelError> {
-    let roots = content_roots_for_write(kernel, name)?;
+    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
     let item = find_item(&roots, item_id)?;
     if item.kind == ContentKind::Screenshots {
         return Err(KernelError::InvalidArgument("截图不支持启用 / 停用".into()));
@@ -474,7 +355,7 @@ pub fn remove_content(
     name: &str,
     item_id: &str,
 ) -> Result<(), KernelError> {
-    let roots = content_roots_for_write(kernel, name)?;
+    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
     let item = find_item(&roots, item_id)?;
     let path = Path::new(&item.path);
     if path.is_dir() {
@@ -503,7 +384,7 @@ pub fn content_preview(
     name: &str,
     item_id: &str,
 ) -> Result<Option<String>, KernelError> {
-    let roots = content_roots(kernel, name)?;
+    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
     let item = find_item(&roots, item_id)?;
     preview_for_item(&item)
 }
@@ -612,7 +493,7 @@ pub fn open_content_folder(
     name: &str,
     item_id: &str,
 ) -> Result<String, KernelError> {
-    let roots = content_roots(kernel, name)?;
+    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
     let item = find_item(&roots, item_id)?;
     let path = Path::new(&item.path);
     // 文件取父目录，目录取自身。

@@ -9,7 +9,7 @@ pub mod resources;
 use std::{fs, io, path::{Path, PathBuf}};
 use serde::Serialize;
 
-use crate::{error::KernelError, modules::game_download::installer, state::KernelContext};
+use crate::{error::KernelError, modules::game_download::install_api, state::KernelContext};
 use archive::Archive;
 use manifest::Manifest;
 
@@ -180,17 +180,17 @@ pub async fn install(kernel: &KernelContext, path: &Path, snapshot_sha256: &str,
     let (manifest, mut archive) = manifest::read(path)?;
     if manifest.runs_code() && !acknowledge { return Err(invalid("confirmation", "code execution acknowledgement required")); }
     if let Some(loader) = &manifest.loader {
-        let catalog = crate::modules::content_download::loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir(), kernel.github_proxy()).await?;
+        let catalog = crate::services::loader_catalog::LoaderCatalog::load(&kernel.paths().cache_dir(), kernel.github_proxy()).await?;
         if !catalog.options_for(&manifest.game_version).iter().any(|candidate| candidate.version == loader.version) {
             return Err(invalid("/loader/version", "no compatible exact LeviLamina release"));
         }
     }
-    let ctx = installer::Ctx::from_kernel(kernel);
-    let check = installer::check_instance_name(&ctx, raw_name);
+    let ctx = install_api::InstallSession::new(kernel);
+    let check = ctx.check_name(raw_name);
     if raw_name != check.name || !check.available { return Err(invalid("instance", "choose an available portable instance name")); }
 
     // 与目录安装同一条链路：游戏与加载器交给内核安装队列，装完再落整合包内容。
-    let version_id = installer::resolve_game_version_id(&ctx, &manifest.game_version).await?;
+    let version_id = ctx.resolve_version(&manifest.game_version).await?;
     let loader = manifest.loader.as_ref().map(|loader| loader.version.clone());
     // 把包留在缓存里：内容没装完时补装要按原摘要找回同一份，而不是重新导入。
     market::cache_bundle(kernel, path, snapshot_sha256)?;

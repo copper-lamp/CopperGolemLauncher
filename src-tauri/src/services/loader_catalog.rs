@@ -1,4 +1,4 @@
-//! 内容下载模块 · 加载器（LeviLamina）目录。
+//! 游戏安装、实例管理与内容市场共用的加载器版本目录。
 //!
 //! 游戏下载模块在「版本二级页」要给出该游戏版本可用的加载器，并在装完游戏实例后自动
 //! 把选中的 LeviLamina 装进去。可用清单的事实源是 LeviLauncher 使用的
@@ -391,4 +391,35 @@ mod tests {
         }));
         assert_eq!(mixed.options_for("1.26.10.04").len(), 1);
     }
+}
+
+/// LeviLamina 由实例加载器管理：内容市场不展示、不提供详情、也不允许安装。
+pub(crate) const LEVILAMINA_MANAGED_ERROR: &str =
+    "levilamina_managed_by_loader: LeviLamina 由实例加载器管理，请在版本设置的加载器卡片中安装或升级";
+
+/// 规范化 `owner/repo`（去 `lip:` 前缀、variant、协议与 host）。
+fn normalize_repo(value: &str) -> Option<String> {
+    let mut raw = value.trim().trim_start_matches("lip:");
+    raw = raw.split('#').next().unwrap_or(raw).trim();
+    raw = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let parts: Vec<&str> = raw.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [owner, repo] if !owner.contains('.') => Some(format!("{owner}/{repo}")),
+        [host, owner, repo, ..] if host.contains('.') => Some(format!("{owner}/{repo}")),
+        _ => None,
+    }
+}
+
+/// 标识或名称是否指向 LeviLamina 本体。
+pub(crate) fn is_levilamina_identifier(value: &str) -> bool {
+    is_levilamina_name(value)
+        || normalize_repo(value)
+            .is_some_and(|repo| repo.eq_ignore_ascii_case("liteldev/levilamina"))
+}
+
+pub(crate) fn is_levilamina_name(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("levilamina")
 }

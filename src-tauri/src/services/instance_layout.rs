@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::KernelError;
 
-use super::meta::VersionMeta;
+use crate::services::instance_metadata::VersionMeta;
 
 /// 正式渠道的数据目录名（与游戏内部 sAppName 一致）。
 const RELEASE_DATA_DIR: &str = "Minecraft Bedrock";
@@ -278,6 +278,91 @@ pub fn enforce_isolation(meta: &mut VersionMeta) -> bool {
     true
 }
 
+/// Locate an existing screenshot directory without creating one.
+pub fn screenshots_dir(roots: &ContentRoots) -> Option<PathBuf> {
+    let data_root = if roots.users_root.as_os_str().is_empty() {
+        // UWP：com_mojang = <数据根>/games/com.mojang。
+        roots
+            .com_mojang
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    } else {
+        roots.users_root.parent().map(Path::to_path_buf)
+    };
+    let mut candidates = Vec::new();
+    if let Some(data) = data_root {
+        candidates.push(data.join("Screenshots"));
+    }
+    candidates.push(roots.com_mojang.join("Screenshots"));
+    if !roots.users_root.as_os_str().is_empty() {
+        if let Ok(entries) = std::fs::read_dir(&roots.users_root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.eq_ignore_ascii_case("Shared") || name.starts_with('.') {
+                    continue;
+                }
+                candidates.push(path.join("Screenshots"));
+                candidates.push(path.join(SHARED_GAME_DIR).join("Screenshots"));
+            }
+        }
+    }
+    candidates.into_iter().find(|dir| dir.is_dir())
+}
+
+/// 定位世界目录：UWP 用确定落点，GDK 用 `<Users>/<首个用户>/games/com.mojang/minecraftWorlds`。
+pub(crate) fn first_player_worlds_dir(roots: &ContentRoots) -> Option<PathBuf> {
+    // UWP 和安卓：世界就在 `games/com.mojang/minecraftWorlds`。
+    if let Some(worlds) = roots.worlds.as_ref() {
+        return worlds.is_dir().then(|| worlds.clone());
+    }
+    let users = &roots.users_root;
+    if users.as_os_str().is_empty() || !users.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(users).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.eq_ignore_ascii_case("Shared") || name.starts_with('.') {
+            continue;
+        }
+        let worlds = path.join(SHARED_GAME_DIR).join(WORLDS_DIR);
+        if worlds.exists() {
+            return Some(worlds);
+        }
+    }
+    None
+}
+
+/// Read the display name from an installed world or content pack.
+pub(crate) fn metadata_name(path: &Path, world: bool) -> Option<String> {
+    use std::io::Read;
+    if !path.is_dir() { return None; }
+    let file = path.join(if world { "levelname.txt" } else { "manifest.json" });
+    const LIMIT: u64 = 1024 * 1024;
+    let metadata = std::fs::symlink_metadata(&file).ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT { return None; }
+    let mut text = String::new();
+    std::fs::File::open(&file).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > LIMIT { return None; }
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let name = if world {
+        text.to_owned()
+    } else {
+        let manifest: serde_json::Value = serde_json::from_str(text).ok()?;
+        manifest.pointer("/header/name").or_else(|| manifest.get("name"))?.as_str()?.trim().to_owned()
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,7 +427,7 @@ mod tests {
     #[test]
     fn android_instance_uses_official_layout() {
         let mut meta = meta_with("release", "1.21.130.20");
-        meta.android = Some(super::super::meta::AndroidVersionMeta {
+        meta.android = Some(crate::services::instance_metadata::AndroidVersionMeta {
             package_name: "com.mojang.minecraftpe".into(),
             version_code: 1,
             version_name: "1.21.130.20".into(),
@@ -357,7 +442,7 @@ mod tests {
         assert!(roots.users_root.as_os_str().is_empty());
         ensure_skeleton(&root, &meta).unwrap();
         assert!(roots.com_mojang.join(TEMPLATES_DIR).is_dir());
-        assert_eq!(super::super::content::first_player_worlds_dir(&roots), roots.worlds);
+        assert_eq!(first_player_worlds_dir(&roots), roots.worlds);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

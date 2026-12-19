@@ -14,7 +14,7 @@ use quick_xml::{Reader, XmlVersion};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 
-use crate::modules::game_download::msixvc::{self, ContentKeyLease as MsixContentKeyLease};
+use crate::platform::msixvc::{self, ContentKeyLease as MsixContentKeyLease};
 
 pub const CATALOG_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 pub const LICENSE_RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;

@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::KernelError;
 
-use super::{isolate, login_state, meta::VersionMeta};
+use super::{isolate, login_state};
+use crate::services::instance_metadata::VersionMeta;
 
 /// 来源标记文件名（放在数据目录根下，不参与游戏读取）。
 pub const LOGIN_SOURCE_MARKER: &str = ".copper-login-source";

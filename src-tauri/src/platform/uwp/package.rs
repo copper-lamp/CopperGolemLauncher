@@ -30,7 +30,14 @@ use std::path::{Path, PathBuf};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use super::uwp_catalog::{PREVIEW_IDENTITY, RELEASE_IDENTITY};
+/// UWP 正式包身份（商店零售包）。
+pub const RELEASE_IDENTITY: &str = "Microsoft.MinecraftUWP";
+/// UWP 预览包身份（Minecraft Preview）。
+pub const PREVIEW_IDENTITY: &str = "Microsoft.MinecraftWindowsBeta";
+/// 正式包族名。
+pub const RELEASE_FAMILY: &str = "Microsoft.MinecraftUWP_8wekyb3d8bbwe";
+/// 预览包族名。
+pub const PREVIEW_FAMILY: &str = "Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe";
 
 /// 微软发行者名（`Identity/@Publisher`），逐字比对。
 ///
@@ -255,9 +262,9 @@ impl PackageManifest {
     /// `PackageFamilyName` 逐字一致（激活时拼 `族名!AppId`）。
     pub fn family_name(&self) -> &'static str {
         if self.is_preview() {
-            super::uwp_catalog::PREVIEW_FAMILY
+            PREVIEW_FAMILY
         } else {
-            super::uwp_catalog::RELEASE_FAMILY
+            RELEASE_FAMILY
         }
     }
 
@@ -380,7 +387,7 @@ where
     if !exe_path.is_file() {
         return Err(UwpError::MissingExecutable);
     }
-    match super::extractor::pe_machine(&exe_path) {
+    match crate::pe::pe_machine(&exe_path) {
         Some(0x8664) => {}
         _ => return Err(UwpError::MissingExecutable),
     }

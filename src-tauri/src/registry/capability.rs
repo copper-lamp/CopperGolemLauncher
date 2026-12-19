@@ -330,7 +330,7 @@ pub(crate) fn dispatch_frontend(
                 kernel.sandbox().enforce(module_id, Permission::Intents, "intents.request", &params.intent)
                     .map_err(sandbox_error)?;
             }
-            Ok(json!({ "result": crate::modules::home::HomeModule::list_versions(kernel) }))
+            Ok(json!({ "result": crate::services::instance_query::list_versions(&kernel.versions_root()) }))
         }
         other => Err(CapabilityError {
             code: "capability_not_supported",

@@ -2,10 +2,9 @@
 //! 收敛成一条落库的任务。提交后立刻返回，下载中心据此显示与操作。
 
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -16,7 +15,7 @@ use serde_json::json;
 
 use crate::{
     error::KernelError,
-    modules::{bepack::market, game_download::installer},
+    modules::{bepack::market, game_download::install_api},
     state::KernelContext,
 };
 
@@ -213,12 +212,6 @@ fn finish(kernel: &KernelContext, id: i64, state: &str, percent: Option<u8>, err
     Ok(())
 }
 
-fn cancels() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
-    static FLAGS: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
-    FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 进度上报：把阶段内进度折算成任务总进度，并落库 + 发事件。
 struct Reporter<'a> {
     kernel: &'a KernelContext,
     id: i64,
@@ -347,12 +340,12 @@ async fn run(kernel: KernelContext, id: i64, cancel: Arc<AtomicBool>) {
             let _ = finish(&kernel, id, "failed", None, Some(error.to_string()), Vec::new());
         }
     }
-    cancels().lock().unwrap_or_else(|error| error.into_inner()).remove(&id);
+    kernel.game_install().pack_cancels.lock().unwrap_or_else(|error| error.into_inner()).remove(&id);
 }
 
 fn spawn(kernel: &KernelContext, id: i64) {
     let flag = Arc::new(AtomicBool::new(false));
-    cancels().lock().unwrap_or_else(|error| error.into_inner()).insert(id, flag.clone());
+    kernel.game_install().pack_cancels.lock().unwrap_or_else(|error| error.into_inner()).insert(id, flag.clone());
     let next = kernel.clone();
     kernel.runtime().spawn(async move { run(next, id, flag).await });
 }
@@ -362,9 +355,9 @@ pub async fn submit(kernel: &KernelContext, request: &SubmitRequest) -> Result<I
     if request.kind != KIND_INSTALL && request.kind != KIND_UPDATE {
         return Err(invalid("kind", "unsupported job kind"));
     }
-    let ctx = installer::Ctx::from_kernel(kernel);
+    let ctx = install_api::InstallSession::new(kernel);
     if request.kind == KIND_INSTALL {
-        let check = installer::check_instance_name(&ctx, &request.instance);
+        let check = ctx.check_name(&request.instance);
         if request.instance != check.name || !check.available {
             return Err(invalid("instance", "choose an available portable instance name"));
         }
@@ -389,9 +382,9 @@ pub async fn submit(kernel: &KernelContext, request: &SubmitRequest) -> Result<I
 /// 请求取消：运行中的任务在阶段边界退出；已经结束的任务不受影响。
 pub fn cancel(kernel: &KernelContext, id: i64) -> Result<(), KernelError> {
     if let Some(job) = get(kernel, id)? {
-        crate::modules::game_download::installer::abort(&job.instance);
+        crate::modules::game_download::install_api::abort(kernel, &job.instance);
     }
-    if let Some(flag) = cancels().lock().unwrap_or_else(|error| error.into_inner()).get(&id) {
+    if let Some(flag) = kernel.game_install().pack_cancels.lock().unwrap_or_else(|error| error.into_inner()).get(&id) {
         flag.store(true, Ordering::Relaxed);
     }
     kernel.db().with_conn(|conn| {
@@ -412,17 +405,19 @@ pub fn retry(kernel: &KernelContext, id: i64) -> Result<InstallJob, KernelError>
     if job.state == "running" || job.state == "queued" {
         return Err(invalid("job", "job is still running"));
     }
-    kernel.db().with_conn(|conn| {
-        ensure(conn)?;
-        conn.execute(
-            "UPDATE core_install_job SET state='queued', percent=0, error=NULL, failed='[]', phase=?1, phase_index=0, updated_at=?2 WHERE id=?3",
-            params![phases_for(&job.kind)[0].0, now_ms(), id],
-        )?;
-        Ok(())
-    })?;
+    kernel.db().with_conn(|conn| reset_for_retry(conn, &job, now_ms()))?;
     broadcast(kernel, id);
     spawn(kernel, id);
     get(kernel, id)?.ok_or_else(|| invalid("job", "job not found"))
+}
+
+fn reset_for_retry(conn: &rusqlite::Connection, job: &InstallJob, now: i64) -> Result<(), KernelError> {
+    ensure(conn)?;
+    conn.execute(
+        "UPDATE core_install_job SET state='queued', percent=0, error=NULL, failed='[]', phase=?1, phase_index=0, updated_at=?2 WHERE id=?3",
+        params![phases_for(&job.kind)[0].0, now, job.id],
+    )?;
+    Ok(())
 }
 
 /// 删除一条已结束的任务记录。
@@ -441,13 +436,78 @@ pub fn remove(kernel: &KernelContext, id: i64) -> Result<(), KernelError> {
 
 /// 启动时把上次没跑完的任务标为中断，保留记录供用户重试。
 pub fn recover(kernel: &KernelContext) -> Result<(), KernelError> {
-    kernel.db().with_conn(|conn| {
-        ensure(conn)?;
-        conn.execute(
-            "UPDATE core_install_job SET state='interrupted', updated_at=?1 WHERE state IN ('queued', 'running')",
-            params![now_ms()],
-        )?;
-        Ok(())
-    })?;
+    kernel.db().with_conn(|conn| recover_jobs(conn, now_ms()))
+}
+
+fn recover_jobs(conn: &rusqlite::Connection, now: i64) -> Result<(), KernelError> {
+    ensure(conn)?;
+    conn.execute(
+        "UPDATE core_install_job SET state='interrupted', updated_at=?1 WHERE state IN ('queued', 'running')",
+        params![now],
+    )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_resets_progress_without_replacing_the_original_job() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        ensure(&conn).unwrap();
+        for (id, kind, state) in [(8, KIND_INSTALL, "interrupted"), (9, KIND_UPDATE, "failed")] {
+            conn.execute(
+                "INSERT INTO core_install_job (id, kind, pack_id, version, instance, title, state, phase, phase_index, phase_count, percent, detail_text, error, failed, created_at, updated_at) VALUES (?1, ?2, 'example-pack', '2.0', 'named-instance', 'Pack', ?3, 'game', 1, ?4, 42, 'old detail', 'old error', '[\"old failure\"]', 1, 2)",
+                params![id, kind, state, phases_for(kind).len()],
+            ).unwrap();
+        }
+        let read = |id: i64| conn.query_row(
+            &format!("SELECT {COLUMNS} FROM core_install_job WHERE id=?1"), [id], row_to_job,
+        ).unwrap();
+        for id in [8, 9] {
+            let first = read(id);
+            reset_for_retry(&conn, &first, 7).unwrap();
+            let next = read(id);
+            assert_eq!((next.id, next.kind, next.pack_id, next.version, next.instance, next.title, next.phase_count, next.created_at),
+                       (first.id, first.kind.clone(), first.pack_id, first.version, first.instance, first.title, first.phase_count, first.created_at));
+            assert_eq!((next.state.as_str(), next.phase.as_str(), next.phase_index, next.percent, next.updated_at),
+                       ("queued", phases_for(&first.kind)[0].0, 0, 0, 7));
+            assert!(next.error.is_none());
+            assert!(next.failed.is_empty());
+        }
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM core_install_job", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn restart_preserves_job_identity_and_interrupts_only_active_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("jobs.sqlite");
+        let states = ["queued", "running", "done", "failed", "cancelled", "interrupted"];
+        {
+            let conn = rusqlite::Connection::open(&database).unwrap();
+            ensure(&conn).unwrap();
+            for (index, state) in states.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO core_install_job (id, kind, instance, state, phase, phase_index, phase_count, percent, created_at, updated_at) VALUES (?1, ?2, 'named-instance', ?3, 'game', 1, 5, 42, 1, 2)",
+                    params![index as i64 + 1, KIND_INSTALL, state],
+                ).unwrap();
+            }
+        }
+        let conn = rusqlite::Connection::open(&database).unwrap();
+        recover_jobs(&conn, 7).unwrap();
+        recover_jobs(&conn, 8).unwrap();
+        let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM core_install_job ORDER BY id")).unwrap();
+        let jobs = statement.query_map([], row_to_job).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(jobs.len(), states.len());
+        for (index, (job, state)) in jobs.iter().zip(states).enumerate() {
+            assert_eq!(job.id, index as i64 + 1);
+            assert_eq!(job.kind, KIND_INSTALL);
+            assert_eq!(job.instance, "named-instance");
+            assert_eq!((job.phase.as_str(), job.phase_index, job.phase_count, job.percent), ("game", 1, 5, 42));
+            assert_eq!(job.state, if index < 2 { "interrupted" } else { state });
+            assert_eq!(job.updated_at, if index < 2 { 7 } else { 2 });
+        }
+    }
 }
