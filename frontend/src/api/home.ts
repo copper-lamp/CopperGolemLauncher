@@ -498,3 +498,32 @@ export function homeClientDelete(id: string): Promise<void> {
 export function homeClientReinject(name: string): Promise<void> {
   return call<void>("home_client_reinject", { name });
 }
+
+// ---------------------------------------------------------------- 游玩时长
+
+/**
+ * 一条已结算的游玩会话（UTC 毫秒）。
+ *
+ * 内核只存 UTC，**不做本地日期切分**：按自然日聚合由前端按设备时区完成
+ * （跨午夜的会话要拆到两天）。见 docs/模块/开始页/小组件数据契约.md。
+ */
+export interface PlaySession {
+  instance: string;
+  started_ms: number;
+  ended_ms: number;
+}
+
+/** 陪伴起点：内核首次成功启动时的 UNIX 毫秒。 */
+export interface CompanionInfo {
+  first_seen_ms: number;
+}
+
+/** 与 `[fromMs, toMs)` 相交的会话，按开始时间升序。 */
+export function homePlaytimeSessions(fromMs: number, toMs: number): Promise<PlaySession[]> {
+  return call<PlaySession[]>("home_playtime_sessions", { fromMs, toMs });
+}
+
+/** 陪伴起点（首次成功启动内核的本地日期时间点）。 */
+export function homePlaytimeCompanion(): Promise<CompanionInfo> {
+  return call<CompanionInfo>("home_playtime_companion");
+}

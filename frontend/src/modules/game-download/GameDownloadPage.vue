@@ -59,7 +59,7 @@ const sourceLabel = computed(() => gd.sourceLabel.value);
 const sourceFallback = computed(() => gd.sourceFallbackError.value);
 watch(gd.extensionRevision, () => { if (!isAndroid.value) void gd.loadManifest(false); });
 const { account } = useAccount();
-const { platform, isAndroid } = usePlatform();
+const { platform, isAndroid, isWindows } = usePlatform();
 const play = usePlayCatalog();
 const diagnosticVersion = ref("unknown");
 const diagnosticCopied = ref(false);
@@ -396,7 +396,7 @@ function cancelInstanceName() {
             :disabled="nameSubmitting || !nameInput.trim()"
             @click="confirmInstanceName"
           >
-            {{ t(`${MB_KEY}.dialog.confirm`) }}
+            {{ t(`${MB_KEY}.${isWindows ? "actions.install" : "dialog.confirm"}`) }}
           </CoButton>
         </footer>
       </div>

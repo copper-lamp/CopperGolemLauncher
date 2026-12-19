@@ -272,7 +272,7 @@ async function saveDelay(seconds: number) {
 </script>
 
 <template>
-  <p v-if="current?.compatibility && !current.compatibility.capabilities.client" role="status">{{ compatText('unsupported') }}</p>
+  <p v-if="current?.compatibility && !current.compatibility.capabilities.client" class="client-page__unsupported" role="status">{{ compatText('unsupported') }}</p>
   <div v-else class="client-page">
     <section class="client-page__main">
       <div class="client-page__body">
@@ -654,6 +654,125 @@ async function saveDelay(seconds: number) {
 .state--hint {
   background: var(--copper-surface-2);
   color: var(--copper-text-disabled);
+}
+
+/* 大窗口保留 6:4：左侧客户端状态与列表，右侧导入和启动配置。 */
+@media (min-width: 960px) {
+  html[data-form-factor="desktop"] .client-page {
+    --copper-control-h: 42px;
+    grid-template-columns: minmax(0, 6fr) minmax(0, 4fr);
+    gap: clamp(14px, 1.25vw, 22px);
+    padding: clamp(14px, 1.4vw, 24px);
+  }
+
+  html[data-form-factor="desktop"] .client-page__unsupported {
+    padding: var(--copper-page-pad-y) var(--copper-page-pad-x);
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .client-page__body {
+    gap: 20px;
+    padding: var(--copper-space-2) var(--copper-space-1) var(--copper-space-4);
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside,
+  html[data-form-factor="desktop"] .group {
+    gap: var(--copper-space-4);
+  }
+
+  html[data-form-factor="desktop"] .group__head,
+  html[data-form-factor="desktop"] .row,
+  html[data-form-factor="desktop"] .current {
+    gap: var(--copper-space-3);
+    padding-inline: var(--copper-space-4);
+  }
+
+  html[data-form-factor="desktop"] .group__head > svg {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+  }
+
+  html[data-form-factor="desktop"] .group__title,
+  html[data-form-factor="desktop"] .current .row__name {
+    font-size: 20px;
+  }
+
+  html[data-form-factor="desktop"] .group__count,
+  html[data-form-factor="desktop"] .row__meta,
+  html[data-form-factor="desktop"] .row__flag,
+  html[data-form-factor="desktop"] .current__badge {
+    font-size: 14px;
+  }
+
+  html[data-form-factor="desktop"] .group__list {
+    gap: var(--copper-space-1);
+  }
+
+  html[data-form-factor="desktop"] .row {
+    min-height: 64px;
+  }
+
+  html[data-form-factor="desktop"] .current {
+    min-height: 80px;
+  }
+
+  html[data-form-factor="desktop"] .row__icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  html[data-form-factor="desktop"] .current .row__icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  html[data-form-factor="desktop"] .client-logo {
+    width: 72%;
+    height: 72%;
+  }
+
+  html[data-form-factor="desktop"] .row__text {
+    gap: var(--copper-space-1);
+  }
+
+  html[data-form-factor="desktop"] .icon-action {
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
+  }
+
+  html[data-form-factor="desktop"] .row__name,
+  html[data-form-factor="desktop"] .state,
+  html[data-form-factor="desktop"] .client-page :deep(:is(.co-text-field, .co-btn)) {
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .client-page__search :deep(.search-box__label) {
+    font-size: 14px;
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside :deep(.panel) {
+    gap: 16px;
+    padding: var(--copper-space-5);
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside :deep(.panel__drop) {
+    gap: var(--copper-space-2);
+    padding-block: clamp(18px, 2.8vh, 30px);
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside :deep(:is(.panel__drop-title, .panel__client-name)) {
+    font-size: 20px;
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside :deep(:is(.panel__section-title, .panel__import-title, .panel__field-label, .panel__input, .panel__empty)) {
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .client-page__aside :deep(:is(.panel__drop-hint, .panel__client-meta, .panel__badge, .panel__path, .panel__section-hint, .panel__import-path, .panel__field-hint, .panel__warning, .panel__error)) {
+    font-size: 14px;
+  }
 }
 
 @media (max-width: 900px) {

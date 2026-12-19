@@ -381,8 +381,8 @@ function editMod(mod: ModView) {
 </script>
 
 <template>
-  <p v-if="!isAndroid && current?.compatibility && !current.compatibility.capabilities.loader" role="status">{{ compatText('unsupported') }}</p>
-  <InstanceResourceLayout v-else>
+  <p v-if="!isAndroid && current?.compatibility && !current.compatibility.capabilities.loader" class="mods__unsupported" role="status">{{ compatText('unsupported') }}</p>
+  <InstanceResourceLayout v-else :expanded="!isAndroid" :class="{ 'mods-management--desktop': !isAndroid }">
     <div class="mods__filters" role="tablist">
       <button
         v-for="item in filters"
@@ -586,4 +586,77 @@ function editMod(mod: ModView) {
   border-radius: var(--copper-radius-control);
 }
 
+/* 大窗口优先呈现筛选、版本状态和批量操作，而不是等比缩放界面。 */
+@media (min-width: 960px) {
+  html[data-form-factor="desktop"] .mods-management--desktop {
+    --copper-control-h: 42px;
+    --copper-control-h-sm: 36px;
+  }
+
+  html[data-form-factor="desktop"] .mods__unsupported {
+    padding: var(--copper-page-pad-y) var(--copper-page-pad-x);
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__filters {
+    gap: var(--copper-space-2);
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .chip {
+    height: var(--copper-control-h);
+    padding-inline: var(--copper-space-4);
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .chip__count,
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__skipped {
+    font-size: 14px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__list {
+    gap: var(--copper-space-1);
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__list :deep(.row) {
+    min-height: 68px;
+    padding-inline: var(--copper-space-4);
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__list :deep(.row__icon) {
+    width: 42px;
+    height: 42px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__list :deep(.row__action) {
+    width: 34px;
+    height: 34px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop .mods__state,
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(:is(.co-text-field, .co-btn, .row__name, .panel__minor-btn)) {
+    font-size: 16px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(:is(.row__desc, .row__version, .panel__hint, .panel__drop-hint, .panel__count)) {
+    font-size: 14px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(.panel) {
+    gap: 16px;
+    padding: var(--copper-space-5);
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(.panel__drop) {
+    gap: var(--copper-space-2);
+    padding-block: clamp(18px, 2.8vh, 30px);
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(:is(.panel__drop-title, .panel__selection-title)) {
+    font-size: 20px;
+  }
+
+  html[data-form-factor="desktop"] .mods-management--desktop :deep(.panel__minor) {
+    flex-wrap: wrap;
+  }
+}
 </style>

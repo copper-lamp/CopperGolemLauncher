@@ -89,7 +89,21 @@ impl Paths {
         #[cfg(not(target_os = "android"))]
         let default = app_data.clone();
         #[cfg(target_os = "android")]
-        let default = legacy.clone();
+        let default = {
+            // 安卓默认根改到 `Android/data/<包名>/files`（应用外部存储）。路径由
+            // Kotlin 在 `Application.onCreate` 写入提示文件——那时早于 Rust 内核
+            // 启动，游戏进程也能独立读到同一份提示。
+            //
+            // 提示缺失（外部存储不可用 / 从未启动过）或目标不可写时回退内部存储：
+            // 两端都遵守「没有提示 = 内部根」，不会一半走外部、一半走内部。
+            match super::storage::android_external_root(&locator) {
+                Some(target) if target != legacy => {
+                    super::storage::adopt_android_root(&legacy, &target);
+                    target
+                }
+                _ => legacy.clone(),
+            }
+        };
         let root = super::storage::bootstrap(&locator,&default,&legacy,non_empty_env("COPPER_DATA_DIR"))?;
         let mut paths = Self::with_root(root);
         if non_empty_env("COPPER_DATA_DIR").is_none() { paths.game_override = super::storage::game_override(&locator)?; }

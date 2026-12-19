@@ -30,6 +30,7 @@ pub mod i18n;
 pub mod llm;
 pub mod translation;
 pub mod paths;
+pub mod playtime;
 pub mod metadata_cache;
 mod levi_leveldb;
 pub mod levi_preferences;

@@ -18,6 +18,7 @@ import CoButton from "../../components/ui/CoButton.vue";
 import CoTextField from "../../components/ui/CoTextField.vue";
 import SettingSection from "./SettingSection.vue";
 import SettingRow from "./SettingRow.vue";
+import SettingsContributions from "./SettingsContributions.vue";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
@@ -32,7 +33,7 @@ const router = useRouter();
 
 const resolvedRoot = ref("");
 const environmentOverride = ref(false);
-const { isAndroid } = usePlatform();
+const { isAndroid, isMobile } = usePlatform();
 const { init: initScan } = useStorageScan();
 
 const gameDir = computed({
@@ -123,6 +124,8 @@ onMounted(() => {
         <Trash2 :size="16" /><span>{{ t("settings.storage.cleanup.title") }}</span>
       </CoButton>
     </div>
+
+    <SettingsContributions v-if="!isMobile" category="storage" />
   </div>
 </template>
 

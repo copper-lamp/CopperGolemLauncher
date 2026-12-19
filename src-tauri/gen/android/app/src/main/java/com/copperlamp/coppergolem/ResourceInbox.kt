@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
  *  "so" 是安卓预加载模组的裸共享库：它没有 zip 容器，Rust 侧按 ELF 校验后
  *  生成最小清单并装进 mods 目录，因此必须在这里放行。
  */
-private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mcmod", "levipack", "cglm", "so")
+private val ACCEPTED_EXTENSIONS = setOf("mcpack", "mcaddon", "mcworld", "mctemplate", "mcmod", "levipack", "cglm", "so")
 
 /** 文件名里不允许出现在磁盘上的字符（路径分隔符、控制字符等）。 */
 private val UNSAFE_NAME = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
@@ -83,7 +83,7 @@ object ResourceInbox {
                     if (safeName.isEmpty()) throw InboxFailure("missing_filename", "无法读取文件名")
                     val extension = safeName.substringAfterLast('.', "").lowercase()
                     if (extension !in ACCEPTED_EXTENSIONS) {
-                        throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mcmod / levipack / cglm / so")
+                        throw InboxFailure("unsupported_type", "仅支持 mcpack / mcaddon / mcworld / mctemplate / mcmod / levipack / cglm / so")
                     }
                     if ((inbox.listFiles()?.size ?: 0) >= 32) {
                         throw InboxFailure("queue_full", "待导入文件过多，请先完成或取消现有导入")

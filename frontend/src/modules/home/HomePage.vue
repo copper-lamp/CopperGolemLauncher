@@ -6,9 +6,9 @@
 // - 胶囊操作条：左侧版本选择（单版本时退化为纯文本），右侧「详情」与「启动」。
 //   版本选择即当前实例，必须落盘（content download 的落点取自它）。
 // - 启动中在操作条下方显示内核随机提示；运行中主按钮变为「退出游戏」。
-// - 默认模式（磁贴 / 拖拽容器）尚未实现，保持占位。
+// - 默认模式（启动区 / 世界与服务器 / 小组件）由 DefaultHome 渲染。
 //
-// 布局交给 CoPage：本页不写 padding / overflow，简单模式内部再撑满高度居中。
+// CoPage 提供页面留白；首页自管滚动，并按桌面内容区的实际宽度切换布局。
 
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
@@ -36,6 +36,8 @@ import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
 import CoPage from "../../components/layout/CoPage.vue";
 import DefaultHome from "./DefaultHome.vue";
+import HomeHeading from "./HomeHeading.vue";
+import { useWindowMaximized } from "../../composables/useWindowMaximized";
 import { compatibilityReason, useCompatibilityText } from '../../services/compatibility-messages';
 import {
   homeClientReinject,
@@ -67,7 +69,9 @@ const router = useRouter();
 const compatText = useCompatibilityText();
 
 const settings = useSettings();
-const { isWindows, isAndroid } = usePlatform();
+const { isWindows, isAndroid, isMobile } = usePlatform();
+const isDesktop = computed(() => !isMobile.value && !isAndroid.value);
+const expandedWindow = useWindowMaximized(computed(() => !isDesktop.value), true);
 const mode = ref<HomeMode>(
   settings.get<string>("home.mode", "default") === "simple" ? "simple" : "default",
 );
@@ -144,6 +148,13 @@ const clientMode = computed(
 
 /** 当前实例选中的客户端 id（空串 = 未选择）。 */
 const selectedClientId = computed(() => current.value?.client_id ?? "");
+const editionBadge = computed(() => {
+  if (clientMode.value) {
+    const client = clients.value.find(({ id }) => id === selectedClientId.value);
+    if (client?.name.trim()) return client.name;
+  }
+  return current.value?.loader ? "LeviLamina" : "Bedrock";
+});
 
 /**
  * 「重新注入」按钮的可见性。
@@ -264,9 +275,19 @@ onMounted(async () => {
   ];
 });
 
+const scrollingDefault = ref(false);
+let scrollIdle: number | undefined;
+function onHomeScroll() {
+  if (mode.value !== "default") return;
+  scrollingDefault.value = true;
+  window.clearTimeout(scrollIdle);
+  scrollIdle = window.setTimeout(() => { scrollingDefault.value = false; }, 650);
+}
+
 let unlisten: Array<() => void> = [];
 
 onUnmounted(() => {
+  window.clearTimeout(scrollIdle);
   unlisten.forEach((u) => u());
   unlisten = [];
   if (welcomeTimer !== undefined) {
@@ -404,13 +425,17 @@ function goDownload() {
 </script>
 
 <template>
-  <CoPage :scroll="false">
-    <div class="home-page">
-      <div :class="['home-simple', { 'home-simple--default': mode === 'default' }]">
+  <CoPage :scroll="false" :width="isDesktop ? 'full' : 'default'">
+    <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
+      <div
+        :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"
+        @scroll.passive="onHomeScroll"
+      >
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
         <DefaultHome
           v-if="mode === 'default' && !loading"
           class="home-default home-page__content"
+          :class="{ 'home-page__content--expanded': expandedWindow }"
           :versions="versions"
           :selected-name="selectedName"
           :session="session"
@@ -418,6 +443,7 @@ function goDownload() {
           :running="running"
           :stopping="stopping"
           :welcome="welcome"
+          :edition-badge="editionBadge"
           :client-mode="clientMode"
           :clients="clients"
           :selected-client-id="selectedClientId"
@@ -431,7 +457,7 @@ function goDownload() {
           @detail="openVersionSettingsFor"
         />
 
-        <div v-else class="home-simple__center">
+        <div v-else class="home-simple__center" :class="{ 'home-simple__center--expanded': mode === 'simple' && expandedWindow }">
           <template v-if="loading">
             <CoSkeleton variant="home" :rows="3" :label="t('common.loading')" />
             <!-- 版本清单扫描期间展示内核随机提示，避免空白等待 -->
@@ -439,7 +465,7 @@ function goDownload() {
           </template>
 
           <template v-else-if="!current">
-            <h1 class="home-simple__welcome">{{ welcome }}</h1>
+            <HomeHeading class="home-simple__welcome" :badge="editionBadge" :subtitle="welcome" />
             <p class="home-simple__empty">{{ t("module.home.empty") }}</p>
             <p class="home-simple__hint">{{ t("module.home.install_hint") }}</p>
             <CoButton variant="primary" size="md" @click="goDownload">
@@ -449,7 +475,7 @@ function goDownload() {
           </template>
 
           <div v-else class="home-simple__stage">
-            <h1 class="home-simple__welcome">{{ welcome }}</h1>
+            <HomeHeading class="home-simple__welcome" :badge="editionBadge" :subtitle="welcome" />
 
             <!--
               胶囊面板：整页的视觉中心。
@@ -530,7 +556,7 @@ function goDownload() {
           </div>
         </div>
       </div>
-      <p v-if="current?.compatibility" role="status">{{ compatText('bound') }} · {{ compatibilityReason(current.compatibility.disabled_reason, compatText) || compatText(current.compatibility.capabilities.shared_save ? 'sharedData' : 'sharedUnavailable') }}</p>
+      <p v-if="current?.compatibility" class="home-page__compatibility" role="status">{{ compatText('bound') }} · {{ compatibilityReason(current.compatibility.disabled_reason, compatText) || compatText(current.compatibility.capabilities.shared_save ? 'sharedData' : 'sharedUnavailable') }}</p>
       <footer class="home-page__mode"><CoSegmented v-model="mode" :options="modeOptions" /></footer>
     </div>
   </CoPage>
@@ -572,6 +598,10 @@ function goDownload() {
   padding-bottom: var(--copper-space-6);
 }
 
+.home-simple__center--expanded {
+  zoom: 1.3;
+}
+
 /*
  * 正常态：网格舞台。
  *
@@ -604,11 +634,8 @@ function goDownload() {
 .home-simple__welcome {
   max-width: 720px;
   padding: 0 var(--copper-space-4);
-  /* 识别度：欢迎语是整页唯一的大字，过小会让页面显得空。 */
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.28;
+  --home-heading-size: clamp(36px, 3.5vw, 46px);
+  box-sizing: border-box;
   text-align: center;
 }
 
@@ -765,12 +792,41 @@ function goDownload() {
   align-items: stretch;
   justify-content: flex-start;
   overflow-y: auto;
-  padding: var(--copper-space-4) 0 calc(var(--copper-space-6) + 56px + var(--copper-safe-bottom));
+  padding: var(--copper-space-4) 8px calc(var(--copper-space-6) + 56px + var(--copper-safe-bottom));
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  --home-scroll-thumb: transparent;
+  transition: --home-scroll-thumb 220ms ease;
 }
+@property --home-scroll-thumb {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.home-simple--default.home-simple--scrolling {
+  --home-scroll-thumb: color-mix(in srgb, var(--copper-text) 20%, transparent);
+}
+.home-simple--default::-webkit-scrollbar { width: 8px; }
+.home-simple--default::-webkit-scrollbar-track { background: transparent; }
+.home-simple--default::-webkit-scrollbar-thumb {
+  background: var(--home-scroll-thumb);
+  background-clip: padding-box;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-simple--default { transition: none; }
+}
+
 .home-page__content {
   flex: 0 1 auto;
   width: min(100%, 1440px);
   margin: 0 auto;
+}
+
+.home-page__content--expanded {
+  /* Limit the canvas, not the window, to the width available on a 16:9 screen. */
+  width: min(100%, max(0px, calc(100dvh * 16 / 9 - 192px)));
 }
 
 .home-simple__placeholder {
@@ -780,7 +836,12 @@ function goDownload() {
   justify-content: center;
   color: var(--copper-text-secondary);
 }
-</style>
+
+@media (min-width: 1100px) {
+  .home-page--desktop {
+    container: home-desktop / inline-size;
+  }
+}
 .spin {
   animation: spin 1.2s linear infinite;
 }
@@ -790,3 +851,4 @@ function goDownload() {
     transform: rotate(360deg);
   }
 }
+</style>

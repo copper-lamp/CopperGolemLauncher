@@ -8,7 +8,11 @@ import { useSettings } from "../composables/useSettings";
 const route = useRoute();
 const { loaded: settingsLoaded } = useSettings();
 const reduceAnimation = ref(!settingsLoaded.value || !motionEnabled.value);
-const routeKey = computed(() => route.name ?? route.matched[route.matched.length - 1]?.path ?? route.path);
+// Settings tabs (including storage child routes) share the mounted shell.
+const routeKey = computed(() => {
+  if (route.matched.some(record => record.name === "settings")) return "settings";
+  return route.name ?? route.matched[route.matched.length - 1]?.path ?? route.path;
+});
 watch([motionEnabled, settingsLoaded], ([enabled, loaded]) => {
   reduceAnimation.value = !enabled || !loaded;
 }, { immediate: true });

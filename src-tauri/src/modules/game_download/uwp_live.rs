@@ -301,6 +301,7 @@ fn live_uwp_launch_and_isolation() {
         runtime: runtime.handle().clone(),
         events: events.clone(),
         account: None,
+        playtime: None,
         hwnd: 0,
     };
     launch::launch_game(&launch_ctx, instance, true).expect("UWP 启动链路必须成功");

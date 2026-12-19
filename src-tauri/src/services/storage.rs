@@ -56,6 +56,108 @@ fn copy_tree(source:&Path,target:&Path)->Result<(),KernelError>{
     else if meta.is_file(){std::fs::copy(source,target)?;std::fs::OpenOptions::new().write(true).open(target)?.sync_all()?;if digest(source)?!=digest(target)?{return Err(error(format!("复制校验失败: {}",source.display())));}}
     else{return Err(error("迁移不支持设备或特殊文件"));}Ok(())
 }
+/// 安卓数据根提示文件名。
+const ANDROID_ROOT_HINT: &str = "copper-storage-root.txt";
+
+/// 迁移完成标记：外部根写成功后才落，用来区分「已搬完」与「搬到一半」。
+const ANDROID_ROOT_DONE: &str = ".cgl-storage-move.done";
+
+/// 读取安卓外部根提示。
+///
+/// 提示文件由 Kotlin 写在内部存储的 `<dataDir>/copper-storage-root.txt`（见
+/// `AndroidStorageRoot.kt`）。这里只做**防御性校验**：必须是绝对路径、不含上级
+/// 跳转、不是符号链接、且确实可写——校验不过就当作没有提示，回退内部根。
+#[cfg(target_os = "android")]
+pub fn android_external_root(locator: &Path) -> Option<std::path::PathBuf> {
+    // locator = <root>/bootstrap，提示文件在它的祖父目录（<dataDir>）下。
+    let data_dir = locator.parent()?.parent()?;
+    let raw = std::fs::read_to_string(data_dir.join(ANDROID_ROOT_HINT)).ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() { return None; }
+    let path = path(raw).ok()?;
+    reject_links(&path).ok()?;
+    if ensure_writable_dir(&path, "安卓外部数据目录").is_err() {
+        log::warn!("[storage] 外部数据目录不可写，回退内部存储: {}", path.display());
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub fn android_external_root(_locator: &Path) -> Option<std::path::PathBuf> { None }
+
+/// 把内部存储的旧数据一次性搬到安卓外部根（用户选择「直接移动，不保留内部副本」）。
+///
+/// 流程：内部 `data/` → `<target>/.cgl-migrating/data`（[`copy_tree`] 逐文件校验
+/// SHA-256）→ 同卷 `rename` 逐个启用 → 写完成标记 → 删除内部旧数据。
+/// 任何一步失败都保留内部数据并清理半成品，启动照常在内部根继续。
+///
+/// 只搬 `data`（用户数据与实例）；`cache` 是可再生成的派生物，直接丢弃。
+#[cfg(target_os = "android")]
+pub fn adopt_android_root(legacy: &Path, target: &Path) {
+    let done = target.join(ANDROID_ROOT_DONE);
+    if done.is_file() {
+        // 上次已搬完，只是删除内部副本时中断了：补删即可。
+        if let Ok(entries) = std::fs::read_dir(legacy) {
+            for entry in entries.flatten() {
+                let _ = remove_entry(&entry.path());
+            }
+        }
+        return;
+    }
+    if !legacy.join("data").is_dir() {
+        // 全新安装：没有历史数据可搬，标记直接算完成。
+        let _ = std::fs::write(&done, b"");
+        return;
+    }
+    let staging = target.join(".cgl-migrating");
+    let _ = std::fs::remove_dir_all(&staging);
+    let result = (|| -> Result<(), KernelError> {
+        ensure_writable_dir(&staging, "安卓存储迁移暂存")?;
+        copy_tree(&legacy.join("data"), &staging.join("data"))?;
+        write_marker(&staging, "android-root-move")?;
+        // 同卷 rename：这里不会跨文件系统，逐个顶层条目原子启用。
+        for entry in std::fs::read_dir(&staging)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let from = entry.path();
+            let to = target.join(&name);
+            if to.exists() {
+                return Err(error(format!("迁移目标已存在同名条目: {}", to.display())));
+            }
+            std::fs::rename(&from, &to)?;
+        }
+        std::fs::write(&done, b"")?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    match result {
+        Ok(()) => {
+            log::info!("[storage] 安卓数据根已迁移到 {}", target.display());
+            // 用户选择「不保留内部副本」：搬完即删，失败只记日志。
+            if let Ok(entries) = std::fs::read_dir(legacy) {
+                for entry in entries.flatten() {
+                    if let Err(e) = remove_entry(&entry.path()) {
+                        log::warn!("[storage] 清理内部旧数据失败 {}: {e}", entry.path().display());
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            log::error!("[storage] 安卓数据根迁移失败，继续使用内部存储: {e}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub fn adopt_android_root(_legacy: &Path, _target: &Path) {}
+
+#[cfg(target_os = "android")]
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
 /// Called before Paths::prepare and before opening the application database.
 pub fn bootstrap(locator:&Path,default:&Path,_legacy:&Path,env:Option<PathBuf>)->Result<PathBuf,KernelError>{
     // Development overrides must work even if the platform app-data locator is read-only.

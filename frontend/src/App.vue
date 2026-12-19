@@ -5,7 +5,7 @@
 // 在内核未就绪时挂载会拿到一堆失败请求。
 //
 // 两态布局（见 docs/平台适配.md 2.5）：
-// - 桌面 / 移动横屏：左导航（单 icon）+ 标题栏 + 内容区；
+// - 桌面：左导航（最大化时可展开）+ 标题栏 + 内容区；移动横屏保持单 icon；
 // - 移动竖屏：标题栏（无窗口控件，无左导航）+ 内容区 + 底部标签栏。
 // 内容区与页面组件完全共用，仅外壳取向不同。
 //
@@ -29,10 +29,13 @@ import OnboardingHost from './components/onboarding/OnboardingHost.vue';
 import GamePrerequisitesHost from "./components/GamePrerequisitesHost.vue";
 import { useKernelReady } from "./composables/useKernelReady";
 import { usePlatform } from "./composables/usePlatform";
+import { useWindowMaximized } from "./composables/useWindowMaximized";
 import RouteTransition from "./components/RouteTransition.vue";
 
 const { isKernelReady } = useKernelReady();
 const { isMobile, isLandscape, isAndroid } = usePlatform();
+const maximized = useWindowMaximized(isMobile);
+const fullscreen = useWindowMaximized(isMobile, "fullscreen");
 </script>
 
 <template>
@@ -40,10 +43,10 @@ const { isMobile, isLandscape, isAndroid } = usePlatform();
   <LoadingScreen v-if="!isKernelReady" />
 
   <!-- 桌面 / 移动横屏：左导航 + 标题栏 + 内容区（同一套外壳） -->
-  <div v-else-if="!isMobile || isLandscape" class="app-shell">
-    <SideNav />
+  <div v-else-if="!isMobile || isLandscape" class="app-shell" :class="{ 'app-shell--expanded-window': !isMobile && !isAndroid && (maximized || fullscreen), 'app-shell--fullscreen': !isMobile && !isAndroid && fullscreen }">
+    <SideNav :detailed="!isMobile && !isAndroid && (maximized || fullscreen)" :resizable="!isMobile && !isAndroid && (maximized || fullscreen)" />
     <div class="app-main">
-      <TitleBar />
+      <TitleBar :maximized="maximized" />
       <main class="app-content">
         <RouteTransition />
       </main>
