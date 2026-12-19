@@ -17,6 +17,13 @@ on:
         description: 上传 APK 的 artifact 名称
         type: string
         default: android-apk
+      production-telemetry:
+        description: 仅为发布 APK 开启生产遥测
+        type: boolean
+        default: false
+    secrets:
+      COPPER_POSTHOG_PROJECT_TOKEN:
+        required: false
 
 jobs:
   # 原生模组加载器：从固定子模块提交构建 arm64 产物。
@@ -171,9 +178,16 @@ jobs:
           done
 
       - name: 打包 Android APK
+        env:
+          COPPER_ANDROID_PRODUCTION_TELEMETRY: ${{ inputs.production-telemetry }}
+          COPPER_POSTHOG_PROJECT_TOKEN: ${{ inputs.production-telemetry && secrets.COPPER_POSTHOG_PROJECT_TOKEN || '' }}
         # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
         shell: bash
         run: |
+          if [[ "$COPPER_ANDROID_PRODUCTION_TELEMETRY" == true && ! "$COPPER_POSTHOG_PROJECT_TOKEN" =~ ^phc_[A-Za-z0-9_-]+$ ]]; then
+            echo '::error::Production PostHog capture token is missing or invalid.'
+            exit 1
+          fi
           log=$(mktemp)
           trap 'rm -f -- "$log"' EXIT
           for delay in 0 30 90; do

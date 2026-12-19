@@ -103,6 +103,10 @@ jobs:
   android:
     name: Android APK
     uses: ./.github/workflows/android-apk.yml
+    with:
+      production-telemetry: ${{ vars.COPPER_POSTHOG_TELEMETRY_ENABLED == 'true' }}
+    secrets:
+      COPPER_POSTHOG_PROJECT_TOKEN: ${{ secrets.COPPER_POSTHOG_PROJECT_TOKEN }}
 
   # 只做「把 APK 挂成 Release 资产」：产物由上面的可复用工作流给出（artifact android-apk）。
   # 为什么不用 upload-artifact 直接给用户：GitHub 的 artifact 一律被打包成 zip，
