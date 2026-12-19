@@ -21,6 +21,22 @@ Thumbs.db
 docs
 # 开发期隔离数据根（dev.cmd 使用：内核数据 + WebView2 profile）
 .devdata/
-# 本仓库内的 cargo home（安卓出包需要可写的 registry，见 scripts/build-android-apk.cmd）
+# 本仓库内的 cargo home（安卓出包需要可写的 registry）
 .cargohome/
 target-embed
+
+# 本机验收与发布辅助（各机器自备，不随仓库分发）
+/run-tests.ps1
+/scripts/build-android-apk.cmd
+/scripts/check-android.cmd
+/scripts/build-release-local.ps1
+/scripts/deploy-acceptance.ps1
+/scripts/check-market.ps1
+/scripts/check-workshop.ps1
+/scripts/test-workshop-*.ps1
+/scripts/publish-builder.mjs
+/scripts/wait-builder-run.mjs
+
+# 品牌图源与生成工具仅留本机；构建使用已提交的落地图标
+/brand/
+/scripts/build-brand-assets.py
