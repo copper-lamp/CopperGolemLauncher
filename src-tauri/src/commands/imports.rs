@@ -121,6 +121,12 @@ impl InspectError {
             KernelError::InvalidArgument(message)
                 if message.contains("too many entries") || message.contains("size limit") || message.contains("oversized") =>
                 ("archive_too_large", None),
+            // 条目名含 Windows 不允许的字符（`?` / `*` / 结尾点等）或符号链接。
+            // 这类归档整体拒绝（不能猜一个改名规则，否则包内相对路径全乱），
+            // 但必须让用户知道是「文件名不合法」，而不是「内容损坏」。
+            KernelError::InvalidArgument(message) if message.contains("非法路径条目") => ("invalid_entry_path", None),
+            KernelError::InvalidArgument(message) if message.contains("符号链接") => ("unsupported_archive", None),
+            KernelError::InvalidArgument(message) if message.contains("不少于") || message.contains("duplicate path") => ("archive_too_large", None),
             _ => (fallback, safe_detail(&error.payload())),
         };
         Self { code, detail }

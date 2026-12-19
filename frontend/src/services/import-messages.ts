@@ -52,7 +52,7 @@ const zh: Record<keyof typeof en, string> = {
 /** 失败码 → 用户可读原因。后端只返回稳定码，文案集中在这里。 */
 const failures = {
   en: {
-    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mcmod, levipack, cglm, a shader .zip or (Android) a bare .so.',
+    unsupported_type: 'This file type is not supported. Use mcpack, mcaddon, mcworld, mctemplate, mcmod, levipack, cglm, a shader .zip or (Android) a bare .so.',
     wrong_page: 'This file does not belong to the current page. Open the matching resource, native module or mod page.',
     invalid_archive: 'The file is not a valid archive and may be damaged.',
     missing_manifest: 'The archive has no manifest.json, so it cannot be recognized as game content.',
@@ -61,6 +61,8 @@ const failures = {
     multiple_modules: 'The archive contains multiple modules; the launcher cannot choose one.',
     resource_invalid: 'The resource pack is incomplete or its manifest has no usable module.',
     archive_too_large: 'The archive has too many files or expands too large to install safely.',
+    invalid_entry_path: 'Some file names inside the archive contain characters Windows does not allow (? * : < > | " or a trailing dot/space). Re-pack the content and import it again.',
+    unsupported_archive: 'The archive contains symbolic links or entries that cannot be installed safely.',
     shader_invalid: 'The shader pack could not be written to the instance Arke folder.',
     world_invalid: 'The world is incomplete and missing required data.',
     module_invalid: 'The launcher module cannot be installed.',
@@ -83,7 +85,7 @@ const failures = {
     restart_required: 'This module already ran its native backend in this launcher session. Restart the launcher before replacing, re-enabling or removing it.',
   },
   zh: {
-    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mcmod、levipack、cglm、光影包 zip，以及（安卓）单独的 .so。',
+    unsupported_type: '不支持该文件类型。仅支持 mcpack、mcaddon、mcworld、mctemplate、mcmod、levipack、cglm、光影包 zip，以及（安卓）单独的 .so。',
     wrong_page: '该文件与当前页面不匹配，请在对应的资源、原生模块或模组页导入。',
     invalid_archive: '文件不是有效的压缩包，可能已损坏。',
     missing_manifest: '压缩包内缺少 manifest.json，无法识别为游戏资源。',
@@ -92,6 +94,8 @@ const failures = {
     multiple_modules: '压缩包内包含多个模组，无法确定安装哪一个。',
     resource_invalid: '资源包结构不完整，或 manifest 缺少可用模块。',
     archive_too_large: '压缩包条目过多或展开后体积过大，无法安全安装。',
+    invalid_entry_path: '压缩包内有文件名含 Windows 不允许的字符（? * : < > | " 或结尾的点/空格），请重新打包后再导入。',
+    unsupported_archive: '压缩包内含符号链接或无法安全安装的条目。',
     shader_invalid: '光影包无法写入该实例的 Arke 光影目录。',
     world_invalid: '世界结构不完整，缺少必要的世界数据。',
     module_invalid: '启动器模块无法安装。',
