@@ -134,13 +134,8 @@ pub(crate) fn stop() {
     }
 }
 
-fn android_production_telemetry() -> bool {
-    cfg!(target_os = "android")
-        && option_env!("COPPER_ANDROID_PRODUCTION_TELEMETRY") == Some("true")
-}
-
 pub(crate) fn start(dir: PathBuf, boot: Instant, wall_ms: i64, current: Policy) {
-    if cfg!(test) || (cfg!(debug_assertions) && !android_production_telemetry()) {
+    if cfg!(any(debug_assertions, test)) {
         return;
     }
     let Some(transport) = posthog::Transport::new() else {

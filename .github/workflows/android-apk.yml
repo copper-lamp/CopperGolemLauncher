@@ -8,8 +8,7 @@ name: android-apk
 # 同一个提交在 build.yml 却能正常出包。v0.0.6 发版因此卡住。现在两处都
 # `uses: ./.github/workflows/android-apk.yml`，只有一份定义，不会再漂移。
 #
-# 产物：artifact `android-apk`，内含 `CopperGolem-android-arm64-debug.apk`
-# （debug 变体，由仓库内固定的 copper-debug.keystore 签名，可覆盖安装与自更新）。
+# 产物：CopperGolem-android-arm64-{debug,release}.apk，沿用固定签名以支持覆盖安装。
 on:
   workflow_call:
     inputs:
@@ -17,6 +16,10 @@ on:
         description: 上传 APK 的 artifact 名称
         type: string
         default: android-apk
+      release-build:
+        description: 构建非调试发布 APK
+        type: boolean
+        default: false
       production-telemetry:
         description: 仅为发布 APK 开启生产遥测
         type: boolean
@@ -24,6 +27,9 @@ on:
     secrets:
       COPPER_POSTHOG_PROJECT_TOKEN:
         required: false
+
+env:
+  APK_VARIANT: ${{ inputs.release-build && 'release' || 'debug' }}
 
 jobs:
   # 原生模组加载器：从固定子模块提交构建 arm64 产物。
@@ -179,15 +185,17 @@ jobs:
 
       - name: 打包 Android APK
         env:
-          COPPER_ANDROID_PRODUCTION_TELEMETRY: ${{ inputs.production-telemetry }}
-          COPPER_POSTHOG_PROJECT_TOKEN: ${{ inputs.production-telemetry && secrets.COPPER_POSTHOG_PROJECT_TOKEN || '' }}
+          PRODUCTION_TELEMETRY: ${{ inputs.release-build && inputs.production-telemetry }}
+          COPPER_POSTHOG_PROJECT_TOKEN: ${{ inputs.release-build && inputs.production-telemetry && secrets.COPPER_POSTHOG_PROJECT_TOKEN || '' }}
         # Android 无系统 OpenSSL，openssl 需从源码交叉编译（openssl-src 支持 NDK）。
         shell: bash
         run: |
-          if [[ "$COPPER_ANDROID_PRODUCTION_TELEMETRY" == true && ! "$COPPER_POSTHOG_PROJECT_TOKEN" =~ ^phc_[A-Za-z0-9_-]+$ ]]; then
+          if [[ "$PRODUCTION_TELEMETRY" == true && ! "$COPPER_POSTHOG_PROJECT_TOKEN" =~ ^phc_[A-Za-z0-9_-]+$ ]]; then
             echo '::error::Production PostHog capture token is missing or invalid.'
             exit 1
           fi
+          args=(--apk --target aarch64 --features vendored-openssl)
+          if [[ "$APK_VARIANT" == debug ]]; then args+=(--debug); fi
           log=$(mktemp)
           trap 'rm -f -- "$log"' EXIT
           for delay in 0 30 90; do
@@ -195,7 +203,7 @@ jobs:
               echo "::warning::Gradle 依赖仓库返回 HTTP 429，等待 $delay 秒后重试。"
               sleep "$delay"
             fi
-            if npx tauri android build --apk --debug --target aarch64 --features vendored-openssl 2>&1 | tee "$log"; then
+            if npx tauri android build "${args[@]}" 2>&1 | tee "$log"; then
               exit 0
             else
               status=$?
@@ -215,13 +223,12 @@ jobs:
         run: |
           set -e
           shopt -s nullglob
-          # Tauri 的产物目录随打包方式变化：单 ABI 出在 apk/arm64/debug，通用包
-          # 出在 apk/universal/debug。两处都找，arm64 优先。
+          # 单 ABI 优先，只收集本次构建的变体。
           files=(
-            src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/debug/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/arm64/"$APK_VARIANT"/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/universal/"$APK_VARIANT"/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/"$APK_VARIANT"/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/*/"$APK_VARIANT"/*.apk
           )
           if [ ${#files[@]} -eq 0 ]; then
             echo "未找到 APK，列出产物目录以便排查："
@@ -229,13 +236,13 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "${files[0]}" "dist/CopperGolem-android-arm64-debug.apk"
+          cp "${files[0]}" "dist/CopperGolem-android-arm64-${APK_VARIANT}.apk"
           ls -l dist
 
       - name: 校验 APK 游戏运行库
         run: |
           set -euo pipefail
-          apk=dist/CopperGolem-android-arm64-debug.apk
+          apk=dist/CopperGolem-android-arm64-${APK_VARIANT}.apk
           for lib in libcopper_core_lib.so libgxcore.so libmaesdk.so libPlayFabMultiplayer.so libpreloader.so libc++_shared.so libMallocRedirect.so; do
             entry="lib/arm64-v8a/$lib"
             if ! size=$(unzip -p "$apk" "$entry" | wc -c) || [ "$size" -eq 0 ]; then
@@ -249,7 +256,16 @@ jobs:
         # 因此「出包成功」的判据是验签通过，而不是文件存在。build 与 release 共用此步。
         run: |
           set -e
-          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs dist/*.apk
+          set -o pipefail
+          apk="dist/CopperGolem-android-arm64-${APK_VARIANT}.apk"
+          report=$("$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+          printf '%s\n' "$report"
+          actual=$(printf '%s\n' "$report" | awk '/^Signer #1 certificate SHA-256 digest: / {print $NF}')
+          expected=$(keytool -exportcert -keystore src-tauri/gen/android/app/copper-debug.keystore -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error file=$apk::APK signer differs from the installed version's certificate."
+            exit 1
+          fi
 
       - name: 上传 Android 安装包
         uses: actions/upload-artifact@v4

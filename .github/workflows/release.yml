@@ -95,7 +95,7 @@ jobs:
           # 转为正式版时改回 false，并同步调整 README / CHANGELOG.md 的状态描述。
           prerelease: true
 
-  # Android arm64：debug APK，作为 **Release 资产** 直接给出。
+  # Android arm64：release APK，作为 **Release 资产** 直接给出。
   #
   # 构建步骤与 build.yml 共用 `.github/workflows/android-apk.yml`——只有一份定义。
   # v0.0.6 发版失败的原因正是这里复制了一份 job 却漏掉 NDK 的 RANLIB 环境变量，
@@ -104,6 +104,7 @@ jobs:
     name: Android APK
     uses: ./.github/workflows/android-apk.yml
     with:
+      release-build: true
       production-telemetry: ${{ vars.COPPER_POSTHOG_TELEMETRY_ENABLED == 'true' }}
     secrets:
       COPPER_POSTHOG_PROJECT_TOKEN: ${{ secrets.COPPER_POSTHOG_PROJECT_TOKEN }}
@@ -151,7 +152,7 @@ jobs:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -e
-          mv dist/CopperGolem-android-arm64-debug.apk "dist/CopperGolem-${TAG_NAME}-android-arm64-debug.apk"
+          mv dist/CopperGolem-android-arm64-release.apk "dist/CopperGolem-${TAG_NAME}-android-arm64-release.apk"
           ls -l dist
 
       - name: 创建 Release（桌面 job 尚未创建时）
@@ -175,6 +176,6 @@ jobs:
             echo "## Android APK"
             echo ""
             echo "Release \`$TAG_NAME\` 的资产（发布后即为直链下载）："
-            echo "\`CopperGolem-$TAG_NAME-android-arm64-debug.apk\`"
+            echo "\`CopperGolem-$TAG_NAME-android-arm64-release.apk\`"
           } >> "$GITHUB_STEP_SUMMARY"
           gh release view "$TAG_NAME" --json assets --jq '.assets[].name'
