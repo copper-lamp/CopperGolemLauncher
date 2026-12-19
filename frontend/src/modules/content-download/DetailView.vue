@@ -613,11 +613,16 @@ async function arkeReady(): Promise<boolean> {
   }
 }
 
-/** 跳启动器内的 Arke 详情页（lip 来源，可直接安装），不再外链 GitHub。 */
+/** 跳启动器内的 Arke 详情页，不再外链 GitHub。
+ *
+ * 桌面走 LIP（lip 安装入口）；安卓端 Arke 同样在内容市场，但来源是安卓模组
+ * （LeviMC 目录声明了 android-arm64），经 LIP 安装入口在那边不可用。
+ */
 function goInstallArke() {
   arkeMissing.value = null;
   pendingOrigin.value = undefined;
-  void router.push("/content/" + encodeURIComponent("lip:github.com/LiteLDev/Arke"));
+  const id = isAndroid.value ? "lla:github.com/LiteLDev/Arke" : "lip:github.com/LiteLDev/Arke";
+  void router.push("/content/" + encodeURIComponent(id));
 }
 
 async function downloadWithoutArke() {
@@ -1043,21 +1048,14 @@ onUnmounted(() => {
           <AlertTriangle :size="13" />
           {{ t(`${KB}.arkeHint`) }}
         </p>
-        <p v-if="isAndroid" class="cd-modal__hint">
-          <AlertTriangle :size="13" />
-          {{ t(`${KB}.arkeAndroidHint`) }}
-        </p>
         <div class="cd-modal__actions">
           <button class="cd-modal__btn" @click="arkeMissing = null">
             {{ t("common.cancel") }}
           </button>
-          <button
-            :class="['cd-modal__btn', { 'cd-modal__btn--primary': isAndroid }]"
-            @click="downloadWithoutArke"
-          >
+          <button class="cd-modal__btn" @click="downloadWithoutArke">
             {{ t(`${KB}.arkeDownloadAnyway`) }}
           </button>
-          <button v-if="!isAndroid" class="cd-modal__btn cd-modal__btn--primary" @click="goInstallArke">
+          <button class="cd-modal__btn cd-modal__btn--primary" @click="goInstallArke">
             {{ t(`${KB}.arkeGoInstall`) }}
           </button>
         </div>

@@ -125,7 +125,6 @@
     "arkeHint": "先安装 Arke，再回到本页重新点下载；不然光影包下下来也不会被加载。",
     "arkeGoInstall": "去安装 Arke",
     "arkeDownloadAnyway": "仍然下载",
-    "arkeAndroidHint": "安卓端的 Arke 以原生模块形式安装：先把 Arke 的 .so 或安装包导入本实例的原生模块列表，再回来下载光影包。",
     "muteDownloadOnlyWarning": "以后不再提醒",
     "continueDownload": "继续下载",
     "downloadedTo": "已下载到「{dir}」",
