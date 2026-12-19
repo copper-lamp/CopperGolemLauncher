@@ -12,6 +12,8 @@ import { showToast } from "./useToast";
 
 const snapshot = ref<Record<string, JsonValue>>({});
 const loaded = ref(false);
+// Unlike loaded (initialization started), this confirms an authoritative snapshot was read.
+const snapshotReady = ref(false);
 
 const ANDROID_SAFE_COMPENSATION_KEY = "ui.androidSafeCompensation";
 const ANDROID_SAFE_COMPENSATION_MIN = 0;
@@ -33,13 +35,24 @@ function applyAndroidSafeCompensation(value: unknown): void {
   );
 }
 
+let snapshotRead: Promise<void> | undefined;
+
+function reloadSnapshot(): Promise<void> {
+  if (snapshotRead) return snapshotRead;
+  snapshotRead = settingsAll().then((values) => {
+    snapshot.value = values;
+    snapshotReady.value = true;
+    applyAndroidSafeCompensation(values[ANDROID_SAFE_COMPENSATION_KEY]);
+  }).finally(() => { snapshotRead = undefined; });
+  return snapshotRead;
+}
+
 /** 初始化：拉取全量快照并订阅变更。 */
 export async function initSettings(): Promise<void> {
   if (loaded.value) return;
   loaded.value = true;
   try {
-    snapshot.value = await settingsAll();
-    applyAndroidSafeCompensation(snapshot.value[ANDROID_SAFE_COMPENSATION_KEY]);
+    await reloadSnapshot();
   } catch {
     // 内核未就绪时为空快照。
   }
@@ -86,6 +99,8 @@ export function useSettings() {
   return {
     snapshot,
     loaded,
+    snapshotReady,
+    reloadSnapshot,
     get,
     set,
     setMany,

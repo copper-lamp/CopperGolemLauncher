@@ -1657,6 +1657,14 @@ fn publish_login_state_event(
     reason: Option<&str>,
     code: Option<LoginErrorCode>,
 ) {
+    if matches!(state, LoginState::Failed) {
+        use crate::services::telemetry::{try_report_error, ErrorCode};
+        match code {
+            Some(LoginErrorCode::Declined | LoginErrorCode::Expired | LoginErrorCode::InvalidCode) => {},
+            Some(LoginErrorCode::Network | LoginErrorCode::Timeout | LoginErrorCode::Proxy | LoginErrorCode::WebNetwork | LoginErrorCode::WebSsl) => try_report_error(ErrorCode::AccountLoginNetwork),
+            _ => try_report_error(ErrorCode::AccountLoginFailed),
+        }
+    }
     events.publish(
         "account.login.state",
         json!({ "state": state, "reason": reason, "code": code }),

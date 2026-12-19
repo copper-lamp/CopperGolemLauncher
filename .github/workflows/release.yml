@@ -65,9 +65,20 @@ jobs:
       - name: 构建附加模块 helper
         run: node scripts/stage-module-helper.mjs
 
+      - name: 校验生产遥测构建配置
+        if: vars.COPPER_POSTHOG_TELEMETRY_ENABLED == 'true'
+        shell: pwsh
+        env:
+          COPPER_POSTHOG_PROJECT_TOKEN: ${{ secrets.COPPER_POSTHOG_PROJECT_TOKEN }}
+        run: |
+          if ($env:COPPER_POSTHOG_PROJECT_TOKEN -cnotmatch '^phc_[A-Za-z0-9_-]+$') {
+            throw 'Production telemetry is enabled, but the PostHog project capture token is missing or invalid.'
+          }
+
       - name: 安装前端依赖并构建发布
         uses: tauri-apps/tauri-action@v0
         env:
+          COPPER_POSTHOG_PROJECT_TOKEN: ${{ vars.COPPER_POSTHOG_TELEMETRY_ENABLED == 'true' && secrets.COPPER_POSTHOG_PROJECT_TOKEN || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           # 注意：tauri-action@v0 没有 `path` 输入（会被忽略并告警），

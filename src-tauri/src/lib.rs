@@ -189,6 +189,8 @@ const DEFAULT_CONCURRENCY: usize = 3;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let boot = std::time::Instant::now();
+    let boot_wall = services::telemetry::wall_now();
     init_logging();
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -206,7 +208,7 @@ pub fn run() {
         .register_uri_scheme_protocol(registry::frontend::SCHEME, |app, request| {
             registry::frontend::serve_asset(&app, request)
         })
-        .setup(|app| {
+        .setup(move |app| {
             let runtime = tauri::async_runtime::handle().inner().clone();
 
             // 启动早期注入系统代理到环境变量，使只读 env 的下游（下载引擎等）一并走代理。
@@ -247,6 +249,7 @@ pub fn run() {
                 SettingsService::new(db.clone(), events.clone(), settings_defaults())
                     .map_err(|e| KernelError::startup("装载设置服务", e))?,
             );
+            services::telemetry::start(paths.data_dir().to_path_buf(), boot, boot_wall, settings.telemetry_policy(boot));
             // GitHub 统一加速：所有 GitHub 流量的候选链、测速与地区默认都由它决定。
             let github_proxy = Arc::new(GithubProxyService::new(
                 settings.clone(),
@@ -668,6 +671,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                services::telemetry::stop();
                 if let Some(native) = app.try_state::<registry::native_backend::NativeBackends>() {
                     native.shutdown();
                 }
