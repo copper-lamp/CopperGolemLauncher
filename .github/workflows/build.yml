@@ -10,7 +10,7 @@ name: build
 # 因此每个平台都需装两份依赖：根（@tauri-apps/cli）与 frontend/（Vue 工具链）。
 on:
   push:
-    branches: [main]
+    branches: [main, dev, develop]
   pull_request:
 
 jobs:
