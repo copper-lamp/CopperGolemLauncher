@@ -428,16 +428,14 @@ function goDownload() {
 
 <template>
   <CoPage :scroll="false" :width="isDesktop ? 'full' : 'default'">
+    <Teleport to="body">
+      <AndroidStorageNotice v-if="!loading && androidStorageStatus?.mode === 'legacy'" placement="home" />
+    </Teleport>
     <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
       <div
         :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"
         @scroll.passive="onHomeScroll"
       >
-        <AndroidStorageNotice
-          v-if="!loading && androidStorageStatus?.mode === 'legacy'"
-          class="home-page__storage-notice"
-          placement="home"
-        />
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
         <DefaultHome
           v-if="mode === 'default' && !loading"
@@ -571,7 +569,6 @@ function goDownload() {
 
 <style scoped>
 .home-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.home-page__storage-notice { flex-shrink: 0; margin-bottom: var(--copper-space-3); }
 .home-page__mode {
   position: absolute;
   right: max(var(--copper-space-4), var(--copper-safe-right));

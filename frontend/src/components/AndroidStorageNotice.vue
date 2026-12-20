@@ -28,7 +28,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <aside v-if="visible" class="storage-notice" :role="placement === 'home' ? 'status' : undefined">
+  <aside v-if="visible" class="storage-notice" :class="{ 'storage-notice--floating': placement === 'home' }" :role="placement === 'home' ? 'status' : undefined">
     <AlertTriangle class="storage-notice__icon" :size="20" aria-hidden="true" />
     <div class="storage-notice__body">
       <h2>{{ t("androidStorageNotice.title") }}</h2>
@@ -53,6 +53,18 @@ onMounted(() => {
   border-radius: var(--copper-radius-card);
   background: var(--copper-surface);
   box-shadow: var(--copper-shadow-card);
+}
+.storage-notice--floating {
+  position: fixed;
+  z-index: 25;
+  inset-block-start: calc(var(--copper-safe-top) + var(--copper-titlebar-h) + var(--copper-space-2));
+  inset-inline-start: max(var(--copper-safe-left), var(--copper-space-3));
+  inset-inline-end: max(var(--copper-safe-right), var(--copper-space-3));
+  width: auto;
+  max-width: 840px;
+  max-height: calc(100dvh - var(--copper-safe-top) - var(--copper-titlebar-h) - var(--copper-safe-bottom) - var(--copper-space-3));
+  margin-inline: auto;
+  overflow-y: auto;
 }
 .storage-notice__icon { flex: none; color: var(--copper-warning); }
 .storage-notice__body { flex: 1 1 220px; min-width: 0; display: grid; gap: var(--copper-space-1); }
