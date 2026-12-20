@@ -26,8 +26,8 @@ import LoadingScreen from "./components/LoadingScreen.vue";
 import UpdateDialog from "./components/update/UpdateDialog.vue";
 import DiagnosticOverlay from "./components/DiagnosticOverlay.vue";
 import ErrorTipsHost from "./components/ErrorTipsHost.vue";
+import AndroidStorageMigrationHost from "./components/AndroidStorageMigrationHost.vue";
 import GlobalImportHost from "./components/GlobalImportHost.vue";
-import OnboardingHost from './components/onboarding/OnboardingHost.vue';
 import GamePrerequisitesHost from "./components/GamePrerequisitesHost.vue";
 import UsageAnalyticsNotice from "./components/UsageAnalyticsNotice.vue";
 import { useUsageAnalyticsPrivacy } from "./composables/useUsageAnalyticsPrivacy";
@@ -80,9 +80,9 @@ const fullscreen = useWindowMaximized(isMobile, "fullscreen");
   <!-- 启动诊断面板：覆盖在最上层，引导失败时自动出现 -->
   <DiagnosticOverlay />
   <ErrorTipsHost />
+  <AndroidStorageMigrationHost />
   <GlobalImportHost />
   <UsageAnalyticsNotice v-if="isKernelReady && noticePending && !onPrivacySettings" />
-  <OnboardingHost v-if="isKernelReady && !isAndroid && !noticePending" />
 </template>
 
 <style scoped>

@@ -39,5 +39,5 @@ export function openDiagnosticOnFailure(): void {
  */
 export function hasBootFailure(): boolean {
   const { steps } = useBootDiagnostics();
-  return steps.value.some((step) => step.state === "failed" || step.state === "timeout");
+  return steps.value.some((step) => step.id !== "addons" && (step.state === "failed" || step.state === "timeout"));
 }

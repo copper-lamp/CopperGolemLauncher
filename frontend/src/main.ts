@@ -37,6 +37,7 @@ import { markKernelReady } from "./composables/useKernelReady";
 import { initGameSession } from "./composables/useGameSession";
 import { loadAddonFrontends } from "./modules/addonRuntime";
 import { invoke } from "@tauri-apps/api/core";
+import { androidStorageMigration } from "./api/androidStorageMigration";
 import {
   beginStep,
   endStep,
@@ -180,9 +181,17 @@ app.mount("#app");
 logBoot("info", "加载界面已挂载，开始装配内核能力");
 await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+const storageOwnsStartup = /Android/i.test(navigator.userAgent) && await waitForIpcBridge(IPC_BRIDGE_TIMEOUT_MS)
+  ? await androidStorageMigration("status").then((value) => value.maintenance === true || value.startupBlocked === true).catch(() => false)
+  : false;
+
+if (storageOwnsStartup) {
+  logBoot("info", "Android storage maintenance or recovery owns this startup");
+  markKernelReady();
+} else {
 // Addons load after the core is visible; pending ESM is observed, never cancelled.
 beginStep("addons", "boot.error.step.addons");
-const addonTimer = window.setTimeout(() => timeoutStep("addons", 3000), 3000);
+const addonTimer = window.setTimeout(() => logBoot("warn", "Add-on frontends are still loading"), 3000);
 const addonError = (error: unknown) => {
   failStep("addons", error);
   logBoot("warn", "Addon frontend bootstrap failed: " + String(error));
@@ -245,3 +254,4 @@ watch(
   },
   { immediate: true, deep: true },
 );
+}

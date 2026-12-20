@@ -133,6 +133,7 @@ pub fn minecraft_connect_uri(address: &str, port: u16) -> Result<String, KernelE
 #[cfg(target_os = "android")]
 fn launch_host_prepare(
     instance: &str,
+    instance_dir: Option<&std::path::Path>,
     activation_uri: Option<&str>,
     native_mods: bool,
 ) -> Result<(), KernelError> {
@@ -150,6 +151,8 @@ fn launch_host_prepare(
         .map(|raw| env.new_string(raw))
         .transpose()
         .map_err(|error| KernelError::Config(format!("创建 Android 快速进入参数失败: {error}")))?;
+    let directory = instance_dir.map(|dir| env.new_string(dir.to_string_lossy())).transpose()
+        .map_err(|error| KernelError::Config(format!("创建 Android 实例目录参数失败: {error}")))?;
     let null_uri = JObject::null();
     let args = vec![
         JValue::Object(&value),
@@ -158,8 +161,9 @@ fn launch_host_prepare(
             None => JValue::Object(&null_uri),
         },
         JValue::Bool(u8::from(native_mods)),
+        directory.as_ref().map_or(JValue::Object(&null_uri), |dir| JValue::Object(dir)),
     ];
-    env.call_static_method(bridge, "prepare", "(Ljava/lang/String;Ljava/lang/String;Z)V", &args)
+    env.call_static_method(bridge, "prepare", "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V", &args)
         .map_err(|error| KernelError::Config(format!("请求 Android 启动界面失败: {error}")))?;
     Ok(())
 }
@@ -272,7 +276,7 @@ pub fn request_prepare(
     package_name: &str,
     version_name: &str,
 ) -> Result<(), KernelError> {
-    request_prepare_with_activation(events, instance, package_name, version_name, None, true)
+    request_prepare_with_activation(events, instance, package_name, version_name, None, true, None)
 }
 
 /// 请求 Java 宿主启动实例，并可附带一条 Bedrock 激活 URI（快速进入世界或服务器）。
@@ -289,6 +293,7 @@ pub fn request_prepare_with_activation(
     version_name: &str,
     activation_uri: Option<&str>,
     native_mods: bool,
+    instance_dir: Option<&std::path::Path>,
 ) -> Result<(), KernelError> {
     if instance.is_empty() || package_name.is_empty() {
         return Err(KernelError::InvalidArgument("Android 游戏启动参数为空".into()));
@@ -304,7 +309,9 @@ pub fn request_prepare_with_activation(
         }
     }
     #[cfg(target_os = "android")]
-    launch_host_prepare(instance, activation_uri, native_mods)?;
+    launch_host_prepare(instance, instance_dir, activation_uri, native_mods)?;
+    #[cfg(not(target_os = "android"))]
+    let _ = instance_dir;
 
     events.publish(
         PREPARE_EVENT,

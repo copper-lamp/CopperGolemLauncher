@@ -11,7 +11,7 @@ export function acquireModal(id: string, priority = 0): () => void {
   return () => { if (released) return; released = true; entries.value = entries.value.filter(entry => entry.id !== id); };
 }
 export function isModalActive(id: string): boolean { return activeModalId.value === id; }
-/** Capture-phase focus boundary also excludes unrelated Teleports while onboarding is mandatory. */
+/** Capture-phase focus boundary excludes unrelated Teleports while a modal is active. */
 export function guardModalFocus(id: string, panel: () => HTMLElement | null, dismiss?: () => void): () => void {
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   function focusInside() { if (isModalActive(id)) panel()?.focus(); }

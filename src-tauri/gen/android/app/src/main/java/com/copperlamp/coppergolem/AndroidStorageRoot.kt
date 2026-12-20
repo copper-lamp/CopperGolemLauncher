@@ -47,10 +47,17 @@ object AndroidStorageRoot {
         }
     }
 
-    /** 读取提示；没有提示或内容不是绝对路径时返回 null（调用方回退内部根）。 */
-    fun externalRoot(context: Context): File? {
-        val raw = runCatching { hintFile(context).readText() }.getOrNull()?.trim().orEmpty()
-        if (raw.isEmpty() || !raw.startsWith("/")) return null
+    fun acquireGameWriter(context: Context): Boolean {
+        System.loadLibrary("copper_core_lib")
+        return nativeAcquireGameWriter(context.dataDir.absolutePath)
+    }
+
+    @JvmStatic private external fun nativeAcquireGameWriter(dataDir: String): Boolean
+
+    /** The kernel publishes this only after opening the selected data root. */
+    fun activeRoot(context: Context): File {
+        val raw = File(bridgeDir(context), "active-root").readText().trim()
+        require(raw.startsWith("/")) { "未找到已确认的安卓数据目录" }
         return File(raw)
     }
 }

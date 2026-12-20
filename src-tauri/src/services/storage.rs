@@ -56,112 +56,89 @@ fn copy_tree(source:&Path,target:&Path)->Result<(),KernelError>{
     else if meta.is_file(){std::fs::copy(source,target)?;std::fs::OpenOptions::new().write(true).open(target)?.sync_all()?;if digest(source)?!=digest(target)?{return Err(error(format!("复制校验失败: {}",source.display())));}}
     else{return Err(error("迁移不支持设备或特殊文件"));}Ok(())
 }
-/// 安卓数据根提示文件名。
-const ANDROID_ROOT_HINT: &str = "copper-storage-root.txt";
-
-/// 迁移完成标记：外部根写成功后才落，用来区分「已搬完」与「搬到一半」。
-const ANDROID_ROOT_DONE: &str = ".cgl-storage-move.done";
-
-/// 读取安卓外部根提示。
-///
-/// 提示文件由 Kotlin 写在内部存储的 `<dataDir>/copper-storage-root.txt`（见
-/// `AndroidStorageRoot.kt`）。这里只做**防御性校验**：必须是绝对路径、不含上级
-/// 跳转、不是符号链接、且确实可写——校验不过就当作没有提示，回退内部根。
+/// The Android host reports an available volume, not the active data root.
 #[cfg(target_os = "android")]
-pub fn android_external_root(locator: &Path) -> Option<std::path::PathBuf> {
-    // locator = <root>/bootstrap，提示文件在它的祖父目录（<dataDir>）下。
-    let data_dir = locator.parent()?.parent()?;
-    let raw = std::fs::read_to_string(data_dir.join(ANDROID_ROOT_HINT)).ok()?;
-    let raw = raw.trim();
-    if raw.is_empty() { return None; }
-    let path = path(raw).ok()?;
-    reject_links(&path).ok()?;
-    if ensure_writable_dir(&path, "安卓外部数据目录").is_err() {
-        log::warn!("[storage] 外部数据目录不可写，回退内部存储: {}", path.display());
-        return None;
-    }
-    Some(path)
+pub fn android_external_root(internal: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(internal.join("copper-storage-root.txt")).ok()?;
+    let candidate = path(&raw).ok()?;
+    if !candidate.is_dir() { return None; }
+    Some(candidate)
 }
 
-#[cfg(not(target_os = "android"))]
-#[allow(dead_code)]
-pub fn android_external_root(_locator: &Path) -> Option<std::path::PathBuf> { None }
-
-/// 把内部存储的旧数据一次性搬到安卓外部根（用户选择「直接移动，不保留内部副本」）。
-///
-/// 流程：内部 `data/` → `<target>/.cgl-migrating/data`（[`copy_tree`] 逐文件校验
-/// SHA-256）→ 同卷 `rename` 逐个启用 → 写完成标记 → 删除内部旧数据。
-/// 任何一步失败都保留内部数据并清理半成品，启动照常在内部根继续。
-///
-/// 只搬 `data`（用户数据与实例）；`cache` 是可再生成的派生物，直接丢弃。
-#[cfg(target_os = "android")]
-pub fn adopt_android_root(legacy: &Path, target: &Path) {
-    let done = target.join(ANDROID_ROOT_DONE);
-    if done.is_file() {
-        // 上次已搬完，只是删除内部副本时中断了：补删即可。
-        if let Ok(entries) = std::fs::read_dir(legacy) {
-            for entry in entries.flatten() {
-                // Pending launcher updates live here independently of game data migration.
-                if entry.file_name() == "copper-update-packages" { continue; }
-                let _ = remove_entry(&entry.path());
-            }
-        }
-        return;
-    }
-    if !legacy.join("data").is_dir() {
-        // 全新安装：没有历史数据可搬，标记直接算完成。
-        let _ = std::fs::write(&done, b"");
-        return;
-    }
-    let staging = target.join(".cgl-migrating");
-    let _ = std::fs::remove_dir_all(&staging);
-    let result = (|| -> Result<(), KernelError> {
-        ensure_writable_dir(&staging, "安卓存储迁移暂存")?;
-        copy_tree(&legacy.join("data"), &staging.join("data"))?;
-        write_marker(&staging, "android-root-move")?;
-        // 同卷 rename：这里不会跨文件系统，逐个顶层条目原子启用。
-        for entry in std::fs::read_dir(&staging)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let from = entry.path();
-            let to = target.join(&name);
-            if to.exists() {
-                return Err(error(format!("迁移目标已存在同名条目: {}", to.display())));
-            }
-            std::fs::rename(&from, &to)?;
-        }
-        std::fs::write(&done, b"")?;
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    match result {
-        Ok(()) => {
-            log::info!("[storage] 安卓数据根已迁移到 {}", target.display());
-            // 用户选择「不保留内部副本」：搬完即删，失败只记日志。
-            if let Ok(entries) = std::fs::read_dir(legacy) {
-                for entry in entries.flatten() {
-                    // Pending launcher updates live here independently of game data migration.
-                    if entry.file_name() == "copper-update-packages" { continue; }
-                    if let Err(e) = remove_entry(&entry.path()) {
-                        log::warn!("[storage] 清理内部旧数据失败 {}: {e}", entry.path().display());
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("[storage] 安卓数据根迁移失败，继续使用内部存储: {e}");
-        }
+#[cfg(any(target_os = "android", test))]
+fn android_existing_data(root: &Path) -> Result<bool, KernelError> {
+    match std::fs::read_dir(root.join("data")) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 
-#[cfg(not(target_os = "android"))]
-#[allow(dead_code)]
-pub fn adopt_android_root(_legacy: &Path, _target: &Path) {}
+/// No copies, recursive scans, or deletions on Android startup.
+#[cfg(any(target_os = "android", test))]
+fn select_android_root(legacy: &Path, external: Option<&Path>, committed: Option<&Path>) -> Result<PathBuf, KernelError> {
+    let has_db = |root: &Path| -> Result<bool, KernelError> {
+        match std::fs::metadata(root.join("data/copper.db")) {
+            Ok(meta) => Ok(meta.is_file() && meta.len() > 0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    };
+    if let Some(root) = committed {
+        if !has_db(root)? { return Err(error("已使用的安卓数据根不可用；拒绝创建替代数据库")); }
+        return Ok(root.to_owned());
+    }
+    let external = external.filter(|root| *root != legacy);
+    let internal_data = android_existing_data(legacy)?;
+    let external_data = external.map(android_existing_data).transpose()?.unwrap_or(false);
+    let root = match (internal_data, external_data, external) {
+        (true, true, _) => return Err(error("内部和外部均有旧数据；已保留两份，需先恢复数据根")),
+        (true, false, _) => legacy,
+        (false, true, Some(root)) => root,
+        (false, false, Some(root)) if root.join(".cgl-storage-move.done").exists() =>
+            return Err(error("发现旧迁移记录，但没有可用数据库；已停止初始化")),
+        (false, false, _) => return Ok(legacy.to_owned()),
+        _ => return Err(error("无法解析安卓数据目录")),
+    };
+    if !has_db(root)? { return Err(error("发现安卓旧数据，但数据库缺失；已停止初始化")); }
+    Ok(root.to_owned())
+}
 
 #[cfg(target_os = "android")]
-fn remove_entry(path: &Path) -> std::io::Result<()> {
-    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+pub fn android_boot_root(internal: &Path, legacy: &Path, locator: &Path) -> Result<PathBuf, KernelError> {
+    let external = android_external_root(internal);
+    if let Some(root) = super::android_migration::boot_root(legacy, external.as_deref())? {
+        return Ok(root);
+    }
+    let bridge = internal.join("copper-android-bridge");
+    let committed = match std::fs::read_to_string(bridge.join("active-root")) {
+        Ok(raw) => Some(path(&raw)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let previous = if committed.is_none() && locator.join("storage-locator.sqlite").is_file() {
+        let conn = rusqlite::Connection::open_with_flags(locator.join("storage-locator.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        get(&conn, "active")?.as_deref().map(path).transpose()?
+    } else { None };
+    select_android_root(legacy, android_external_root(internal).as_deref(), committed.as_deref().or(previous.as_deref()))
 }
+
+#[cfg(target_os = "android")]
+pub fn publish_android_active_root(paths: &Paths) -> Result<(), KernelError> {
+    use std::io::Write;
+    let bridge = paths.android_bridge_dir();
+    std::fs::create_dir_all(bridge)?;
+    let target = bridge.join("active-root");
+    let value = paths.launcher_root().to_str().ok_or_else(|| error("安卓数据路径不是 UTF-8"))?;
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(value) { return Ok(()); }
+    let mut temp = tempfile::NamedTempFile::new_in(bridge)?;
+    temp.write_all(value.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(target).map_err(|e| e.error)?;
+    std::fs::File::open(bridge)?.sync_all()?;
+    Ok(())
+}
+
 /// Called before Paths::prepare and before opening the application database.
 pub fn bootstrap(locator:&Path,default:&Path,_legacy:&Path,env:Option<PathBuf>)->Result<PathBuf,KernelError>{
     // Development overrides must work even if the platform app-data locator is read-only.
@@ -263,6 +240,7 @@ pub fn preview(paths:&Paths,settings:&super::settings::SettingsService,request:&
     Ok(serde_json::json!({"source":p.source,"launcherRoot":p.target,"gameRoot":p.game_root,"restartRequired":true,"preservesSource":true,"requiresLauncherRelocationForGame":false}))
 }
 fn plan(paths:&Paths,settings:&super::settings::SettingsService,r:&StorageRequest)->Result<Plan,KernelError>{
+    if cfg!(target_os = "android") { return Err(error("安卓请使用设置中的交互式数据迁移；不支持重启时自动搬迁")); }
     let target=r.launcher_root.as_deref().map(path).transpose()?.unwrap_or_else(||paths.launcher_root().clone());
     if target!=*paths.launcher_root(){return Err(error("当前版本不支持更改启动器数据目录，请使用默认位置"));}
     let game=r.game_root.as_deref().map(path).transpose()?;
@@ -280,6 +258,43 @@ pub fn apply(paths:&Paths,settings:&super::settings::SettingsService,r:&StorageR
 pub fn cancel(paths:&Paths)->Result<(),KernelError>{let c=db(paths.locator_dir())?;c.execute("DELETE FROM locator WHERE key IN ('pending','lastError')",[])?;Ok(())}
 #[cfg(test)]
 mod tests{
+ #[test]
+ fn android_boot_keeps_existing_internal_root_without_copying() {
+     let tmp = tempfile::tempdir().unwrap();
+     let internal = tmp.path().join("internal");
+     let external = tmp.path().join("external");
+     std::fs::create_dir_all(internal.join("data")).unwrap();
+     std::fs::write(internal.join("data/copper.db"), b"existing").unwrap();
+     std::fs::create_dir_all(&external).unwrap();
+     assert_eq!(select_android_root(&internal, Some(&external), None).unwrap(), internal);
+     assert!(!external.join("data").exists());
+     assert_eq!(std::fs::read(internal.join("data/copper.db")).unwrap(), b"existing");
+ }
+
+ #[test]
+ fn android_boot_does_not_guess_when_two_roots_exist() {
+     let tmp = tempfile::tempdir().unwrap();
+     let internal = tmp.path().join("internal");
+     let external = tmp.path().join("external");
+     for root in [&internal, &external] {
+         std::fs::create_dir_all(root.join("data")).unwrap();
+         std::fs::write(root.join("data/copper.db"), b"existing").unwrap();
+     }
+     std::fs::write(external.join(".cgl-storage-move.done"), b"").unwrap();
+     assert!(select_android_root(&internal, Some(&external), None).is_err());
+     assert!(internal.join("data/copper.db").is_file());
+     assert!(external.join("data/copper.db").is_file());
+ }
+
+ #[test]
+ fn android_boot_never_falls_back_from_missing_committed_root() {
+     let tmp = tempfile::tempdir().unwrap();
+     let internal = tmp.path().join("internal");
+     let external = tmp.path().join("offline");
+     assert!(select_android_root(&internal, None, Some(&external)).is_err());
+     assert!(!internal.exists());
+ }
+
  use super::*;
  fn root()->PathBuf{std::env::temp_dir().join(format!("storage-test-{}",uuid::Uuid::new_v4()))}
  #[test] fn bootstrap_uses_default_and_env_wins(){let r=root();let legacy=r.join("legacy");std::fs::create_dir_all(legacy.join("data")).unwrap();std::fs::write(legacy.join("data/copper.db"),b"legacy").unwrap();
@@ -291,4 +306,39 @@ mod tests{
 
  #[test] fn launcher_root_changes_are_rejected_but_game_root_is_allowed(){let r=root();let paths=Paths::with_root(r.join("launcher"));let db=std::sync::Arc::new(super::super::database::DatabaseService::open(paths.db_file()).unwrap());db.migrate_scope("core",super::super::database::CORE_MIGRATIONS).unwrap();let settings=super::super::settings::SettingsService::new(db,std::sync::Arc::new(crate::registry::events::EventBus::new()),std::collections::HashMap::new()).unwrap();let requested=r.join("other-launcher");let err=plan(&paths,&settings,&StorageRequest{launcher_root:Some(requested.to_string_lossy().into_owned()),game_root:None}).unwrap_err();assert!(matches!(err,KernelError::Config(ref message) if message=="当前版本不支持更改启动器数据目录，请使用默认位置"));let game=r.join("game");let p=plan(&paths,&settings,&StorageRequest{launcher_root:None,game_root:Some(game.to_string_lossy().into_owned())}).unwrap();assert_eq!(p.target,paths.launcher_root().clone());assert_eq!(p.game_root,Some(game));drop(settings);std::fs::remove_dir_all(r).unwrap();}
  #[test] fn saf_and_relative_paths_are_rejected(){assert!(path("content://documents/tree/1").is_err());assert!(path("relative/folder").is_err());}
+}
+
+#[cfg(target_os = "android")]
+pub fn android_writer_lock(internal: &Path, exclusive: bool) -> Result<std::fs::File, KernelError> {
+    use std::os::fd::AsRawFd;
+    let bridge = internal.join("copper-android-bridge");
+    std::fs::create_dir_all(&bridge)?;
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(bridge.join("storage-writers.lock"))?;
+    // SAFETY: the descriptor remains valid while the returned File owns the lock.
+    let mode = if exclusive { libc::LOCK_EX } else { libc::LOCK_SH };
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(error("游戏或其他进程仍在使用数据，请先完全退出游戏再继续迁移"));
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "android")]
+static GAME_WRITER: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_copperlamp_coppergolem_AndroidStorageRoot_nativeAcquireGameWriter(
+    mut env: jni::JNIEnv, _class: jni::objects::JClass, dir: jni::objects::JString,
+) -> jni::sys::jboolean {
+    let Ok(dir) = env.get_string(&dir) else { return 0; };
+    let dir = PathBuf::from(String::from(dir));
+    if GAME_WRITER.get().is_some() { return 1; }
+    let Ok(lock) = android_writer_lock(&dir, false) else { return 0; };
+    if !matches!(super::android_migration::needs_exclusive_boot(&dir.join("files")), Ok(false)) {
+        return 0;
+    }
+    // The lock spans the entire game process, including native shutdown.
+    let _ = GAME_WRITER.set(lock);
+    1
 }

@@ -223,21 +223,35 @@ pub fn run() {
             //
             // `prepare` 会建目录并做写探针：目录"存在但不可写"是此前最难定位的
             // 一类启动失败（裸 `os error 5`，不带路径），现在会带着目录名报出。
-            let mut resolved = Paths::resolve(app.handle())
-                .map_err(|e| KernelError::startup("解析数据目录", e))?;
-            resolved
-                .prepare()
-                .map_err(|e| KernelError::startup("准备数据目录", e))?;
-            // 目录就绪后立刻挂文件日志，让后续每一步初始化都有落盘现场。
-            attach_file_sink(resolved.logs_dir());
-            let paths = Arc::new(resolved);
-            // 装载后端需要数据目录来落模块私有存储；KernelContext 会另行接管一份引用。
-
-            let db = Arc::new(DatabaseService::open(paths.db_file()).map_err(|e| {
-                KernelError::startup(format!("打开数据库 {}", paths.db_file().display()), e)
-            })?);
-            db.migrate_scope("core", CORE_MIGRATIONS)
-                .map_err(|e| KernelError::startup("执行内核 schema 迁移", e))?;
+            #[cfg(target_os = "android")]
+            if commands::storage::prepare_android_storage(app)? { return Ok(()); }
+            log::info!("[boot] resolving storage root");
+            let opened = (|| -> Result<_, KernelError> {
+                let mut resolved = Paths::resolve(app.handle())
+                    .map_err(|e| KernelError::startup("解析数据目录", e))?;
+                resolved.prepare().map_err(|e| KernelError::startup("准备数据目录", e))?;
+                log::info!("[boot] storage root selected: {}", resolved.launcher_root().display());
+                attach_file_sink(resolved.logs_dir());
+                let paths = Arc::new(resolved);
+                let db = Arc::new(DatabaseService::open(paths.db_file()).map_err(|e| {
+                    KernelError::startup(format!("打开数据库 {}", paths.db_file().display()), e)
+                })?);
+                db.migrate_scope("core", CORE_MIGRATIONS)
+                    .map_err(|e| KernelError::startup("执行内核 schema 迁移", e))?;
+                Ok((paths, db))
+            })();
+            let (paths, db) = match opened {
+                Ok(opened) => opened,
+                #[cfg(target_os = "android")]
+                Err(error) => {
+                    log::error!("[boot] Android storage recovery required: {error}");
+                    app.manage(commands::storage::AndroidStorageRecovery(error.to_string()));
+                    return Ok(());
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(error) => return Err(error.into()),
+            };
+            log::info!("[boot] launcher database ready");
 
             // 平台后端：按当前平台装配（凭证存储等），供各服务注入。
             let backends = Arc::new(platform::Backends::assemble());
@@ -403,6 +417,18 @@ pub fn run() {
                 kernel.paths().data_dir().join("host"),
                 kernel.paths().modules_dir().to_path_buf(),
             ));
+            #[cfg(target_os = "android")]
+            if std::env::var_os("COPPER_DATA_DIR").is_none() {
+                #[cfg(debug_assertions)]
+                let record_root = dev_module_deploy::root(app.handle()).is_none();
+                #[cfg(not(debug_assertions))]
+                let record_root = true;
+                if record_root {
+                    services::storage::publish_android_active_root(kernel.paths())
+                        .map_err(|e| KernelError::startup("确认安卓数据目录", e))?;
+                    commands::storage::mark_android_storage_ready(app.handle(), &kernel);
+                }
+            }
             app.manage(kernel);
             modules::recover_jobs(app.state::<KernelContext>().inner());
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
@@ -434,6 +460,7 @@ pub fn run() {
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
+            commands::storage::android_storage_migration,
             commands::logs::read_launcher_log,
             commands::storage::storage_preview,
             commands::storage::storage_apply,

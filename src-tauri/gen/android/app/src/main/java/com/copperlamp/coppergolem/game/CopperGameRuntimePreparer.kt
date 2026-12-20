@@ -90,6 +90,7 @@ object CopperGameRuntimePreparer {
             )
         }
         launchIntent.putExtra(CopperGameInstance.EXTRA_INSTANCE, game.name)
+        launchIntent.putExtra(CopperGameInstance.EXTRA_INSTANCE_DIR, game.root.absolutePath)
         // 只带提示值：权威版本号由宿主从实例 APK 读取，
         // Intent 里的版本号来自深链，不可信（见 CopperGameInstance.fromIntent）。
         launchIntent.putExtra(CopperGameInstance.EXTRA_VERSION_HINT, game.versionCode)

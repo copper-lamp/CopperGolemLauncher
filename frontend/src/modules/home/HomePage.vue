@@ -20,6 +20,7 @@ import { showToast } from "../../composables/useToast";
 import { useSettings } from "../../composables/useSettings";
 import { useAccount } from "../../composables/useAccount";
 import { usePlatform } from "../../composables/usePlatform";
+import { useAndroidStorageMigration } from "../../composables/useAndroidStorageMigration";
 import {
   beginLaunch,
   endSession,
@@ -78,6 +79,8 @@ const mode = ref<HomeMode>(
 const versions = ref<VersionView[]>([]);
 const selectedName = ref("");
 const loading = ref(true);
+const { setHomeReady } = useAndroidStorageMigration();
+watch([isAndroid, loading], ([android, pending]) => setHomeReady(android && !pending), { flush: "post" });
 // 只取账户名给欢迎语做称呼；未登录横幅已按产品要求彻底移除。
 const { account } = useAccount();
 
@@ -287,6 +290,7 @@ function onHomeScroll() {
 let unlisten: Array<() => void> = [];
 
 onUnmounted(() => {
+  setHomeReady(false);
   window.clearTimeout(scrollIdle);
   unlisten.forEach((u) => u());
   unlisten = [];

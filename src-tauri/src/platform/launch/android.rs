@@ -56,6 +56,7 @@ impl LaunchBackend for AndroidLauncher {
             android.version_name.as_str(),
             activation.as_deref(),
             native_mods,
+            Some(dir),
         )?;
         // 启动请求已交给 Java 宿主，无需广播进程运行状态。
         //
