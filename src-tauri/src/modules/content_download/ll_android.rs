@@ -1610,34 +1610,55 @@ pub struct ModArchiveInfo {
     pub minecraft_versions: Vec<String>,
 }
 
-/// 解包并校验归档结构，返回可安装的模组元信息。
-///
-/// `work` 必须是调用方独占的临时目录；本函数只在其中解包，不触碰实例目录。
-/// 返回的错误码是稳定字符串，供导入事务映射成前端可翻译的失败原因。
-pub fn inspect_mod_archive(archive: &Path, work: &Path) -> Result<ModArchiveInfo, (&'static str, String)> {
-    if work.exists() {
-        std::fs::remove_dir_all(work)
-            .map_err(|e| ("publish_failed", format!("清理预检目录失败：{e}")))?;
-    }
-    std::fs::create_dir_all(work)
-        .map_err(|e| ("publish_failed", format!("创建预检目录失败：{e}")))?;
+/// Preview only the manifest and entry names; extraction stays in the installer.
+pub fn inspect_mod_archive(archive: &Path) -> Result<ModArchiveInfo, (&'static str, String)> {
+    use std::io::Read;
     let file = std::fs::File::open(archive)
         .map_err(|e| ("read_failed", format!("打开归档失败：{e}")))?;
-    extract_archive(file, work).map_err(|(code, message)| {
-        (if code == ERR_LLA_BAD_ARCHIVE { "invalid_archive" } else { "publish_failed" }, message)
-    })?;
-    let root = root_for_inspection(work)?;
-    let raw = std::fs::read(root.join(MANIFEST_FILE))
-        .map_err(|_| ("missing_manifest", "归档内找不到 manifest.json".to_string()))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| ("invalid_archive", format!("归档不是有效 ZIP：{e}")))?;
+    let mut manifests = Vec::new();
+    let mut so_files = Vec::new();
+    for name in zip.file_names().filter(|name| !name.ends_with('/')) {
+        let normalized = name.replace('\\', "/");
+        if normalized.starts_with('/') { continue; }
+        let Some(path) = sanitize_relative(&normalized) else { continue };
+        if path.rsplit('/').next() == Some(MANIFEST_FILE) && !path.split('/').any(|part| part == "__MACOSX") {
+            manifests.push((path, name.to_owned()));
+        } else if path.to_ascii_lowercase().ends_with(".so") {
+            so_files.push(path);
+        }
+    }
+    manifests.sort_unstable();
+    let mut roots: Vec<(&str, &str)> = Vec::new();
+    for (path, name) in &manifests {
+        let root = path.strip_suffix(MANIFEST_FILE).unwrap();
+        if !roots.iter().any(|(parent, _)| root.starts_with(parent)) {
+            roots.push((root, name));
+        }
+    }
+    let (root, name) = match roots.as_slice() {
+        [only] => *only,
+        [] => return Err(("missing_manifest", "归档内找不到 manifest.json".into())),
+        _ => return Err(("multiple_modules", "归档内存在多个模组目录，无法确定安装哪一个".into())),
+    };
+    let manifest_entry = zip.by_name(name)
+        .map_err(|e| ("invalid_manifest", format!("读取 manifest.json 失败：{e}")))?;
+    let mut raw = Vec::new();
+    const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
+    manifest_entry.take(MAX_MANIFEST + 1).read_to_end(&mut raw)
+        .map_err(|e| ("invalid_manifest", format!("读取 manifest.json 失败：{e}")))?;
+    if raw.len() as u64 > MAX_MANIFEST {
+        return Err(("invalid_manifest", "manifest.json 超过体积限制".into()));
+    }
     let manifest: Value = serde_json::from_slice(&raw)
         .map_err(|e| ("invalid_manifest", format!("manifest.json 解析失败：{e}")))?;
     if !manifest.is_object() {
         return Err(("invalid_manifest", "manifest.json 必须是 JSON 对象".into()));
     }
-    let so_files = collect_so_files(&root);
-    if so_files.is_empty() {
-        return Err(("missing_entry", "模组内没有任何 .so 入口".to_string()));
-    }
+    let mut so_files: Vec<_> = so_files.iter().filter_map(|path| path.strip_prefix(root).map(str::to_owned)).collect();
+    so_files.sort_unstable();
+    so_files.dedup();
     let entry = resolve_entry(&manifest, &so_files)
         .ok_or(("missing_entry", "无法确定唯一 .so 入口".to_string()))?;
     let text = |key: &str| {
@@ -1669,23 +1690,6 @@ pub fn inspect_mod_archive(archive: &Path, work: &Path) -> Result<ModArchiveInfo
         manifest_type: text("type"),
         minecraft_versions,
     })
-}
-
-/// 预检用的模组根定位：把「缺清单 / 多模组」区分为独立失败码。
-fn root_for_inspection(root: &Path) -> Result<PathBuf, (&'static str, String)> {
-    if root.join(MANIFEST_FILE).is_file() {
-        return Ok(root.to_path_buf());
-    }
-    let mut candidates = Vec::new();
-    collect_mod_roots(root, &mut candidates);
-    match candidates.len() {
-        1 => Ok(candidates.remove(0)),
-        0 => Err(("missing_manifest", "归档内找不到 manifest.json".to_string())),
-        _ => Err((
-            "multiple_modules",
-            "归档内存在多个模组目录，无法确定安装哪一个".to_string(),
-        )),
-    }
 }
 
 /// 安装归档或裸 .so，将有效的模组根直接落到 `target_dir`。
@@ -2327,7 +2331,7 @@ mod tests {
         let manifest = r#"{"type":"mcmod","name":"ChickPet","author":"someone","version":"1.0.0","entry":"libchick.so","minecraft_versions":["1.21.*"]}"#;
         let archive = write_levipack(&base, manifest, &[("libchick.so", b"\x7fELF")]);
 
-        let info = inspect_mod_archive(&archive, &base.join("inspect")).expect("预检应通过");
+        let info = inspect_mod_archive(&archive).expect("预检应通过");
         assert_eq!(info.name, "ChickPet");
         assert_eq!(info.entry, "libchick.so");
         assert_eq!(info.manifest_type, "mcmod");

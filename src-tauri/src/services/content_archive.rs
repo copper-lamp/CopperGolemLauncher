@@ -110,9 +110,13 @@ pub(crate) fn shader_pack_layout(archive: &Path) -> bool {
     let Ok(mut zip) = zip::ZipArchive::new(file) else {
         return false;
     };
+    shader_index_layout(&mut zip)
+}
+
+pub(crate) fn shader_index_layout(zip: &mut zip::ZipArchive<std::fs::File>) -> bool {
     let mut files: Vec<String> = Vec::new();
     for index in 0..zip.len() {
-        let Ok(entry) = zip.by_index(index) else {
+        let Ok(entry) = zip.by_index_raw(index) else {
             return false;
         };
         if entry.is_dir() || entry.size() == 0 {

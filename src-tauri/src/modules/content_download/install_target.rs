@@ -512,7 +512,7 @@ pub(super) fn install_staged_with_receipts(
         sha256: sha256.clone(),
     });
     let extracted = match verified {
-        Some((file, _)) => extract_archive_file(file, &extract_root),
+        Some((file, _)) => extract_archive_file(file, &extract_root, false),
         None => extract_archive(archive, &extract_root),
     };
     let outcome = extracted.and_then(|extracted| {
@@ -527,7 +527,7 @@ pub(super) fn install_staged_with_receipts(
             let template = read_manifest(&root).as_ref().is_some_and(has_template_module);
             place_world_content(&root, template, roots, dir_name_hint, true)?
         } else if ext == ExtKind::Addon {
-            return place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, true, remote.as_ref());
+            return place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, true, remote.as_ref(), None);
         } else {
             dispatch(extracted, ext, content_type, roots, dir_name_hint, true)?
         };
@@ -552,13 +552,22 @@ fn record_landed_source(path: &Path, remote: &super::RemoteSource) {
 }
 
 /// Import commit: explicit replacement, and worlds always receive a fresh directory.
-pub fn install_confirmed(archive: &Path, ext: ExtKind, roots: &ContentRoots, hint: &str, replace: bool) -> Result<PathBuf, KernelError> {
+pub fn install_confirmed(archive: &Path, ext: ExtKind, roots: &ContentRoots, hint: &str, replace: bool, pack_roots: Option<&[PathBuf]>) -> Result<PathBuf, KernelError> {
     let _lock = INSTALL_LOCK.lock();
     let _process_lock = transaction::lock(&roots.com_mojang.join(".copper-transactions"))?;
     transaction::recover(&roots.com_mojang.join(".copper-transactions"))?;
     let work = roots.com_mojang.join(format!("{EXTRACT_DIR}-{}", uuid::Uuid::new_v4()));
     ensure_writable_dir(&work, "内容导入")?;
-    let result = extract_archive(archive, &work).and_then(|extracted| dispatch(extracted, ext, "", roots, hint, replace));
+    let result = std::fs::File::open(archive).map_err(KernelError::from).and_then(|file| extract_archive_file(file, &work, pack_roots.is_some())).and_then(|extracted| {
+        match pack_roots {
+            Some(paths) if ext == ExtKind::Addon => place_addon_confirmed(&extracted, "", roots, hint, replace, None, Some(paths.iter().map(|path| extracted.join(path)).collect())),
+            Some([path]) if matches!(ext, ExtKind::World | ExtKind::Template) => {
+                place_world_content(&extracted.join(path), ext == ExtKind::Template, roots, hint, replace)
+            }
+            Some([path]) => place_single_pack(&extracted.join(path), "", roots, hint, replace),
+            _ => dispatch(extracted, ext, "", roots, hint, replace),
+        }
+    });
     let _ = std::fs::remove_dir_all(work);
     result
 }
@@ -585,22 +594,22 @@ fn dispatch(
                     "压缩包内未找到有效的资源包（缺少 manifest.json）".into(),
                 )
             })?;
-            let load_dir = match manifest_module_type(&root, content_type) {
-                Some(ModuleType::Data) => roots.com_mojang.join(BEHAVIOR_PACKS),
-                _ => roots.com_mojang.join(RESOURCE_PACKS),
-            };
-            let dir_name = read_pack_name(&root).unwrap_or_else(|| dir_name_hint.to_string());
-            let target = InstallTargetPath {
-                load_dir,
-                dir_name,
-            };
-            place_transaction(&root, &target, roots, replace)
+            place_single_pack(&root, content_type, roots, dir_name_hint, replace)
         }
-        ExtKind::Addon => place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, replace, None),
+        ExtKind::Addon => place_addon_confirmed(&extracted, content_type, roots, dir_name_hint, replace, None, None),
         ExtKind::Llp => Err(KernelError::InvalidArgument(
             "安卓模组归档不由本路径安装".into(),
         )),
     }
+}
+
+fn place_single_pack(root: &Path, content_type: &str, roots: &ContentRoots, hint: &str, replace: bool) -> Result<PathBuf, KernelError> {
+    let load_dir = match manifest_module_type(root, content_type) {
+        Some(ModuleType::Data) => roots.com_mojang.join(BEHAVIOR_PACKS),
+        _ => roots.com_mojang.join(RESOURCE_PACKS),
+    };
+    let dir_name = read_pack_name(root).unwrap_or_else(|| hint.to_owned());
+    place_transaction(root, &InstallTargetPath { load_dir, dir_name }, roots, replace)
 }
 
 fn place_world_content(
@@ -635,7 +644,7 @@ fn place_world_content(
 /// 3. 逐个原子落位，任一失败回滚本次已落位的包——只装一半比不装更糟。
 #[cfg(test)]
 fn place_addon(extracted: &Path, content_type: &str, roots: &ContentRoots, hint: &str) -> Result<PathBuf, KernelError> {
-    place_addon_confirmed(extracted, content_type, roots, hint, true, None)
+    place_addon_confirmed(extracted, content_type, roots, hint, true, None, None)
 }
 
 fn place_addon_confirmed(
@@ -645,8 +654,9 @@ fn place_addon_confirmed(
     dir_name_hint: &str,
     replace: bool,
     remote: Option<&super::RemoteSource>,
+    known_roots: Option<Vec<PathBuf>>,
 ) -> Result<PathBuf, KernelError> {
-    let pack_roots = discover_addon_pack_roots(extracted);
+    let pack_roots = known_roots.unwrap_or_else(|| discover_addon_pack_roots(extracted));
     let receipt_roots = remote.and_then(|_| addon_receipt_roots(extracted));
     if pack_roots.is_empty() {
         // 布局对不上：宁可不装，也不猜一个目录硬塞。
@@ -917,10 +927,10 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), KernelError> {
 /// 绝对路径 / 盘符 / `..`。单层防护不够——`enclosed_name` 只规范化分隔符，
 /// `C:/x` 这类带盘符的条目在 Windows 上仍能拼出越界路径。
 pub(crate) fn extract_archive(archive: &Path, out_dir: &Path) -> Result<PathBuf, KernelError> {
-    extract_archive_file(std::fs::File::open(archive)?, out_dir)
+    extract_archive_file(std::fs::File::open(archive)?, out_dir, false)
 }
 
-fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, KernelError> {
+fn extract_archive_file(file: std::fs::File, out_dir: &Path, local_pack: bool) -> Result<PathBuf, KernelError> {
     let mut zip = zip::ZipArchive::new(file).map_err(|e| {
         KernelError::InvalidArgument(format!("内容归档不是有效的 zip：{e}"))
     })?;
@@ -932,7 +942,7 @@ fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, 
     // 会把这种正常包直接判成坏归档，用户只看到「无法识别的资源包」。
     // 真正的体积约束仍由 MAX_BYTES / MAX_FILE 把关。
     const MAX_ENTRIES: usize = 65_536;
-    if zip.len() > MAX_ENTRIES { return Err(KernelError::InvalidArgument("Archive has too many entries".into())); }
+    if !local_pack && zip.len() > MAX_ENTRIES { return Err(KernelError::InvalidArgument("Archive has too many entries".into())); }
     let mut total = 0u64;
     let mut seen = std::collections::HashSet::new();
     for index in 0..zip.len() {
@@ -961,7 +971,7 @@ fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, 
                 "归档含非法路径条目 `{rel}`，已拒绝安装"
             )));
         };
-        if !seen.insert(safe.to_lowercase()) || entry.size() > MAX_FILE {
+        if (if local_pack && is_dir { false } else { !seen.insert(safe.to_lowercase()) }) || entry.size() > MAX_FILE {
             return Err(KernelError::InvalidArgument("Archive duplicate path or oversized file".into()));
         }
         let target = out_dir.join(&safe);
@@ -978,7 +988,7 @@ fn extract_archive_file(file: std::fs::File, out_dir: &Path) -> Result<PathBuf, 
 }
 
 /// 规范化归档内相对路径：`..` / 空段 / 盘符 / 绝对路径一律拒绝。
-fn sanitize_relative(rel: &str) -> Option<String> {
+pub(crate) fn sanitize_relative(rel: &str) -> Option<String> {
     let mut parts = Vec::new();
     for part in rel.split('/') {
         match part {
@@ -999,7 +1009,8 @@ fn resolve_pack_root(extracted: &Path) -> Option<PathBuf> {
 }
 
 fn read_manifest(root: &Path) -> Option<Value> {
-    serde_json::from_reader(std::fs::File::open(root.join(MANIFEST_FILE)).ok()?).ok()
+    let bytes = std::fs::read(root.join(MANIFEST_FILE)).ok()?;
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
 /// 读 `manifest.json` 的显示名。
@@ -1400,14 +1411,14 @@ mod tests {
         writer.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
         writer.write_all(br#"{"header":{"name":"Data Pack"},"modules":[{"type":"data"}]}"#).unwrap(); writer.finish().unwrap();
         let roots = ContentRoots { com_mojang: base.join("mojang"), users_root: base.join("users"), worlds: None };
-        let target = install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", false).unwrap();
+        let target = install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", false, None).unwrap();
         assert_eq!(target, roots.com_mojang.join(BEHAVIOR_PACKS).join("Data Pack"));
         std::fs::write(target.join("old"), b"old bytes").unwrap();
-        assert!(matches!(install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", false), Err(KernelError::Conflict(_))));
+        assert!(matches!(install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", false, None), Err(KernelError::Conflict(_))));
         assert_eq!(std::fs::read(target.join("old")).unwrap(), b"old bytes");
-        install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", true).unwrap();
+        install_confirmed(&archive, ExtKind::Pack, &roots, "fallback", true, None).unwrap();
         assert!(!target.join("old").exists());
-        assert!(install_confirmed(&archive, ExtKind::Template, &roots, "fallback", false).is_err());
+        assert!(install_confirmed(&archive, ExtKind::Template, &roots, "fallback", false, None).is_err());
         let template_archive = base.join("wrapped.mctemplate");
         let mut writer = zip::ZipWriter::new(std::fs::File::create(&template_archive).unwrap());
         writer.start_file("wrapper/template/manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
@@ -1415,7 +1426,7 @@ mod tests {
         writer.start_file("wrapper/template/level.dat", zip::write::SimpleFileOptions::default()).unwrap();
         writer.write_all(b"level data fixture").unwrap();
         writer.finish().unwrap();
-        let template = install_confirmed(&template_archive, ExtKind::Template, &roots, "fallback", false).unwrap();
+        let template = install_confirmed(&template_archive, ExtKind::Template, &roots, "fallback", false, None).unwrap();
         assert_eq!(template, roots.com_mojang.join(TEMPLATES_DIR).join("World Template"));
         assert!(template.join(MANIFEST_FILE).is_file());
         assert!(template.join("level.dat").is_file());

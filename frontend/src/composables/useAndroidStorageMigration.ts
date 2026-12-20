@@ -17,10 +17,10 @@ let pendingStatus: Promise<void> | undefined;
 const busy = computed(() => mutation.value !== null);
 const phase = computed(() => snapshot.value?.phase);
 const maintenance = computed(() => snapshot.value?.maintenance === true);
-const working = computed(() => phase.value === "preparing" || phase.value === "copying" || phase.value === "verifying");
+const working = computed(() => phase.value === "copying");
 
 function accept(next: AndroidMigrationSnapshot) {
-  if (maintenance.value && !next.maintenance && next.phase !== "recovery") maintenanceFinished.value = true;
+  maintenanceFinished.value = next.maintenance === true && (next.phase === "offered" || next.phase === "unavailable");
   snapshot.value = next;
   statusError.value = false;
   if (next.startupBlocked || next.maintenance) dialog.value = "standalone";
@@ -41,16 +41,11 @@ function refresh(): Promise<void> {
 
 function allowed(action: Mutation): boolean {
   if (statusError.value || maintenanceFinished.value) return false;
-  if (maintenance.value) {
-    return (action === "commit" || action === "abandon") && (phase.value === "ready" || phase.value === "restart_required");
-  }
   switch (action) {
     case "start": return phase.value === "offered";
     case "pause": return working.value;
-    case "resume": return phase.value === "paused" || phase.value === "failed";
-    case "abandon": return phase.value === "paused" || phase.value === "ready" || phase.value === "failed";
-    case "commit": return phase.value === "ready";
-    case "cleanup": return phase.value === "complete";
+    case "resume": return phase.value === "paused" || phase.value === "failed" || (maintenance.value && phase.value === "scheduled");
+    case "abandon": return phase.value === "paused" || phase.value === "failed" || phase.value === "scheduled";
   }
 }
 

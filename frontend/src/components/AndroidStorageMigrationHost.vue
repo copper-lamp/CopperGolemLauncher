@@ -19,10 +19,10 @@ const { t, locale } = useI18n();
 const { isKernelReady } = useKernelReady();
 const { isAndroid } = usePlatform();
 const route = useRoute();
-const { snapshot, phase, working, checking, busy, statusError, actionError, dialog, homeReady, maintenance, maintenanceFinished,
+const { snapshot, phase, working, checking, busy, statusError, actionError, dialog, homeReady, maintenanceFinished,
   refresh, run, openFromHome, close } = useAndroidStorageMigration();
 const panel = ref<HTMLElement | null>(null);
-const confirmation = ref<"abandon" | "commit" | "cleanup" | null>(null);
+const confirmation = ref<"abandon" | null>(null);
 const visible = computed(() => !!dialog.value && activeModalId.value === modalId);
 const text = (key: string, params?: Record<string, string | number>) => t("androidStorageMigration." + key, params);
 
@@ -74,8 +74,8 @@ watch([phase, confirmation, busy], () => {
 
 // Only poll while showing a moving phase. There is
 // no overlapping status call, and closing the dialog does not affect native work.
-watch([visible, phase, busy], ([isVisible, , changing], _, onCleanup) => {
-  if (!isVisible || changing || !working.value) return;
+watch([visible, phase, busy, () => snapshot.value?.maintenance], ([isVisible, , changing], _, onCleanup) => {
+  if (!isVisible || changing || !(working.value || (snapshot.value?.maintenance && phase.value === "scheduled"))) return;
   const timer = window.setInterval(() => {
     if (!document.hidden) void refresh();
   }, 800);
@@ -97,31 +97,25 @@ async function confirm() {
 
 const progress = computed(() => {
   const state = snapshot.value;
-  if (!state || state.manifestReady === false || (state.phase !== "copying" && state.phase !== "paused")) return null;
+  if (!state || (state.phase !== "copying" && state.phase !== "paused")) return null;
   if (state.doneBytes != null && state.totalBytes != null && state.totalBytes > 0) return state.doneBytes / state.totalBytes;
   if (state.doneFiles != null && state.totalFiles != null && state.totalFiles > 0) return state.doneFiles / state.totalFiles;
   return null;
 });
 const formatted = computed(() => {
   const { doneBytes, totalBytes, doneFiles, totalFiles } = snapshot.value ?? {};
-  if (snapshot.value?.manifestReady === false) return { bytes: "", files: "" };
   const number = new Intl.NumberFormat(locale.value);
   return {
-    bytes: doneBytes == null ? "" : totalBytes == null
+    bytes: doneBytes == null ? "" : !totalBytes
       ? text("bytesDone", { done: formatBytes(doneBytes) })
       : text("bytesOf", { done: formatBytes(doneBytes), total: formatBytes(totalBytes) }),
-    files: doneFiles == null ? "" : totalFiles == null
+    files: doneFiles == null ? "" : !totalFiles
       ? text("filesDone", { done: number.format(doneFiles) })
       : text("filesOf", { done: number.format(doneFiles), total: number.format(totalFiles) }),
   };
 });
-const displayPhase = computed(() => phase.value === "recovery" ? "recovery" : maintenance.value ? "maintenance" : maintenanceFinished.value ? "maintenanceFinished" : snapshot.value?.interrupted ? "interrupted" : phase.value ?? "loading");
-const detail = computed(() => confirmation.value
-  ? text("confirm." + (confirmation.value === "commit" && maintenance.value ? "finalize" : confirmation.value))
-  : text(snapshot.value?.manifestReady === false && phase.value === "paused"
-    ? "detail." + (snapshot.value.interrupted ? "scanInterrupted" : "scanPaused")
-    : "detail." + displayPhase.value));
-const canFinalize = computed(() => maintenance.value && (phase.value === "ready" || phase.value === "restart_required"));
+const displayPhase = computed(() => phase.value === "recovery" ? "recovery" : maintenanceFinished.value ? "maintenanceFinished" : snapshot.value?.interrupted ? "interrupted" : phase.value ?? "loading");
+const detail = computed(() => text(confirmation.value ? "confirm.abandon" : "detail." + displayPhase.value));
 const disabled = computed(() => busy.value || statusError.value);
 </script>
 
@@ -144,10 +138,7 @@ const disabled = computed(() => busy.value || statusError.value);
         </dl>
         <div v-if="working || phase === 'paused'" class="migration-progress">
           <CoProgress v-if="working || progress !== null" :value="progress" :aria-label="text(phase === 'copying' || phase === 'paused' ? 'copyProgress' : 'phase.' + phase)" />
-          <p v-if="snapshot?.manifestReady === false && snapshot.scanFiles">
-            {{ text("scanDiscovered", { files: new Intl.NumberFormat(locale).format(snapshot.scanFiles), bytes: formatBytes(snapshot.scanBytes ?? 0) }) }}
-          </p>
-          <p v-else-if="formatted.bytes || formatted.files">
+          <p v-if="formatted.bytes || formatted.files">
             <span v-if="formatted.bytes">{{ formatted.bytes }}</span>
             <span v-if="formatted.files">{{ formatted.files }}</span>
           </p>
@@ -158,26 +149,23 @@ const disabled = computed(() => busy.value || statusError.value);
 
         <footer v-if="confirmation" class="migration-actions">
           <CoButton variant="ghost" @click="dismiss">{{ t('common.cancel') }}</CoButton>
-          <CoButton :variant="confirmation === 'commit' ? 'primary' : 'danger'" :disabled="disabled" @click="confirm">
-            {{ text('confirmAction.' + (confirmation === 'commit' && maintenance ? 'finalize' : confirmation)) }}
+          <CoButton variant="danger" :disabled="disabled" @click="confirm">
+            {{ text('confirmAction.abandon') }}
           </CoButton>
         </footer>
         <footer v-else class="migration-actions">
           <CoButton v-if="dialog !== 'standalone'" variant="ghost" :disabled="busy" @click="dismiss">
             {{ phase === 'offered' ? text('later') : t('common.close') }}
           </CoButton>
-          <CoButton v-if="statusError || dialog === 'standalone' || phase === 'restart_required'" :disabled="busy || checking" @click="refresh">
+          <CoButton v-if="statusError || dialog === 'standalone'" :disabled="busy || checking" @click="refresh">
             {{ text('refresh') }}
           </CoButton>
-          <CoButton v-if="(dialog !== 'standalone' && (phase === 'paused' || phase === 'ready' || phase === 'failed')) || canFinalize" variant="secondary" :disabled="disabled" @click="confirmation = 'abandon'">
+          <CoButton v-if="!maintenanceFinished && (phase === 'paused' || phase === 'failed' || phase === 'scheduled')" variant="secondary" :disabled="disabled" @click="confirmation = 'abandon'">
             {{ text('abandon') }}
           </CoButton>
-          <CoButton v-if="canFinalize" variant="primary" :disabled="disabled" @click="confirmation = 'commit'">{{ text('finalize') }}</CoButton>
-          <CoButton v-else-if="dialog !== 'standalone' && phase === 'offered'" variant="primary" :disabled="disabled" @click="run('start')">{{ text('start') }}</CoButton>
-          <CoButton v-else-if="dialog !== 'standalone' && working" variant="secondary" :disabled="disabled" @click="run('pause')">{{ text('pause') }}</CoButton>
-          <CoButton v-else-if="dialog !== 'standalone' && (phase === 'paused' || phase === 'failed')" variant="primary" :disabled="disabled" @click="run('resume')">{{ text('resume') }}</CoButton>
-          <CoButton v-else-if="dialog !== 'standalone' && phase === 'ready'" variant="primary" :disabled="disabled" @click="confirmation = 'commit'">{{ text('commit') }}</CoButton>
-          <CoButton v-else-if="dialog !== 'standalone' && phase === 'complete'" variant="secondary" :disabled="disabled" @click="confirmation = 'cleanup'">{{ text('cleanup') }}</CoButton>
+          <CoButton v-if="!maintenanceFinished && phase === 'offered'" variant="primary" :disabled="disabled" @click="run('start')">{{ text('start') }}</CoButton>
+          <CoButton v-else-if="working" variant="secondary" :disabled="disabled" @click="run('pause')">{{ text('pause') }}</CoButton>
+          <CoButton v-else-if="!maintenanceFinished && (phase === 'paused' || phase === 'failed' || (snapshot?.maintenance && phase === 'scheduled'))" variant="primary" :disabled="disabled" @click="run('resume')">{{ text('resume') }}</CoButton>
         </footer>
       </section>
     </div>

@@ -20,36 +20,10 @@ struct AndroidStorageMaintenance;
 struct AndroidStorageWriter(parking_lot::Mutex<Option<std::fs::File>>);
 
 #[cfg(target_os = "android")]
-struct AndroidCleanupFence<'a>(parking_lot::MutexGuard<'a, Option<std::fs::File>>);
-
-#[cfg(target_os = "android")]
-impl<'a> AndroidCleanupFence<'a> {
-    fn acquire(writer: &'a AndroidStorageWriter) -> Result<Self, crate::error::KernelError> {
-        use std::os::fd::AsRawFd;
-        let guard = writer.0.lock();
-        let file = guard.as_ref().ok_or_else(|| crate::error::KernelError::Config("存储写入保护不可用".into()))?;
-        // SAFETY: the guard keeps this descriptor open. A failed conversion may drop the
-        // shared lock on Linux, so restore it before returning to a writable session.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) };
-            if result != 0 { log::error!("[storage] Could not restore shared storage lock"); }
-            return Err(crate::error::KernelError::Config("请先完全退出游戏，再清理旧数据".into()));
-        }
-        Ok(Self(guard))
-    }
-}
-
-#[cfg(target_os = "android")]
-impl Drop for AndroidCleanupFence<'_> {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        if let Some(file) = self.0.as_ref() {
-            // SAFETY: the guard owns a live descriptor.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } != 0 {
-                log::error!("[storage] Could not downgrade cleanup lock");
-            }
-        }
-    }
+fn run_android_copy(internal: &std::path::Path) -> Result<crate::services::android_migration::MigrationStatus, crate::error::KernelError> {
+    let _writer = storage::android_writer_lock(internal, true)?;
+    let external = storage::android_external_root(internal);
+    crate::services::android_migration::run_maintenance(&internal.join("files"), external.as_deref())
 }
 
 #[cfg(target_os = "android")]
@@ -69,6 +43,12 @@ pub fn prepare_android_storage(app: &mut tauri::App) -> Result<bool, crate::erro
     let result = (|| {
         if crate::services::android_migration::maintenance_pending(&legacy)? {
             app.manage(AndroidStorageMaintenance);
+            let dir = internal.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = run_android_copy(&dir) {
+                    log::warn!("[android-migration] automatic start: {error}");
+                }
+            });
             return Ok(true);
         }
         let exclusive = crate::services::android_migration::needs_exclusive_boot(&legacy)?;
@@ -101,16 +81,13 @@ pub fn mark_android_storage_ready(app: &tauri::AppHandle, kernel: &KernelContext
     use std::os::fd::AsRawFd;
     use tauri::Manager;
     let Ok(internal) = app.path().app_data_dir() else { return; };
-    let versions = kernel.versions_root();
-    let result = (|| -> Result<(), crate::error::KernelError> {
-        // The normal Home scanner intentionally suppresses directory errors; do not
-        // use its empty result to authorize source cleanup.
-        if kernel.paths().launcher_root() != &internal.join("files") {
-            for entry in std::fs::read_dir(&versions)? { let _ = entry?; }
+    if !kernel.versions_root().starts_with(internal.join("files/data")) {
+        if let Err(error) = crate::services::android_migration::mark_boot_success(&internal.join("files"), kernel.paths().launcher_root()) {
+            log::error!("[android-migration] automatic cleanup: {error}");
         }
-        crate::services::android_migration::mark_boot_success(&internal.join("files"), kernel.paths().launcher_root())
-    })();
-    if let Err(error) = result { log::error!("[storage] Could not confirm migrated database boot: {error}"); }
+    } else if kernel.paths().launcher_root() != &internal.join("files") {
+        log::warn!("[android-migration] keeping source referenced by the configured instance path");
+    }
     if let Some(writer) = app.try_state::<AndroidStorageWriter>() {
         if let Some(lock) = writer.0.lock().as_ref() {
             // SAFETY: the descriptor remains open while the mutex guard is held.
@@ -142,27 +119,36 @@ pub async fn android_storage_migration(app: tauri::AppHandle, action: String) ->
         let legacy = internal.join("files");
         let external = storage::android_external_root(&internal);
         let active = if maintenance { legacy.clone() } else if let Some(kernel) = app.try_state::<KernelContext>() {
-            if action == "cleanup" && kernel.versions_root().starts_with(legacy.join("data")) {
-                return Err(super::into_command_error(KernelError::Config("当前实例仍在旧目录，不能清理".into())));
+            let versions = kernel.versions_root();
+            let resolved_versions = versions.canonicalize().unwrap_or_else(|_| versions.clone());
+            let source = legacy.join("data");
+            let resolved_source = source.canonicalize().unwrap_or_else(|_| source.clone());
+            if matches!(action.as_str(), "start" | "resume")
+                && (versions.starts_with(source) || resolved_versions.starts_with(resolved_source))
+                && (versions != *kernel.paths().versions_dir()
+                    || std::env::var_os("COPPER_VERSIONS_DIR").is_some()
+                    || ["game.directory", "game.root"].iter().any(|key| kernel.settings().get::<String>(key).is_some_and(|value| !value.trim().is_empty()))) {
+                return Err(super::into_command_error(KernelError::Config("自定义实例路径仍指向旧目录，请先恢复默认实例路径后再迁移".into())));
             }
             kernel.paths().launcher_root().clone()
         } else { return Ok(serde_json::json!({ "phase": "unavailable" })); };
         tauri::async_runtime::spawn_blocking(move || -> Result<Value, KernelError> {
-            let writer = app.try_state::<AndroidStorageWriter>();
-            let _cleanup_fence = if action == "cleanup" {
-                let writer = writer.as_ref().ok_or_else(|| KernelError::Config("内核尚未打开迁移目标".into()))?;
-                Some(AndroidCleanupFence::acquire(writer)?)
-            } else { None };
-            let status = if maintenance && action == "commit" {
-                let _exclusive = storage::android_writer_lock(&internal, true)?;
-                migration::seal_for_restart(&legacy, external.as_deref(), &active)?
-            } else if maintenance && !matches!(action.as_str(), "status" | "abandon") {
-                return Err(KernelError::Config("请完成切换或放弃，然后重新启动".into()));
+            let status = if maintenance && action == "resume" {
+                let writer = storage::android_writer_lock(&internal, true)?;
+                let status = migration::action(&legacy, external.as_deref(), &active, "resume")?;
+                let (legacy, external) = (legacy.clone(), external.clone());
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _writer = writer;
+                    if let Err(error) = migration::run_maintenance(&legacy, external.as_deref()) {
+                        log::warn!("[android-migration] continue: {error}");
+                    }
+                });
+                status
             } else {
                 migration::action(&legacy, external.as_deref(), &active, &action)?
             };
             let mut value = serde_json::to_value(status)?;
-            value["maintenance"] = Value::Bool(maintenance && migration::maintenance_pending(&legacy)?);
+            value["maintenance"] = Value::Bool(maintenance);
             Ok(value)
         }).await.map_err(|e| super::into_command_error(KernelError::Config(e.to_string())))?
             .map_err(super::into_command_error)
