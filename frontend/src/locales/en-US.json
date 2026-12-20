@@ -29,6 +29,7 @@
     "cleanup": "Delete old copy",
     "refresh": "Check status",
     "working": "Waiting for Android storage…",
+    "scanDiscovered": "Discovered {files} files, about {bytes} (not the final migration size)",
     "copyProgress": "Copy progress",
     "statusError": "Could not check migration status. Check again before taking another action.",
     "bytesOf": "{done} of {total} copied",
@@ -42,6 +43,7 @@
       "preparing": "Preparing to copy",
       "copying": "Copying files",
       "verifying": "Verifying the copy",
+      "interrupted": "Migration interrupted",
       "paused": "Paused",
       "ready": "Copy verified",
       "restart_required": "Restart required",
@@ -53,6 +55,9 @@
       "recovery": "Storage recovery required"
     },
     "detail": {
+      "interrupted": "The migration worker is no longer running. Continue from the saved checkpoint.",
+      "scanInterrupted": "The file list was not completed. Resume to scan the source again.",
+      "scanPaused": "Paused before the file list was completed. Resume to scan again.",
       "loading": "Checking the current storage migration status.",
       "unavailable": "There is no migration available for this installation.",
       "offered": "Copy launcher data to the new location. The launcher will keep using the old location until you confirm the switch. You can also start later from Settings → Storage.",
@@ -178,15 +183,12 @@
       "about": "About"
     },
     "privacy": {
-      "analytics": "Usage analytics",
-      "analytics_description": "To improve launcher stability and understand how it is used, Copper Golem can send a random installation ID, launcher running time (including time in the background), time, approximate country or region of upload, app version and platform, and predefined error codes. It uploads at most twice a day. It does not send logs, text, stack traces, file paths, URLs, account data, or game content.",
-      "notice_title": "About usage analytics",
-      "notice_choice": "Usage analytics is on by default, but no analytics are recorded or sent before you acknowledge this notice. You can turn analytics off now or change your choice at any time in Privacy Settings.",
-      "open_settings": "Open Privacy Settings",
-      "opt_out": "Turn Off and Continue",
-      "acknowledge": "Acknowledge",
+      "analytics": "Participate in the user improvement program",
+      "agreements": "Agreements",
+      "eula": "End User License Agreement (EULA)",
+      "open_source_license": "Open-source license",
+      "view_agreement": "View",
       "save_failed": "Could not save the privacy setting. Please try again.",
-      "open_failed": "Could not open Privacy Settings. Please try again.",
       "settings_unavailable": "The usage analytics setting could not be loaded.",
       "retry": "Retry"
     },

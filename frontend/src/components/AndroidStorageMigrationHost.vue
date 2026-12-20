@@ -97,13 +97,14 @@ async function confirm() {
 
 const progress = computed(() => {
   const state = snapshot.value;
-  if (!state || (state.phase !== "copying" && state.phase !== "paused")) return null;
+  if (!state || state.manifestReady === false || (state.phase !== "copying" && state.phase !== "paused")) return null;
   if (state.doneBytes != null && state.totalBytes != null && state.totalBytes > 0) return state.doneBytes / state.totalBytes;
   if (state.doneFiles != null && state.totalFiles != null && state.totalFiles > 0) return state.doneFiles / state.totalFiles;
   return null;
 });
 const formatted = computed(() => {
   const { doneBytes, totalBytes, doneFiles, totalFiles } = snapshot.value ?? {};
+  if (snapshot.value?.manifestReady === false) return { bytes: "", files: "" };
   const number = new Intl.NumberFormat(locale.value);
   return {
     bytes: doneBytes == null ? "" : totalBytes == null
@@ -114,10 +115,12 @@ const formatted = computed(() => {
       : text("filesOf", { done: number.format(doneFiles), total: number.format(totalFiles) }),
   };
 });
-const displayPhase = computed(() => phase.value === "recovery" ? "recovery" : maintenance.value ? "maintenance" : maintenanceFinished.value ? "maintenanceFinished" : phase.value ?? "loading");
+const displayPhase = computed(() => phase.value === "recovery" ? "recovery" : maintenance.value ? "maintenance" : maintenanceFinished.value ? "maintenanceFinished" : snapshot.value?.interrupted ? "interrupted" : phase.value ?? "loading");
 const detail = computed(() => confirmation.value
   ? text("confirm." + (confirmation.value === "commit" && maintenance.value ? "finalize" : confirmation.value))
-  : text("detail." + displayPhase.value));
+  : text(snapshot.value?.manifestReady === false && phase.value === "paused"
+    ? "detail." + (snapshot.value.interrupted ? "scanInterrupted" : "scanPaused")
+    : "detail." + displayPhase.value));
 const canFinalize = computed(() => maintenance.value && (phase.value === "ready" || phase.value === "restart_required"));
 const disabled = computed(() => busy.value || statusError.value);
 </script>
@@ -141,7 +144,10 @@ const disabled = computed(() => busy.value || statusError.value);
         </dl>
         <div v-if="working || phase === 'paused'" class="migration-progress">
           <CoProgress v-if="working || progress !== null" :value="progress" :aria-label="text(phase === 'copying' || phase === 'paused' ? 'copyProgress' : 'phase.' + phase)" />
-          <p v-if="formatted.bytes || formatted.files">
+          <p v-if="snapshot?.manifestReady === false && snapshot.scanFiles">
+            {{ text("scanDiscovered", { files: new Intl.NumberFormat(locale).format(snapshot.scanFiles), bytes: formatBytes(snapshot.scanBytes ?? 0) }) }}
+          </p>
+          <p v-else-if="formatted.bytes || formatted.files">
             <span v-if="formatted.bytes">{{ formatted.bytes }}</span>
             <span v-if="formatted.files">{{ formatted.files }}</span>
           </p>

@@ -15,6 +15,10 @@ export interface AndroidMigrationSnapshot {
   totalFiles?: number;
   error?: string;
   maintenance?: boolean;
+  manifestReady?: boolean;
+  interrupted?: boolean;
+  scanFiles?: number;
+  scanBytes?: number;
   startupBlocked?: boolean;
 }
 

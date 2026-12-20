@@ -17,7 +17,6 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 pub(crate) const ENABLED: &str = "privacy.usage_analytics_enabled";
-pub(crate) const NOTICE: &str = "privacy.usage_analytics_notice_seen";
 pub(crate) const EPOCH: &str = "internal.telemetry_epoch";
 const CHECKPOINT: Duration = Duration::from_secs(60);
 const FIRST_UPLOAD: Duration = Duration::from_secs(120);

@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::services::telemetry::{self, Policy, ENABLED, NOTICE, EPOCH};
+use crate::services::telemetry::{self, Policy, ENABLED, EPOCH};
 use std::time::Instant;
 use crate::registry::events::EventBus;
 use crate::services::database::DatabaseService;
@@ -98,7 +98,7 @@ impl SettingsService {
 
     fn policy_for(&self, cache: &HashMap<String, Value>, changed_at: Instant) -> Policy {
         let yes = |key| cache.get(key).filter(|v| !v.is_null()).or_else(|| self.defaults.get(key)) == Some(&Value::Bool(true));
-        let epoch = (yes(ENABLED) && yes(NOTICE)).then(|| cache.get(EPOCH)
+        let epoch = yes(ENABLED).then(|| cache.get(EPOCH)
             .and_then(Value::as_str).unwrap_or("initial").to_owned());
         Policy { epoch, changed_at }
     }
@@ -108,14 +108,13 @@ impl SettingsService {
         &self,
         entries: &HashMap<String, Value>,
     ) -> Result<(), KernelError> {
-        if entries.contains_key(EPOCH) || [ENABLED, NOTICE].iter().any(|key|
-            entries.get(*key).is_some_and(|value| !value.is_boolean())) {
+        if entries.contains_key(EPOCH) || entries.get(ENABLED).is_some_and(|value| !value.is_boolean()) {
             return Err(KernelError::InvalidArgument("Invalid telemetry setting".into()));
         }
         let mut changed = HashMap::new();
         let mut cache = self.cache.write();
-        let privacy_changed = entries.contains_key(ENABLED) || entries.contains_key(NOTICE);
-        let epoch_value = [ENABLED, NOTICE].iter().any(|key| entries.get(*key) == Some(&Value::Bool(false)))
+        let privacy_changed = entries.contains_key(ENABLED);
+        let epoch_value = (entries.get(ENABLED) == Some(&Value::Bool(false)))
             .then(|| Value::String(uuid::Uuid::new_v4().to_string()));
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
@@ -162,7 +161,6 @@ mod tests;
 pub fn defaults() -> HashMap<String, Value> {
     let mut m = HashMap::new();
     m.insert(ENABLED.into(), Value::Bool(true));
-    m.insert(NOTICE.into(), Value::Bool(false));
     // 通用
     m.insert("locale".into(), Value::String("zh-CN".into()));
     m.insert("theme.mode".into(), Value::String("dark".into()));

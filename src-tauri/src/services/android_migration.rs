@@ -58,6 +58,10 @@ enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct MigrationStatus {
     phase: Phase,
+    manifest_ready: bool,
+    interrupted: bool,
+    scan_files: u64,
+    scan_bytes: u64,
     source: Option<PathBuf>,
     target: Option<PathBuf>,
     done_bytes: u64,
@@ -113,6 +117,10 @@ impl Transaction {
     fn status(&self) -> MigrationStatus {
         MigrationStatus {
             phase: self.phase,
+            manifest_ready: self.manifest_hash.is_some() && !self.reconcile,
+            interrupted: false,
+            scan_files: 0,
+            scan_bytes: 0,
             source: Some(self.source.clone()),
             target: Some(self.target.clone()),
             done_bytes: self.done_bytes,
@@ -465,7 +473,19 @@ fn snapshot(path: &Path, scratch: &Path) -> Result<tempfile::TempDir> {
     Ok(scratch)
 }
 
+// Advisory counters for the live inventory, separate from durable copy progress.
+static SCAN_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SCAN_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn scan_inventory(root: &Path, scratch: &Path) -> Result<Vec<Entry>> {
+    scan_inner(root, scratch, true, true)
+}
+
 fn scan(root: &Path, scratch: &Path, source: bool) -> Result<Vec<Entry>> {
+    scan_inner(root, scratch, source, false)
+}
+
+fn scan_inner(root: &Path, scratch: &Path, source: bool, report: bool) -> Result<Vec<Entry>> {
     let device = dir_id(root)?.device;
     let mut manifest = Vec::new();
     let mut pending = vec![PathBuf::new()];
@@ -503,6 +523,10 @@ fn scan(root: &Path, scratch: &Path, source: bool) -> Result<Vec<Entry>> {
                     kind: Kind::Directory,
                 });
             } else if meta.is_file() {
+                if report {
+                    SCAN_BYTES.fetch_add(meta.len(), Ordering::Relaxed);
+                    SCAN_FILES.fetch_add(1, Ordering::Relaxed);
+                }
                 files.insert(name, rel);
             } else {
                 return Err(err("迁移不支持设备或特殊文件"));
@@ -664,7 +688,7 @@ fn store_manifest(dir: &Path, entries: &[Entry]) -> Result<[u8; 32]> {
 fn reconcile(dir: &Path, tx: &mut Transaction, stage_data: &Path) -> Result<Vec<Entry>> {
     let stage = stage_data.parent().unwrap();
     let old = read_manifest(dir, tx)?;
-    let new = scan(&tx.source, stage, true)?;
+    let new = scan_inventory(&tx.source, stage)?;
     let old_entries: BTreeMap<_, _> = old.iter().map(|e| (&e.relative, &e.kind)).collect();
     let new_entries: BTreeMap<_, _> = new.iter().map(|e| (&e.relative, &e.kind)).collect();
     let mut retained = BTreeSet::new();
@@ -777,7 +801,8 @@ fn prepare(dir: &Path, tx: &mut Transaction, stage_data: &Path) -> Result<Vec<En
     if tx.manifest_hash.is_some() {
         return read_manifest(dir, tx);
     }
-    let entries = scan(&tx.source, stage_data.parent().unwrap(), true)?;
+    log::info!("[android-migration] scanning source and preparing SQLite snapshots");
+    let entries = scan_inventory(&tx.source, stage_data.parent().unwrap())?;
     let mut size = 0u64;
     let mut files = 0u64;
     for e in &entries {
@@ -789,6 +814,7 @@ fn prepare(dir: &Path, tx: &mut Transaction, stage_data: &Path) -> Result<Vec<En
     tx.manifest_hash = Some(store_manifest(dir, &entries)?);
     tx.total_bytes = size;
     tx.total_files = files;
+    log::info!("[android-migration] manifest ready: {files} files, {size} bytes");
     tx.phase = Phase::Copying;
     save(dir, tx)?;
     Ok(entries)
@@ -946,7 +972,8 @@ fn run_copy(dir: &Path, tx: &mut Transaction) -> Result<()> {
         return Err(err("迁移目录已替换"));
     }
     absent(&tx.target)?;
-    let stage_data = create_stage(dir, tx)?;
+    let stage_data = create_stage(dir, tx)
+        .map_err(|e| err(format!("准备目标暂存目录失败：{e}")))?;
     let entries = if tx.reconcile && tx.manifest_hash.is_some() {
         reconcile(dir, tx, &stage_data)?
     } else {
@@ -981,8 +1008,12 @@ fn spawn_worker(dir: &Path, tx: &Transaction) -> Result<()> {
         return Err(err("迁移工作已运行"));
     }
     PAUSE.store(false, Ordering::Release);
+    SCAN_FILES.store(0, Ordering::Relaxed);
+    SCAN_BYTES.store(0, Ordering::Relaxed);
     let dir = dir.to_owned();
     let mut tx = tx.clone();
+    log::info!("[android-migration] starting worker: phase={:?}, manifest={}, checkpoint={}/{} files", tx.phase, tx.manifest_hash.is_some(), tx.done_files, tx.total_files);
+    let failure_checkpoint = (dir.clone(), tx.clone());
     let spawn = std::thread::Builder::new()
         .name("android-storage-migration".to_owned())
         .spawn(move || {
@@ -993,10 +1024,23 @@ fn spawn_worker(dir: &Path, tx: &Transaction) -> Result<()> {
                     Ok(r) => r,
                     Err(_) => Err(err("安卓迁移工作意外终止")),
                 };
-                if result.is_err() || PAUSE.load(Ordering::Acquire) {
+                let paused = PAUSE.load(Ordering::Acquire);
+                if let Err(error) = &result {
+                    if paused {
+                        log::info!("[android-migration] paused during {:?}; discovered {} files, {} bytes", tx.phase, SCAN_FILES.load(Ordering::Relaxed), SCAN_BYTES.load(Ordering::Relaxed));
+                    } else {
+                        log::error!("[android-migration] worker failed during {:?}: {error}", tx.phase);
+                    }
+                } else if !paused {
+                    log::info!("[android-migration] copy and verification complete");
+                }
+                if result.is_err() || paused {
                     // The in-memory offset may have advanced before an unsuccessful
                     // journal write. Reload the last durable checkpoint, not tx.
-                    let latest = load(&dir).ok().flatten();
+                    let latest = match load(&dir) {
+                        Ok(latest) => latest,
+                        Err(error) => { log::error!("[android-migration] cannot reload checkpoint: {error}"); None }
+                    };
                     if let Some(mut latest) = latest {
                         latest.phase = if PAUSE.load(Ordering::Acquire) {
                             Phase::Paused
@@ -1021,6 +1065,11 @@ fn spawn_worker(dir: &Path, tx: &Transaction) -> Result<()> {
         });
     if let Err(e) = spawn {
         WORKING.store(false, Ordering::Release);
+        log::error!("[android-migration] cannot start worker: {e}");
+        let (dir, mut tx) = failure_checkpoint;
+        tx.phase = Phase::Failed;
+        tx.error = Some(format!("无法启动迁移线程：{e}"));
+        save(&dir, &tx)?;
         return Err(e.into());
     }
     Ok(())
@@ -1038,6 +1087,10 @@ fn offered(internal: &Path, external: Option<&Path>, active: &Path) -> Migration
     let target = external.and_then(|p| data_path(p).ok());
     let mut status = MigrationStatus {
         phase: Phase::Unavailable,
+        manifest_ready: false,
+        interrupted: false,
+        scan_files: 0,
+        scan_bytes: 0,
         source: source.clone(),
         target: target.clone(),
         done_bytes: 0,
@@ -1123,14 +1176,25 @@ pub fn action(
         None => return Err(err("没有可操作的安卓迁移事务")),
     };
     if action == "status" {
-        if phase_in_progress(tx.phase) && !WORKING.load(Ordering::Acquire) {
-            tx.phase = Phase::Paused;
-        }
+        let interrupted = phase_in_progress(tx.phase) && !WORKING.load(Ordering::Acquire);
+        if interrupted { tx.phase = Phase::Paused; }
         if let Err(e) = validate_roots(&tx, internal, external, !tx.activated) {
             tx.phase = Phase::Recovery;
             tx.error = Some(e.to_string());
         }
-        return Ok(tx.status());
+        let mut status = tx.status();
+        if !status.manifest_ready {
+            status.scan_files = SCAN_FILES.load(Ordering::Relaxed);
+            status.scan_bytes = SCAN_BYTES.load(Ordering::Relaxed);
+        }
+        status.interrupted = interrupted && status.phase == Phase::Paused;
+        if status.interrupted {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            if !REPORTED.swap(true, Ordering::AcqRel) {
+                log::warn!("[android-migration] found unfinished checkpoint without worker: manifest={}, files={}/{}", status.manifest_ready, status.done_files, status.total_files);
+            }
+        }
+        return Ok(status);
     }
     if WORKING.load(Ordering::Acquire) {
         if action == "pause" {
@@ -1157,11 +1221,7 @@ pub fn action(
             check_active(active, &tx.source)?;
             absent(&tx.target)?;
             tx.reconcile = tx.manifest_hash.is_some();
-            tx.phase = if tx.manifest_hash.is_some() {
-                Phase::Copying
-            } else {
-                Phase::Preparing
-            };
+            tx.phase = Phase::Preparing;
             tx.error = None;
             save(&dir, &tx)?;
             spawn_worker(&dir, &tx)?;
