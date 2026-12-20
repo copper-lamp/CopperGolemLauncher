@@ -1009,8 +1009,8 @@ fn resolve_pack_root(extracted: &Path) -> Option<PathBuf> {
 }
 
 fn read_manifest(root: &Path) -> Option<Value> {
-    let bytes = std::fs::read(root.join(MANIFEST_FILE)).ok()?;
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+    let file = std::fs::File::open(root.join(MANIFEST_FILE)).ok()?;
+    crate::services::content_archive::read_bedrock_manifest(file).ok()
 }
 
 /// 读 `manifest.json` 的显示名。
