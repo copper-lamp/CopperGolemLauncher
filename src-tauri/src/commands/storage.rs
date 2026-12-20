@@ -10,6 +10,30 @@ use crate::services::storage_scan::{self, ScanSnapshot};
 use crate::services::storage_usage::CleanReport;
 use crate::{error::CommandResult, services::storage, state::KernelContext};
 
+#[cfg(target_os = "android")]
+pub struct AndroidStorageRecovery(pub String);
+
+/// Read-only Android startup state; available even if the kernel could not open storage.
+#[tauri::command]
+pub fn android_storage_status(app: tauri::AppHandle) -> Value {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        if let Some(error) = app.try_state::<AndroidStorageRecovery>() {
+            return serde_json::json!({"mode": "recovery", "error": error.0});
+        }
+        if let (Some(kernel), Ok(internal)) = (app.try_state::<KernelContext>(), app.path().app_data_dir()) {
+            let root = kernel.paths().launcher_root();
+            if root == &internal.join("files") { return serde_json::json!({"mode": "legacy"}); }
+            if storage::android_external_root(&internal).as_ref() == Some(root) {
+                return serde_json::json!({"mode": "external"});
+            }
+        }
+    }
+    let _ = app;
+    serde_json::json!({"mode": "unavailable"})
+}
+
 #[tauri::command]
 pub fn storage_status(kernel: State<'_, KernelContext>) -> CommandResult<Value> {
     storage::status(kernel.paths(), kernel.settings()).map_err(super::into_command_error)

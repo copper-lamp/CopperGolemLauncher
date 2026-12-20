@@ -15,6 +15,9 @@ import java.io.File
  * 应用内部存储——两侧都以"没有提示 = 内部根"为约定，不会各拿一半。
  */
 object AndroidStorageRoot {
+    /** Stable internal control files; never relocated along with launcher data. */
+    fun bridgeDir(context: Context): File = File(context.applicationContext.dataDir, "copper-android-bridge")
+
     private const val HINT = "copper-storage-root.txt"
 
     /** 提示文件位置：`<dataDir>/copper-storage-root.txt`，永远在内部存储上。 */
@@ -44,10 +47,10 @@ object AndroidStorageRoot {
         }
     }
 
-    /** 读取提示；没有提示或内容不是绝对路径时返回 null（调用方回退内部根）。 */
-    fun externalRoot(context: Context): File? {
-        val raw = runCatching { hintFile(context).readText() }.getOrNull()?.trim().orEmpty()
-        if (raw.isEmpty() || !raw.startsWith("/")) return null
+    /** The kernel publishes this only after opening the selected data root. */
+    fun activeRoot(context: Context): File {
+        val raw = File(bridgeDir(context), "active-root").readText().trim()
+        require(raw.startsWith("/")) { "未找到已确认的安卓数据目录" }
         return File(raw)
     }
 }

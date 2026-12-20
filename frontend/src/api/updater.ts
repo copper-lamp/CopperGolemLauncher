@@ -45,6 +45,7 @@ export interface UpdateStatus {
   error_kind: UpdateErrorKind | null;
   /** 是否处于「下载中 / 已就绪」这两个需要持续展示进度的阶段。 */
   active: boolean;
+  resumable?: boolean;
   last_checked_at: number | null;
 }
 

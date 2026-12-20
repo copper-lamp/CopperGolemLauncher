@@ -22,7 +22,7 @@ import router from "./router";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
-import { initI18n } from "./i18n";
+import { initI18n, initLocalI18n } from "./i18n";
 import { initTheme } from "./theme";
 import { initPlatform } from "./composables/usePlatform";
 import { initSettings } from "./composables/useSettings";
@@ -37,6 +37,7 @@ import { markKernelReady } from "./composables/useKernelReady";
 import { initGameSession } from "./composables/useGameSession";
 import { loadAddonFrontends } from "./modules/addonRuntime";
 import { invoke } from "@tauri-apps/api/core";
+import { checkAndroidStorageStatus, finishAndroidStorageCheckWithoutStatus, isAndroidStorageStartup } from "./composables/useAndroidStorageStatus";
 import {
   beginStep,
   endStep,
@@ -180,9 +181,26 @@ app.mount("#app");
 logBoot("info", "加载界面已挂载，开始装配内核能力");
 await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+async function isStorageRecoveryStartup(): Promise<boolean> {
+  if (!isAndroidStorageStartup) return false;
+  if (await waitForIpcBridge(IPC_BRIDGE_TIMEOUT_MS)) {
+    try {
+      return (await checkAndroidStorageStatus()).mode === "recovery";
+    } catch (error) {
+      logBoot("warn", "Android storage status unavailable: " + String(error));
+    }
+  }
+  finishAndroidStorageCheckWithoutStatus();
+  return false;
+}
+
+if (await isStorageRecoveryStartup()) {
+  initLocalI18n();
+  logBoot("info", "Android storage recovery owns this startup");
+} else {
 // Addons load after the core is visible; pending ESM is observed, never cancelled.
 beginStep("addons", "boot.error.step.addons");
-const addonTimer = window.setTimeout(() => timeoutStep("addons", 3000), 3000);
+const addonTimer = window.setTimeout(() => logBoot("warn", "Add-on frontends are still loading"), 3000);
 const addonError = (error: unknown) => {
   failStep("addons", error);
   logBoot("warn", "Addon frontend bootstrap failed: " + String(error));
@@ -245,3 +263,4 @@ watch(
   },
   { immediate: true, deep: true },
 );
+}

@@ -106,17 +106,10 @@ object CopperGameLayout {
     fun isCanonicalInstanceName(name: String): Boolean =
         name.isNotBlank() && sanitizeInstance(name) == name
 
-    /** `<dataRoot>/data/versions`；dataRoot 默认 `filesDir`，有外部根提示时取外部目录。 */
-    fun versionsRoot(context: Context): File =
-        File(dataRoot(context), "data/versions")
+    /** Use the committed launcher root; an available volume is not a data selection. */
+    fun versionsRoot(context: Context): File = File(dataRoot(context), "data/versions")
 
-    /**
-     * 数据根：与 Rust `Paths::resolve` 同一套判定。
-     *
-     * 提示文件由启动器进程的 `AndroidStorageRoot.prepare` 写入；没有提示（外部
-     * 存储不可用、或从未启动过启动器）时回退 `filesDir`，两侧保持一致。
-     */
-    fun dataRoot(context: Context): File = AndroidStorageRoot.externalRoot(context) ?: context.filesDir
+    fun dataRoot(context: Context): File = AndroidStorageRoot.activeRoot(context)
 
     /**
      * 把请求里的实例名解析为磁盘上的实例目录。
@@ -183,13 +176,7 @@ object CopperGameLayout {
 
     /** 退出记录：Rust 通过 `android_game_take_exit` 读取并删除。 */
     fun exitRecordFile(context: Context): File =
-        dataFile(context, EXIT_RECORD)
-
-    /** SAF 选择结果：Rust 通过 `android_apk_pick_result` 读取并删除。 */
-    fun dataResultFile(context: Context, name: String): File = dataFile(context, name)
-
-    private fun dataFile(context: Context, name: String): File =
-        File(File(context.filesDir, "data"), name)
+        File(AndroidStorageRoot.bridgeDir(context), EXIT_RECORD)
 
     /** Android ABI 名 → `System.loadLibrary` 使用的目录名（与 LeviLauncher 一致）。 */
     fun abiToLibDir(abi: String): String = when (abi) {

@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::error::KernelError;
 
 const MANIFEST_FILE: &str = "manifest.json";
+const BEDROCK_MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// addon 内层扫描的最大深度：真实包普遍是「顶层目录 / manifest」，少数会多套一层；
 /// 再深就可能是包内资源目录，继续递归既慢又可能把子包误当独立包。
@@ -76,10 +77,47 @@ pub(crate) fn resolve_world_root(extracted: &Path) -> Result<PathBuf, KernelErro
     })
 }
 
+/// Bedrock accepts line comments in pack manifests. Mask them as whitespace so
+/// strings (including URLs and escaped quotes) and JSON error locations survive.
+pub(crate) fn parse_bedrock_manifest(bytes: &[u8]) -> serde_json::Result<Value> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut masked = None;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if in_string => i += 1,
+            b'"' => in_string = !in_string,
+            b'/' if !in_string && bytes.get(i + 1) == Some(&b'/') => {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                    i += 1;
+                }
+                masked.get_or_insert_with(|| bytes.to_vec())[start..i].fill(b' ');
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    serde_json::from_slice(masked.as_deref().unwrap_or(bytes))
+}
+
+pub(crate) fn read_bedrock_manifest(reader: impl std::io::Read) -> Result<Value, KernelError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(BEDROCK_MANIFEST_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > BEDROCK_MANIFEST_LIMIT {
+        return Err(KernelError::InvalidArgument("Resource manifest is too large".into()));
+    }
+    parse_bedrock_manifest(&bytes)
+        .map_err(|err| KernelError::InvalidArgument(format!("Invalid manifest.json: {err}")))
+}
+
 pub(crate) fn resolve_template_root(extracted: &Path) -> Result<PathBuf, KernelError> {
     let root = resolve_world_root(extracted)?;
-    let manifest: Value = serde_json::from_reader(std::fs::File::open(root.join(MANIFEST_FILE))?)
-        .map_err(|err| KernelError::InvalidArgument(format!("Invalid world template manifest: {err}")))?;
+    let manifest = read_bedrock_manifest(std::fs::File::open(root.join(MANIFEST_FILE))?)?;
     if !has_template_module(&manifest) {
         return Err(KernelError::InvalidArgument("World template manifest must declare a world_template module".into()));
     }
@@ -110,9 +148,13 @@ pub(crate) fn shader_pack_layout(archive: &Path) -> bool {
     let Ok(mut zip) = zip::ZipArchive::new(file) else {
         return false;
     };
+    shader_index_layout(&mut zip)
+}
+
+pub(crate) fn shader_index_layout(zip: &mut zip::ZipArchive<std::fs::File>) -> bool {
     let mut files: Vec<String> = Vec::new();
     for index in 0..zip.len() {
-        let Ok(entry) = zip.by_index(index) else {
+        let Ok(entry) = zip.by_index_raw(index) else {
             return false;
         };
         if entry.is_dir() || entry.size() == 0 {

@@ -20,6 +20,8 @@ import { showToast } from "../../composables/useToast";
 import { useSettings } from "../../composables/useSettings";
 import { useAccount } from "../../composables/useAccount";
 import { usePlatform } from "../../composables/usePlatform";
+import { androidStorageStatus } from "../../composables/useAndroidStorageStatus";
+import AndroidStorageNotice from "../../components/AndroidStorageNotice.vue";
 import {
   beginLaunch,
   endSession,
@@ -426,6 +428,9 @@ function goDownload() {
 
 <template>
   <CoPage :scroll="false" :width="isDesktop ? 'full' : 'default'">
+    <Teleport to="body">
+      <AndroidStorageNotice v-if="!loading && androidStorageStatus?.mode === 'legacy'" placement="home" />
+    </Teleport>
     <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
       <div
         :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"

@@ -13,6 +13,7 @@ import type { AddonFrontendDescriptor } from "./addonRuntime";
 import type { AddonScope } from "./addonScope";
 import type { ActivateAddonV1, AddonEventsV1, AddonJson, CopperCapabilitiesV1, CopperHostSdkV1, LauncherInstanceV1, ModuleBackendErrorV1, NativeCredentialStatusV1, NativeScopeV1 } from "./hostSdkV1";
 import { registerAddonNav, setAddonBreadcrumbs } from "./registry";
+import { registerAddonHomeWidget } from "./homeWidgetRegistry";
 import { showToast } from "../composables/useToast";
 import { gameCatalog, registerVersionSource, toPublicManifest } from "./addonExtensions";
 import { gameInstall, gameLoaders } from "./game-download/api";
@@ -294,6 +295,10 @@ export function activateSdkAddon(
           removeRoute();
           throw error;
         }
+      },
+      addHomeWidget(widget) {
+        scope.assertActive();
+        return scope.own(registerAddonHomeWidget(id, widget));
       },
       addSettingsSection(section) {
         scope.assertActive();

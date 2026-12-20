@@ -61,6 +61,27 @@ struct PackageEntry {
     size: u64,
 }
 
+/// Preview metadata only. Complete archive and payload checks run during install.
+pub(crate) fn inspect_manifest(archive: &Path) -> Result<ModuleManifest, KernelError> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))
+        .map_err(|e| KernelError::Module(format!("模块包不是合法的 zip 容器: {e}")))?;
+    read_root_manifest(&mut zip)
+}
+
+fn read_root_manifest(zip: &mut zip::ZipArchive<impl Read + Seek>) -> Result<ModuleManifest, KernelError> {
+    let mut entry = zip.by_name(MANIFEST_FILE)
+        .map_err(|e| KernelError::Module(format!("模块包缺少根清单: {e}")))?;
+    if !entry.is_file() || entry.size() > MAX_MANIFEST {
+        return Err(KernelError::Module("模块包根清单不是普通文件或超过 1 MiB".into()));
+    }
+    let mut raw = Vec::new();
+    copy_bounded(&mut entry, &mut raw, MAX_MANIFEST)?;
+    if raw.len() as u64 != entry.size() {
+        return Err(KernelError::Module("模块包根清单实际大小与声明不一致".into()));
+    }
+    ModuleManifest::parse_and_validate(&raw)
+}
+
 /// 把 .cglm 解包到调用方提供的空暂存目录。失败时不留下解包内容。
 pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPackage, KernelError> {
     let file = File::open(archive_path).map_err(|e| {
@@ -75,19 +96,7 @@ pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPack
         return Err(KernelError::Module("模块包 ZIP 中央目录不一致或包含重复路径".into()));
     }
 
-    let manifest = {
-        let mut entry = zip.by_name(MANIFEST_FILE)
-            .map_err(|e| KernelError::Module(format!("模块包缺少根清单: {e}")))?;
-        if !entry.is_file() || entry.size() > MAX_MANIFEST {
-            return Err(KernelError::Module("模块包根清单不是普通文件或超过 1 MiB".into()));
-        }
-        let mut raw = Vec::new();
-        copy_bounded(&mut entry, &mut raw, MAX_MANIFEST)?;
-        if raw.len() as u64 != entry.size() {
-            return Err(KernelError::Module("模块包根清单实际大小与声明不一致".into()));
-        }
-        ModuleManifest::parse_and_validate(&raw)?
-    };
+    let manifest = read_root_manifest(&mut zip)?;
 
     let entries = inspect_entries(&mut zip, &manifest)?;
     match fs::symlink_metadata(dest) {
@@ -1033,6 +1042,17 @@ mod tests {
         manifest["frontend"]["sdk_version"] = 1.into();
         manifest.as_object_mut().unwrap().remove("backend");
         serde_json::to_vec(&manifest).unwrap()
+    }
+
+    #[test]
+    fn module_preview_needs_only_manifest_but_install_checks_payload() {
+        let raw = schema_three_manifest();
+        let archive = build_package("manifest-preview", &[(MANIFEST_FILE, &raw)]);
+        let dest = temp_dest("manifest-preview");
+        assert!(inspect_manifest(&archive).is_ok());
+        assert!(extract_package(&archive, &dest).is_err());
+        let _ = fs::remove_dir_all(dest);
+        let _ = fs::remove_file(archive);
     }
 
     #[test]

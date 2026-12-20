@@ -1587,6 +1587,9 @@ pub fn handle_status(ctx: &Ctx, payload: &Value) {
             spawn_batch(ctx, &pkg.version_id, Some(task_id));
         }
         DownloadStatus::Failed => {
+            if pkg.state != "failed" && pkg.state != "cancelling" {
+                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameDownloadFailed);
+            }
             let message = payload
                 .get("error")
                 .and_then(Value::as_str)
@@ -1812,6 +1815,9 @@ pub async fn run_batch(
                 &error,
                 KernelError::StoreEntitlement(StoreEntitlementError::ServiceRefused { code: 501, .. })
             );
+            if !matches!(&error, KernelError::Cancelled(_)) {
+                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameInstallFailed);
+            }
             publish_failed(
                 ctx,
                 &version_id,
@@ -1828,6 +1834,7 @@ pub async fn run_batch(
     // 既没装上、也没留下任何原因，而它们往往只是被同一个原因（授权 / 磁盘空间）连带
     // 影响——继续跑完，每个实例都会拿到属于它自己的结论。
     let mut first_error: Option<String> = None;
+    let mut report_failure = false;
     let mut installed = 0usize;
     for (index, target) in targets.iter().enumerate() {
         progress.set_completed(index);
@@ -1857,6 +1864,7 @@ pub async fn run_batch(
                         target.instance
                     );
                 }
+                report_failure |= !matches!(&error, KernelError::Cancelled(_));
                 first_error.get_or_insert(message);
             }
         }
@@ -1882,6 +1890,9 @@ pub async fn run_batch(
             // 保留整包以便「重试安装」不必重新下载；失败原因落在实例记录上。
             let _ = set_package_state(ctx, &version_id, "ready", Some(message));
             progress.finish(Some(message.clone()));
+            if report_failure {
+                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameInstallFailed);
+            }
             publish_failed(ctx, &version_id, message, None);
         }
     }

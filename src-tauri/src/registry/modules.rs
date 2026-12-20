@@ -252,25 +252,31 @@ impl ModuleRegistry {
 
     /// 依次启动全部模块；失败仅标记对应模块，不中断其它模块。
     pub fn boot(&self, kernel: &KernelContext) {
-        self.boot_origin(kernel, None);
+        self.boot_origin(kernel, None, None);
     }
 
     pub fn boot_builtins(&self, kernel: &KernelContext) {
-        self.boot_origin(kernel, Some(ModuleOrigin::Builtin));
+        self.boot_origin(kernel, Some(ModuleOrigin::Builtin), None);
     }
 
     pub fn boot_addons(&self, kernel: &KernelContext) {
-        self.boot_origin(kernel, Some(ModuleOrigin::Addon));
+        self.boot_origin(kernel, Some(ModuleOrigin::Addon), None);
     }
 
-    fn boot_origin(&self, kernel: &KernelContext, origin: Option<ModuleOrigin>) {
+    #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+    pub(crate) fn boot_development_addon(&self, kernel: &KernelContext, id: &str) {
+        self.boot_origin(kernel, Some(ModuleOrigin::Addon), Some(id));
+    }
+
+    fn boot_origin(&self, kernel: &KernelContext, origin: Option<ModuleOrigin>, only_id: Option<&str>) {
         let _lifecycle = self.lifecycle.lock();
         let modules = self.modules.read().clone();
         for m in modules {
             if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
                 break;
             }
-            if origin.is_some_and(|origin| self.origin_of(m.id()) != origin)
+            if only_id.is_some_and(|id| m.id() != id)
+                || origin.is_some_and(|origin| self.origin_of(m.id()) != origin)
                 || !self.is_enabled(kernel, m.id()) {
                 continue;
             }
@@ -526,6 +532,16 @@ impl ModuleRegistry {
     pub fn mark_failed(&self, id: &str, error: String) {
         self.states.write().insert(id.to_string(), ModuleState::Failed);
         self.errors.write().insert(id.to_string(), error);
+    }
+
+    #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+    pub(crate) fn mark_dev_frontend_stopped(&self, id: &str) {
+        let _lifecycle = self.lifecycle.lock();
+        if self.addon_manifests.read().get(id).is_some_and(|manifest| {
+            !manifest.is_native() && manifest.backend.is_none() && manifest.frontend.sdk_version == Some(1)
+        }) {
+            self.states.write().insert(id.to_owned(), ModuleState::Stopped);
+        }
     }
 
     pub(crate) fn mark_native_stopped(&self, id: &str) {

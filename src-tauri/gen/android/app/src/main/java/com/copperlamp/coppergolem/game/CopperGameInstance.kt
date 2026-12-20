@@ -306,6 +306,7 @@ data class CopperGameInstance(
         const val EXTRA_PACKAGE = "com.copperlamp.coppergolem.extra.PACKAGE"
 
         /** Whether the launcher should load enabled preload-native modules. */
+        internal const val EXTRA_INSTANCE_DIR = "com.copperlamp.coppergolem.extra.INSTANCE_DIR"
         const val EXTRA_NATIVE_MODS = "com.copperlamp.coppergolem.extra.NATIVE_MODS"
 
         /**
@@ -322,7 +323,9 @@ data class CopperGameInstance(
                 ?: throw IllegalArgumentException("缺少实例名")
             require(rawName.isNotBlank()) { "实例名为空" }
 
-            val root = CopperGameLayout.resolveInstanceDir(context, rawName)
+            val root = intent.getStringExtra(EXTRA_INSTANCE_DIR)?.let { path ->
+                File(path).also { require(it.isAbsolute && it.name == rawName && it.isDirectory) { "实例目录不可用: $rawName" } }
+            } ?: CopperGameLayout.resolveInstanceDir(context, rawName)
             val name = root.name
 
             val baseApk = CopperGameLayout.baseApk(root)

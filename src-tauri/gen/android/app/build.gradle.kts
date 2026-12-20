@@ -69,6 +69,10 @@ android {
             }
         }
         getByName("release") {
+            // 保留已分发 APK 的签名证书，确保存量用户可覆盖安装。
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            isJniDebuggable = false
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }

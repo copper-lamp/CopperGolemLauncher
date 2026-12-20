@@ -1,6 +1,7 @@
 package com.copperlamp.coppergolem.game
 
 import android.app.Activity
+import com.copperlamp.coppergolem.AndroidStorageRoot
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -29,12 +30,11 @@ import java.util.concurrent.Executors
  * `android_apk_pick_result` 取结果文件中的绝对路径。
  *
  * 结果文件即文件信箱（与退出记录同构）：
- * `<filesDir>/data/apk_pick_result.json` = `{ requestId, path, displayName, error }`。
+ * `<dataDir>/copper-android-bridge/apk-pick/<requestId>/apk_pick_result.json` = `{ requestId, path, displayName, error }`。
  * 键名与 Rust 侧 `platform::android::ApkPickResult` 的 camelCase 序列化一一对应，
  * 改键名必须两侧同步。
  *
- * 事务目录由内核在导入完成后整体落位或回滚；未完成的残留在下次进入本界面时
- * 按保留时长清理（见 [pruneTransactions]）。
+ * 事务目录由内核登记，在导入完成后整体落位或回滚。
  */
 class CopperApkPickerActivity : Activity() {
     private var requestId: String = ""
@@ -62,7 +62,6 @@ class CopperApkPickerActivity : Activity() {
             type = "*/*"
         }
         try {
-            pruneTransactions()
             startActivityForResult(picker, REQUEST_PICK)
         } catch (error: Throwable) {
             publishError("无法打开系统文件选择器: ${error.message ?: error.javaClass.simpleName}")
@@ -129,35 +128,23 @@ class CopperApkPickerActivity : Activity() {
         super.onDestroy()
     }
 
-    /** 从内核登记记录解析并验证本次事务目标。 */
-    private fun transactionRoot(): File? {
-        val requestFile = File(File(filesDir, "data/apk_import_requests"), "$requestId.json")
-        val record = runCatching { JSONObject(requestFile.readText()) }.getOrNull() ?: return null
-        if (record.optString("requestId") != requestId) return null
-        val path = record.optString("transactionPath")
-        if (path.isBlank()) return null
-        val transaction = File(path).canonicalFile
-        val root = transaction.parentFile?.canonicalFile ?: return null
-        val versionsRoot = root.parentFile ?: return null
-        if (transaction.name != requestId || root.name != ".import") return null
-        val defaultVersions = File(File(filesDir, "data"), "versions").canonicalFile
-        val privateRoot = filesDir.canonicalFile
-        if (versionsRoot != defaultVersions && !versionsRoot.toPath().startsWith(privateRoot.toPath())) return null
-        return transaction
-    }
+    private fun mailboxFile(name: String): File =
+        File(File(File(AndroidStorageRoot.bridgeDir(this), "apk-pick"), requestId), name)
 
-    /**
-     * 清理过期且符合请求 ID 格式的事务目录，避免进程异常退出后留下大文件。
-     */
-    private fun pruneTransactions() {
-        val root = File(filesDir, "data/versions/.import")
-        val directories = root.listFiles() ?: return
-        val deadline = System.currentTimeMillis() - TRANSACTION_RETENTION_MS
-        for (directory in directories) {
-            if (!directory.isDirectory || directory.lastModified() > deadline) continue
-            if (!UUID_REGEX.matches(directory.name)) continue
-            if (!directory.deleteRecursively()) Log.w(TAG, "清理过期导入事务失败: ${directory.name}")
-        }
+    /** 从固定内部信箱读取内核登记；载荷仍暂存在实例所在卷。 */
+    private fun transactionRoot(): File? {
+        val record = runCatching { JSONObject(mailboxFile("request.json").readText()) }.getOrNull() ?: return null
+        if (record.optString("requestId") != requestId) return null
+        val path = File(record.optString("transactionPath"))
+        if (!path.isAbsolute) return null
+        val transaction = path.canonicalFile
+        val importRoot = transaction.parentFile ?: return null
+        val versionsRoot = importRoot.parentFile ?: return null
+        if (transaction.name != requestId || importRoot.name != ".import") return null
+        val app = applicationContext
+        val appRoots = listOf(app.filesDir) + app.getExternalFilesDirs(null).filterNotNull()
+        if (appRoots.none { versionsRoot.toPath().startsWith(it.canonicalFile.toPath()) }) return null
+        return transaction
     }
 
     private fun queryDisplayName(uri: Uri): String = try {
@@ -304,7 +291,7 @@ class CopperApkPickerActivity : Activity() {
         0L
     }
 
-    private fun progressFile(): File = CopperGameLayout.dataResultFile(this, PROGRESS_FILE)
+    private fun progressFile(): File = mailboxFile(PROGRESS_FILE)
 
     /**
      * 写进度快照。临时文件 + rename：内核可能正好在读，不能让它看到半截 JSON。
@@ -336,7 +323,7 @@ class CopperApkPickerActivity : Activity() {
 
     /** 内核写的取消标记是否指向本次请求。 */
     private fun isCancelled(): Boolean {
-        val file = CopperGameLayout.dataResultFile(this, CANCEL_FILE)
+        val file = mailboxFile(CANCEL_FILE)
         if (!file.isFile) return false
         val record = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return false
         return record.optString("requestId") == requestId
@@ -359,8 +346,9 @@ class CopperApkPickerActivity : Activity() {
         if (resolved) return
         resolved = true
         runCatching {
-            val file = CopperGameLayout.dataResultFile(this, RESULT_FILE)
-            file.parentFile?.mkdirs()
+            val file = mailboxFile(RESULT_FILE)
+            // Never recreate a mailbox the kernel already discarded.
+            if (!UUID_REGEX.matches(requestId) || file.parentFile?.isDirectory != true) return@runCatching
             val temp = File(file.absolutePath + ".tmp")
             temp.writeText(payload.toString())
             if (!temp.renameTo(file)) {
@@ -377,9 +365,6 @@ class CopperApkPickerActivity : Activity() {
     companion object {
         private const val TAG = "CopperApkPicker"
         private const val REQUEST_PICK = 0x4150
-
-        /** 未完成事务的最长保留时长（6 小时）。 */
-        private const val TRANSACTION_RETENTION_MS = 6L * 60 * 60 * 1000
 
         /** 进度快照的最小写盘间隔：4 次/秒足够看出「在动」，又不会拖慢复制。 */
         private const val PROGRESS_INTERVAL_MS = 250L

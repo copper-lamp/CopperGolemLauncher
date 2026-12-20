@@ -26,6 +26,8 @@ import { homeVersionsRoot } from "../../api/home";
 import { storageStatus } from "../../api/storage";
 import { useStorageScan } from "../../composables/useStorageScan";
 import { usePlatform } from "../../composables/usePlatform";
+import { androidStorageStatus } from "../../composables/useAndroidStorageStatus";
+import AndroidStorageNotice from "../../components/AndroidStorageNotice.vue";
 
 const { t } = useI18n();
 const { get, set } = useSettings();
@@ -115,6 +117,8 @@ onMounted(() => {
       <p class="game-dir__resolved">{{ t("settings.storage.resolved", { path: resolvedRoot || "—" }) }}</p>
       <p v-if="(gameDir.trim() && resolvedRoot !== gameDir.trim()) || environmentOverride" class="game-dir__warn">{{ t("settings.storage.overridden") }}</p>
     </SettingSection>
+
+    <AndroidStorageNotice v-if="androidStorageStatus?.mode === 'legacy'" placement="settings" />
 
     <StorageUsageCard />
 

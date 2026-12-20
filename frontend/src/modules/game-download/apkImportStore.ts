@@ -134,6 +134,7 @@ function fail(error: unknown): void {
 }
 
 function finishCancelled(): void {
+  if (pickRequestId) void discardApkImportTransaction(pickRequestId);
   token += 1;
   task.value = null;
   picked = null;
@@ -180,7 +181,6 @@ async function runPick(current: number): Promise<void> {
     settled = true;
     if (current !== token) return;
     if (cancelRequested) {
-      if (pickRequestId) void discardApkImportTransaction(pickRequestId).catch(() => {});
       finishCancelled();
       return;
     }
@@ -297,6 +297,7 @@ export async function submitInstanceName(rawName: string): Promise<void> {
     const info = await gameImportApk(source.path, finalName);
     settled = true;
     if (current !== token) return;
+    if (pickRequestId) void discardApkImportTransaction(pickRequestId);
     const done = task.value;
     if (done) {
       done.phase = "done";
@@ -333,6 +334,9 @@ export async function submitInstanceName(rawName: string): Promise<void> {
       finishCancelled();
       return;
     }
+    if (pickRequestId) void discardApkImportTransaction(pickRequestId);
+    pickRequestId = null;
+    picked = null;
     fail(error);
   }
 }
@@ -397,18 +401,11 @@ export function cancelApkImport(): void {
   if (next.phase === "importing") void gameCancelApkImport().catch(() => {});
 }
 
-/** 失败后重试：沿用选中文件与实例名，重走命名解析与导入。 */
+/** 失败后重新选择；内核回滚后不能复用已删除的暂存文件。 */
 export function retryApkImport(): void {
   const next = task.value;
   if (!next || next.phase !== "failed") return;
-  if (!picked) {
-    startApkImport();
-    return;
-  }
-  next.phase = "naming";
-  next.pendingName = false;
-  next.error = null;
-  void submitInstanceName(next.instanceName || instanceNameFrom(next.fileName));
+  startApkImport();
 }
 
 /** 关闭失败卡片（成功卡片到点自己消失，不需要这个入口）。 */

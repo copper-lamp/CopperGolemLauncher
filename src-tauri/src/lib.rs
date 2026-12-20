@@ -8,6 +8,8 @@
 #![allow(dead_code)]
 
 mod commands;
+#[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+mod dev_module_deploy;
 pub mod pe;
 pub mod error;
 mod modules;
@@ -189,6 +191,8 @@ const DEFAULT_CONCURRENCY: usize = 3;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let boot = std::time::Instant::now();
+    let boot_wall = services::telemetry::wall_now();
     init_logging();
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -206,7 +210,7 @@ pub fn run() {
         .register_uri_scheme_protocol(registry::frontend::SCHEME, |app, request| {
             registry::frontend::serve_asset(&app, request)
         })
-        .setup(|app| {
+        .setup(move |app| {
             let runtime = tauri::async_runtime::handle().inner().clone();
 
             // 启动早期注入系统代理到环境变量，使只读 env 的下游（下载引擎等）一并走代理。
@@ -219,21 +223,33 @@ pub fn run() {
             //
             // `prepare` 会建目录并做写探针：目录"存在但不可写"是此前最难定位的
             // 一类启动失败（裸 `os error 5`，不带路径），现在会带着目录名报出。
-            let mut resolved = Paths::resolve(app.handle())
-                .map_err(|e| KernelError::startup("解析数据目录", e))?;
-            resolved
-                .prepare()
-                .map_err(|e| KernelError::startup("准备数据目录", e))?;
-            // 目录就绪后立刻挂文件日志，让后续每一步初始化都有落盘现场。
-            attach_file_sink(resolved.logs_dir());
-            let paths = Arc::new(resolved);
-            // 装载后端需要数据目录来落模块私有存储；KernelContext 会另行接管一份引用。
-
-            let db = Arc::new(DatabaseService::open(paths.db_file()).map_err(|e| {
-                KernelError::startup(format!("打开数据库 {}", paths.db_file().display()), e)
-            })?);
-            db.migrate_scope("core", CORE_MIGRATIONS)
-                .map_err(|e| KernelError::startup("执行内核 schema 迁移", e))?;
+            log::info!("[boot] resolving storage root");
+            let opened = (|| -> Result<_, KernelError> {
+                let mut resolved = Paths::resolve(app.handle())
+                    .map_err(|e| KernelError::startup("解析数据目录", e))?;
+                resolved.prepare().map_err(|e| KernelError::startup("准备数据目录", e))?;
+                log::info!("[boot] storage root selected: {}", resolved.launcher_root().display());
+                attach_file_sink(resolved.logs_dir());
+                let paths = Arc::new(resolved);
+                let db = Arc::new(DatabaseService::open(paths.db_file()).map_err(|e| {
+                    KernelError::startup(format!("打开数据库 {}", paths.db_file().display()), e)
+                })?);
+                db.migrate_scope("core", CORE_MIGRATIONS)
+                    .map_err(|e| KernelError::startup("执行内核 schema 迁移", e))?;
+                Ok((paths, db))
+            })();
+            let (paths, db) = match opened {
+                Ok(opened) => opened,
+                #[cfg(target_os = "android")]
+                Err(error) => {
+                    log::error!("[boot] Android storage recovery required: {error}");
+                    app.manage(commands::storage::AndroidStorageRecovery(error.to_string()));
+                    return Ok(());
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(error) => return Err(error.into()),
+            };
+            log::info!("[boot] launcher database ready");
 
             // 平台后端：按当前平台装配（凭证存储等），供各服务注入。
             let backends = Arc::new(platform::Backends::assemble());
@@ -247,6 +263,7 @@ pub fn run() {
                 SettingsService::new(db.clone(), events.clone(), settings_defaults())
                     .map_err(|e| KernelError::startup("装载设置服务", e))?,
             );
+            services::telemetry::start(paths.data_dir().to_path_buf(), boot, boot_wall, settings.telemetry_policy(boot));
             // GitHub 统一加速：所有 GitHub 流量的候选链、测速与地区默认都由它决定。
             let github_proxy = Arc::new(GithubProxyService::new(
                 settings.clone(),
@@ -398,15 +415,43 @@ pub fn run() {
                 kernel.paths().data_dir().join("host"),
                 kernel.paths().modules_dir().to_path_buf(),
             ));
+            #[cfg(target_os = "android")]
+            if std::env::var_os("COPPER_DATA_DIR").is_none() {
+                #[cfg(debug_assertions)]
+                let record_root = dev_module_deploy::root(app.handle()).is_none();
+                #[cfg(not(debug_assertions))]
+                let record_root = true;
+                if record_root {
+                    if let Err(error) = services::storage::publish_android_active_root(kernel.paths()) {
+                        log::error!("[boot] Could not publish Android storage root: {error}");
+                        app.manage(commands::storage::AndroidStorageRecovery(error.to_string()));
+                        return Ok(());
+                    }
+                }
+            }
             app.manage(kernel);
             modules::recover_jobs(app.state::<KernelContext>().inner());
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
-            let app_for_addons = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let kernel = app_for_addons.state::<KernelContext>();
-                kernel.modules().boot_addons(kernel.inner());
-                log::info!("[kernel] 附加模块后台启动阶段已完成");
-            });
+            #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+            let boot_from_dev_inbox = dev_module_deploy::root(app.handle())
+                .filter(|root| root == app.state::<KernelContext>().paths().launcher_root())
+                .is_some_and(|root| match dev_module_deploy::start(app.handle().clone(), root) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::error!("[dev-module] could not start deployment inbox: {error}");
+                        false
+                    }
+                });
+            #[cfg(not(all(debug_assertions, any(windows, target_os = "android"))))]
+            let boot_from_dev_inbox = false;
+            if !boot_from_dev_inbox {
+                let app_for_addons = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let kernel = app_for_addons.state::<KernelContext>();
+                    kernel.modules().boot_addons(kernel.inner());
+                    log::info!("[kernel] 附加模块后台启动阶段已完成");
+                });
+            }
             updater_for_boot.spawn_background_check();
 
             Ok(())
@@ -415,6 +460,7 @@ pub fn run() {
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
+            commands::storage::android_storage_status,
             commands::logs::read_launcher_log,
             commands::storage::storage_preview,
             commands::storage::storage_apply,
@@ -668,6 +714,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                services::telemetry::stop();
                 if let Some(native) = app.try_state::<registry::native_backend::NativeBackends>() {
                     native.shutdown();
                 }

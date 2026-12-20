@@ -266,6 +266,47 @@ pub(crate) fn install_confirmed_package(
     })
 }
 
+#[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+pub(crate) fn install_development_package(
+    kernel: &KernelContext,
+    native: &super::native_backend::NativeBackends,
+    archive: &Path,
+    needs_restart: &mut Option<String>,
+) -> Result<InstallOutcome, KernelError> {
+    let modules_dir = kernel.paths().modules_dir();
+    install_local(archive, modules_dir, None, |staging, manifest, digest, pin| {
+        let id = &manifest.id;
+        if manifest.frontend.sdk_version != Some(1) || manifest.backend.is_some() {
+            return Err(KernelError::Module("Development deployment requires a frontend SDK v1 package without a legacy DLL".into()));
+        }
+        if kernel.modules().is_registered(id) && kernel.modules().origin_of(id).is_builtin() {
+            return Err(KernelError::Module("Cannot replace a built-in module".into()));
+        }
+        if native.requires_restart(id) {
+            *needs_restart = Some(id.clone());
+            return Err(KernelError::Module("The native module image is still mapped".into()));
+        }
+        if manifest.is_native() {
+            validate_replacement(kernel, id, true)?;
+            native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(&|id| native.retire_blocking(id)))?;
+            detach_replaced_registration(kernel, id);
+        } else {
+            validate_legacy_replacement(kernel, id)?;
+            if kernel.modules().is_running(id) {
+                let current = kernel.modules().active_addon_manifest(kernel, id)
+                    .ok_or_else(|| KernelError::Module("Cannot replace an unrecognized active module".into()))?;
+                if current.backend.is_some() || current.frontend.sdk_version != Some(1) {
+                    return Err(KernelError::Module("Cannot replace an active legacy module".into()));
+                }
+            }
+            promote_legacy(staging, modules_dir, id)?;
+            kernel.modules().mark_dev_frontend_stopped(id);
+            detach_replaced_registration(kernel, id);
+        }
+        Ok(())
+    })
+}
+
 fn detach_replaced_registration(kernel: &KernelContext, id: &str) {
     kernel.modules().mark_native_stopped(id);
     if let Err(error) = kernel.modules().unregister(id) {

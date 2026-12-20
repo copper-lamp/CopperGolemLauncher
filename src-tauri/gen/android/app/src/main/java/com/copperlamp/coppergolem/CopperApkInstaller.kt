@@ -15,7 +15,7 @@ import java.io.File
  *
  * content URI 必须由 FileProvider 生成：直接传 file:// 在 targetSdk 24+ 会抛
  * FileUriExposedException，安装器也拿不到读权限。authority 与 AndroidManifest 的
- * FileProvider 声明一致，路径必须落在 file_paths.xml 声明的 cache-path 下。
+ * FileProvider 声明一致，路径必须落在 file_paths.xml 声明的专用更新目录下。
  */
 object CopperApkInstaller {
     private const val TAG = "CopperApkInstaller"
@@ -43,8 +43,9 @@ object CopperApkInstaller {
             return false
         }
         return try {
-            val file = File(path)
-            if (!file.isFile) {
+            val root = File(context.filesDir, "copper-update-packages").canonicalFile
+            val file = File(path).canonicalFile
+            if (!file.toPath().startsWith(root.toPath()) || !file.isFile || file.extension.lowercase() != "apk") {
                 Log.e(TAG, "更新包不存在: $path")
                 return false
             }
@@ -52,6 +53,7 @@ object CopperApkInstaller {
             val uri = FileProvider.getUriForFile(context, authority, file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, MIME_APK)
+                clipData = android.content.ClipData.newRawUri("launcher-update", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 // 用 Application 上下文启动必须带 NEW_TASK，否则抛 AndroidRuntimeException。
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

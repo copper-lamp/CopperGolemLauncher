@@ -35,6 +35,8 @@ pub struct Paths {
     versions_dir: PathBuf,
     modules_dir: PathBuf,
     cache_dir: PathBuf,
+    android_bridge_dir: PathBuf,
+    update_packages_dir: PathBuf,
     logs_dir: PathBuf,
     db_file: PathBuf,
 }
@@ -57,6 +59,8 @@ impl Paths {
         let db_file = data_dir.join("copper.db");
         Self {
             root: root.clone(),
+            android_bridge_dir: root.join("copper-android-bridge"),
+            update_packages_dir: root.join("copper-update-packages"),
             locator_dir: root.join("bootstrap"),
             game_override: None,
             data_dir,
@@ -81,34 +85,38 @@ impl Paths {
     pub fn resolve(app: &AppHandle) -> Result<Self, KernelError> {
         let app_data = app.path().app_data_dir()
             .map_err(|e| KernelError::Config(format!("无法解析应用数据目录 app_data_dir: {e}")))?;
+        #[cfg(all(debug_assertions, target_os = "android"))]
+        if let Some(root) = crate::dev_module_deploy::root(app) {
+            let mut paths = Self::with_root(root.clone());
+            paths.android_bridge_dir = app_data.join("copper-android-bridge");
+            paths.update_packages_dir = root.join("copper-update-packages");
+            return Ok(paths);
+        }
         #[cfg(target_os = "android")]
         let legacy = app_data.join("files");
         #[cfg(not(target_os = "android"))]
         let legacy = app_data.clone();
         let locator = legacy.join("bootstrap");
         #[cfg(not(target_os = "android"))]
-        let default = app_data.clone();
+        let root = super::storage::bootstrap(&locator, &app_data, &legacy, non_empty_env("COPPER_DATA_DIR"))?;
         #[cfg(target_os = "android")]
-        let default = {
-            // 安卓默认根改到 `Android/data/<包名>/files`（应用外部存储）。路径由
-            // Kotlin 在 `Application.onCreate` 写入提示文件——那时早于 Rust 内核
-            // 启动，游戏进程也能独立读到同一份提示。
-            //
-            // 提示缺失（外部存储不可用 / 从未启动过）或目标不可写时回退内部存储：
-            // 两端都遵守「没有提示 = 内部根」，不会一半走外部、一半走内部。
-            match super::storage::android_external_root(&locator) {
-                Some(target) if target != legacy => {
-                    super::storage::adopt_android_root(&legacy, &target);
-                    target
-                }
-                _ => legacy.clone(),
-            }
+        let root = match non_empty_env("COPPER_DATA_DIR") {
+            Some(root) => root,
+            None => super::storage::android_boot_root(&app_data, &legacy, &locator)?,
         };
-        let root = super::storage::bootstrap(&locator,&default,&legacy,non_empty_env("COPPER_DATA_DIR"))?;
         let mut paths = Self::with_root(root);
+        #[cfg(target_os = "android")]
+        {
+            // Stable host IPC, outside both the legacy files/ tree and movable data.
+            paths.android_bridge_dir = app_data.join("copper-android-bridge");
+            paths.update_packages_dir = legacy.join("copper-update-packages");
+        }
         if non_empty_env("COPPER_DATA_DIR").is_none() { paths.game_override = super::storage::game_override(&locator)?; }
         paths.locator_dir = if non_empty_env("COPPER_DATA_DIR").is_some() { paths.root.join("bootstrap") } else { locator };
-        paths.logs_dir = Self::resolve_logs_dir_for(&paths.data_dir);
+        #[cfg(not(target_os = "android"))]
+        { paths.logs_dir = Self::resolve_logs_dir_for(&paths.data_dir); }
+        #[cfg(target_os = "android")]
+        { paths.logs_dir = paths.android_bridge_dir.join("logs"); }
         Ok(paths)
     }
 
@@ -162,6 +170,8 @@ impl Paths {
     }
 
     pub fn launcher_root(&self) -> &PathBuf { &self.root }
+    pub fn update_packages_dir(&self) -> &Path { &self.update_packages_dir }
+    pub fn android_bridge_dir(&self) -> &Path { &self.android_bridge_dir }
     pub fn locator_dir(&self) -> &PathBuf { &self.locator_dir }
     pub fn game_root(&self, settings:&SettingsService) -> PathBuf {
         if let Some(versions)=non_empty_env(VERSIONS_DIR_ENV){return versions.parent().unwrap_or(&versions).to_owned();}

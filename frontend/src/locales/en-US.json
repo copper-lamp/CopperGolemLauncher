@@ -13,6 +13,13 @@
     "requiredTitle":"Install required components", "requiredBody":"This operation needs the managed lip daemon and .NET 10 runtime. Download and verify the official packages, then continue this operation once.",
     "installing":"Installing and checking components…", "cancel":"Cancel", "installContinue":"Install and continue"
   },
+  "androidStorageNotice": {
+    "title": "Android legacy storage",
+    "upgrade": "You can keep using your existing data location after an in-place upgrade.",
+    "uninstall": "Uninstalling the app deletes its data, including worlds. Deleted data cannot be recovered. Back up your data before uninstalling.",
+    "recoveryTitle": "Android storage recovery required",
+    "recoveryDetail": "The launcher could not safely determine which data location to use, so startup is paused. Do not move or delete any existing data. Close and reopen the launcher; if the problem persists, contact support."
+  },
   "app": {
     "name": "Copper Golem",
     "tagline": "Copper Golem Launcher"
@@ -107,6 +114,16 @@
       "privacy": "Privacy",
       "update": "Updates",
       "about": "About"
+    },
+    "privacy": {
+      "analytics": "Participate in the user improvement program",
+      "agreements": "Agreements",
+      "eula": "End User License Agreement (EULA)",
+      "open_source_license": "Open-source license",
+      "view_agreement": "View",
+      "save_failed": "Could not save the privacy setting. Please try again.",
+      "settings_unavailable": "The usage analytics setting could not be loaded.",
+      "retry": "Retry"
     },
     "general": {
       "language": "Language",
@@ -533,6 +550,9 @@
     "later": "Later",
     "view_release": "View release",
     "open_page_failed": "Could not open the release page",
+    "apk_download_hint": "A new version is available. Download it to install with the system installer.",
+    "resume_download": "Resume download",
+    "ready_toast_apk": "Update v{version} is downloaded and ready to install",
     "ready_toast": "Update v{version} is ready — restart to apply"
   },
   "download": {

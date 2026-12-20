@@ -194,6 +194,7 @@ type DownloadListener = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
 
 struct ManagerInner {
     tasks: Mutex<HashMap<u64, Arc<TaskState>>>,
+    destinations: Mutex<HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// 并发名额。调整并发数时整体替换（旧信号量的等待者会随旧信号量一起失效，
     /// 因此调整前必须先把排队任务唤回并重新派发，见 `set_concurrency`）。
     semaphore: Mutex<Arc<tokio::sync::Semaphore>>,
@@ -280,6 +281,7 @@ impl DownloadManager {
         Self {
             inner: Arc::new(ManagerInner {
                 tasks: Mutex::new(HashMap::new()),
+                destinations: Mutex::new(HashMap::new()),
                 semaphore: Mutex::new(Arc::new(tokio::sync::Semaphore::new(
                     concurrency.max(1),
                 ))),
@@ -529,8 +531,10 @@ impl DownloadManager {
         }
         state.error.lock().take();
         *state.cancel_token.lock() = CancellationToken::new();
-        let _ = std::fs::remove_file(&state.part_path);
-        state.downloaded_bytes.store(0, Ordering::Relaxed);
+        if state.options.remove_on_cancel {
+            let _ = std::fs::remove_file(&state.part_path);
+            state.downloaded_bytes.store(0, Ordering::Relaxed);
+        }
         state.speed_bytes_per_sec.store(0, Ordering::Relaxed);
         state.pause_requested.store(false, Ordering::SeqCst);
         self.clear_phase(&state);
@@ -727,7 +731,17 @@ impl DownloadManager {
     /// 派生单个任务的运行循环。
     fn spawn_run(&self, state: Arc<TaskState>) {
         let inner = self.inner.clone();
+        let destination = {
+            let mut destinations = inner.destinations.lock();
+            destinations.retain(|_, lock| lock.strong_count() > 0);
+            destinations.get(&state.dest).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                destinations.insert(state.dest.clone(), Arc::downgrade(&lock));
+                lock
+            })
+        };
         self.inner.runtime.spawn(async move {
+            let _writer = destination.lock().await;
             if let Err(e) = run_task(inner, state.clone()).await {
                 warn!("download task {} exited with error: {e}", state.id);
             }

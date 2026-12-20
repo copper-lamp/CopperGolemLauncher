@@ -352,7 +352,11 @@ button.home-widget__row:is(:hover, :focus-visible) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 196px;
+  box-sizing: border-box;
+  width: min(212px, calc(100vw - 16px));
+  max-height: min(320px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--copper-space-2);
   border-radius: var(--copper-radius-md);
   background: var(--copper-surface);
@@ -361,6 +365,7 @@ button.home-widget__row:is(:hover, :focus-visible) {
 
 .home-widgets__menu-item {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--copper-space-2);
   width: 100%;
@@ -385,6 +390,7 @@ button.home-widget__row:is(:hover, :focus-visible) {
 }
 
 .home-widgets__menu-sep {
+  flex-shrink: 0;
   height: 1px;
   margin: var(--copper-space-1) 0;
   background: var(--copper-surface-3);

@@ -224,6 +224,9 @@ fn asset_response(
         .status(status)
         .header(tauri::http::header::CONTENT_TYPE, content_type)
         .header(tauri::http::header::VARY, "Origin");
+    // Development deployments can reuse the same version and asset names.
+    #[cfg(debug_assertions)]
+    { response = response.header(tauri::http::header::CACHE_CONTROL, "no-store"); }
     if let Some(origin) = origin.filter(|value| allowed_asset_origin(value)) {
         response = response.header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }

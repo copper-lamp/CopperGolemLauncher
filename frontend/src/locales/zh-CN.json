@@ -13,6 +13,13 @@
     "requiredTitle":"安装所需组件", "requiredBody":"此操作需要受管的 lip 守护进程和 .NET 10 运行时。下载并验证官方组件后，将继续本次操作一次。",
     "installing":"正在安装并检查组件…", "cancel":"取消", "installContinue":"安装并继续"
   },
+  "androidStorageNotice": {
+    "title": "安卓旧版储存位置",
+    "upgrade": "覆盖升级后，启动器可以继续使用原有的数据位置。",
+    "uninstall": "卸载应用会删除应用数据，包括游戏世界，删除后无法恢复。请在卸载前先备份数据。",
+    "recoveryTitle": "安卓储存需要恢复",
+    "recoveryDetail": "启动器无法安全确定应使用哪个数据位置，已暂停启动。请勿移动或删除任何现有数据。请完全关闭并重新打开启动器；如果问题仍然存在，请联系支持。"
+  },
   "app": {
     "name": "铜傀儡",
     "tagline": "铜傀儡启动器"
@@ -107,6 +114,17 @@
       "privacy": "隐私",
       "update": "更新",
       "about": "关于"
+    },
+    "privacy": {
+      "analytics": "参与用户改进计划",
+      "agreements": "协议",
+      "eula": "最终用户许可协议（EULA）",
+      "open_source_license": "开源协议",
+      "view_agreement": "查看",
+      "save_failed": "无法保存隐私设置，请重试。",
+      "open_failed": "无法打开隐私设置，请重试。",
+      "settings_unavailable": "无法加载使用情况分析设置。",
+      "retry": "重试"
     },
     "general": {
       "language": "语言",
@@ -533,6 +551,9 @@
     "later": "稍后",
     "view_release": "查看发行页",
     "open_page_failed": "无法打开发行页",
+    "apk_download_hint": "发现新版本。下载完成后，可通过系统安装器安装更新。",
+    "resume_download": "继续下载",
+    "ready_toast_apk": "更新 v{version} 已下载完成，可以安装了",
     "ready_toast": "更新 v{version} 已下载完成，重启即可生效"
   },
   "download": {

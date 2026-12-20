@@ -35,7 +35,7 @@ object CopperGameHostBridge {
     }
 
     @JvmStatic
-    fun prepare(instance: String, connectUri: String?, nativeMods: Boolean) {
+    fun prepare(instance: String, connectUri: String?, nativeMods: Boolean, instanceDir: String?) {
         val host = activity.get()
             ?: throw IllegalStateException("启动器 Activity 不可用")
         if (host.isFinishing || host.isDestroyed) {
@@ -47,6 +47,7 @@ object CopperGameHostBridge {
             try {
                 val launchIntent = Intent(host, CopperGamePrepareActivity::class.java)
                     .putExtra(CopperGameInstance.EXTRA_INSTANCE, instance)
+                    .putExtra(CopperGameInstance.EXTRA_INSTANCE_DIR, instanceDir)
                     .putExtra(CopperGameInstance.EXTRA_NATIVE_MODS, nativeMods)
                 // Mojang MainActivity.processIntent 只在 ACTION_VIEW 下解析 minecraft:// URI；
                 // 只设 data 不设 action，快速进入参数会被游戏静默忽略。

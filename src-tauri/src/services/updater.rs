@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
@@ -77,7 +77,7 @@ pub enum UpdateErrorKind {
 }
 
 /// 更新包的安装形态，决定 `install()` 走哪条替换路径。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateKind {
     /// Windows 便携 zip：内含裸 exe，解压后原地自替换。
@@ -119,9 +119,11 @@ impl UpdateKind {
 }
 
 /// 新版本信息。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct UpdateInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_id: Option<u64>,
     /// 版本号（无 `v` 前缀）。
     pub version: String,
     /// 原始 tag。
@@ -163,6 +165,8 @@ pub struct UpdateStatus {
     pub error_kind: Option<UpdateErrorKind>,
     /// 是否处于「下载中 / 已就绪」这两个需要持续展示进度的阶段。
     pub active: bool,
+    /// A retained partial exists for the selected asset.
+    pub resumable: bool,
     /// 上次成功检查的秒级时间戳；从未成功过为 `None`。
     pub last_checked_at: Option<u64>,
 }
@@ -177,6 +181,7 @@ impl UpdateStatus {
             error: None,
             error_kind: None,
             active: false,
+            resumable: false,
             last_checked_at: None,
         }
     }
@@ -236,6 +241,7 @@ impl UpdaterService {
             download_gate: tokio::sync::Mutex::new(()),
         };
         service.track_download();
+        service.cleanup_completed_packages();
         service
     }
 
@@ -253,8 +259,11 @@ impl UpdaterService {
     /// `silent = true` 用于启动后台检查：失败只写日志且**不发事件**，
     /// 前端因此完全无感（R3）。两种模式共用同一条网络与选择链路，避免两套行为。
     async fn run_check(&self, silent: bool) -> Result<UpdateStatus, KernelError> {
+        let _gate = self.download_gate.lock().await;
         {
             let mut st = self.status.lock();
+            if st.active { return Ok(st.clone()); }
+            st.resumable = false;
             st.phase = UpdatePhase::Checking;
             st.error = None;
             st.error_kind = None;
@@ -271,6 +280,10 @@ impl UpdaterService {
 
         match discovered {
             Err(message) => {
+                let mut st = self.status.lock();
+                st.phase = UpdatePhase::Failed;
+                st.error = Some(message.clone());
+                st.error_kind = Some(UpdateErrorKind::Network);
                 failure = Some((UpdateErrorKind::Network, message));
             }
             Ok(None) => {
@@ -291,8 +304,8 @@ impl UpdaterService {
                             asset.size,
                             kind
                         );
-                        let mut st = self.status.lock();
-                        st.latest = Some(UpdateInfo {
+                        let info = UpdateInfo {
+                            asset_id: asset.id,
                             version: candidate.info.version.clone(),
                             tag: candidate.info.tag.clone(),
                             notes: candidate.info.notes.clone(),
@@ -304,9 +317,20 @@ impl UpdaterService {
                             kind,
                             sha256: asset.digest.clone(),
                             sha256_url: asset.digest_url.clone(),
-                        });
+                        };
+                        let (phase, resumable) = if let Ok(path) = self.asset_path(&info) {
+                            if info.kind != UpdateKind::Manual && self.cached_package_valid(&path, &info).await {
+                                (UpdatePhase::Downloaded, false)
+                            } else {
+                                (UpdatePhase::Available, has_partial_package(&path))
+                            }
+                        } else { (UpdatePhase::Available, false) };
+                        let mut st = self.status.lock();
+                        st.phase = phase;
+                        st.resumable = resumable;
+                        st.latest = Some(info);
                         st.download_task_id = None;
-                        st.phase = UpdatePhase::Available;
+                        st.normalize();
                         st.error = None;
                         st.error_kind = None;
                         st.last_checked_at = Some(now_secs());
@@ -440,20 +464,31 @@ impl UpdaterService {
                 "该版本为手动安装包，请到发行页下载后自行安装".into(),
             ));
         }
+        let dest = self.asset_path(&info)?;
         let expected_sha256 = self.resolve_sha256(&info).await?;
         let mut st = self.status.lock();
         if !st.latest.as_ref().is_some_and(|current| current.version == info.version && current.download_url == info.download_url) {
             return Err(KernelError::Updater("Update changed while verifying download; check again".into()));
         }
-        let dir = self.paths.cache_dir().join("updates");
-        std::fs::create_dir_all(&dir)?;
-        let dest = dir.join(&info.asset_name);
+        let dir = dest.parent().expect("update asset has a parent");
+        std::fs::create_dir_all(dir)?;
+        let mut cached = info.clone();
+        cached.sha256 = expected_sha256.clone();
+        cached.sha256_url = None;
+        let temp = dir.join("update.json.tmp");
+        std::fs::write(&temp, serde_json::to_vec(&cached)?)?;
+        std::fs::rename(temp, dir.join("update.json"))?;
         let task_id = self.download.enqueue(
             &info.download_url,
             &dest,
             copper_downloader::DownloadOptions {
                 resume: true,
-                remove_on_cancel: true,
+                remove_on_cancel: false,
+                existing_policy: if complete_package(&dest, &info) && (expected_sha256.is_some() || info.asset_size > 0) {
+                    copper_downloader::error::ExistingFilePolicy::SkipIfValid
+                } else {
+                    copper_downloader::error::ExistingFilePolicy::Overwrite
+                },
                 expected_sha256,
                 filename: Some(info.asset_name.clone()),
                 ..Default::default()
@@ -461,6 +496,7 @@ impl UpdaterService {
         )?;
 
         st.phase = UpdatePhase::Downloading;
+        st.resumable = false;
         st.download_task_id = Some(task_id);
         st.error = None;
         st.error_kind = None;
@@ -473,22 +509,19 @@ impl UpdaterService {
 
     /// 取消下载（保留 `.part`，再次下载可续传）。
     pub fn cancel_download(&self) -> Result<(), KernelError> {
-        let id = self.status.lock().download_task_id;
-        if let Some(id) = id {
-            let _ = self.download.cancel(id);
-        }
+        let _gate = self.download_gate.try_lock().map_err(|_| KernelError::Updater("更新任务正在切换，请稍后重试".into()))?;
         let mut st = self.status.lock();
-        st.phase = if st.latest.is_some() {
-            UpdatePhase::Available
-        } else {
-            UpdatePhase::Idle
-        };
-        st.download_task_id = None;
+        if st.phase != UpdatePhase::Downloading { return Ok(()); }
+        let id = st.download_task_id.take();
+        st.phase = UpdatePhase::Available;
+        st.resumable = st.latest.as_ref().and_then(|info| self.asset_path(info).ok())
+            .is_some_and(|path| has_partial_package(&path));
         st.error = None;
         st.error_kind = None;
         st.normalize();
         let snap = st.clone();
         drop(st);
+        if let Some(id) = id { self.download.cancel(id)?; }
         self.publish(&snap);
         Ok(())
     }
@@ -499,8 +532,79 @@ impl UpdaterService {
     }
 
     /// 更新包在缓存目录中的落点。
-    fn asset_path(&self, info: &UpdateInfo) -> PathBuf {
-        self.paths.cache_dir().join("updates").join(&info.asset_name)
+    fn asset_path(&self, info: &UpdateInfo) -> Result<PathBuf, KernelError> {
+        let version = release::parse_tag(&info.version)
+            .ok_or_else(|| KernelError::Updater("更新版本格式无效".into()))?;
+        let name = &info.asset_name;
+        if name.is_empty() || name == "." || name == ".." || name.eq_ignore_ascii_case("update.json") || name.eq_ignore_ascii_case("update.json.tmp") || name.contains(['/', '\\', ':']) {
+            return Err(KernelError::Updater("更新包文件名无效".into()));
+        }
+        let identity = info.asset_id.map_or_else(|| format!("size-{}", info.asset_size), |id| format!("asset-{id}"));
+        Ok(self.paths.update_packages_dir().join(version.to_string()).join(identity).join(name))
+    }
+
+    async fn cached_package_valid(&self, path: &std::path::Path, info: &UpdateInfo) -> bool {
+        if !complete_package(path, info) { return false; }
+        match self.resolve_sha256(info).await {
+            Ok(Some(expected)) => {
+                let path = path.to_owned();
+                tauri::async_runtime::spawn_blocking(move || package_digest_matches(&path, &expected))
+                    .await.unwrap_or(false)
+            }
+            Ok(None) => info.asset_size > 0,
+            Err(_) => false,
+        }
+    }
+
+    /// Restore a previously requested package even when release discovery is offline.
+    async fn restore_cached_update(&self) {
+        let _gate = self.download_gate.lock().await;
+        if self.status.lock().phase != UpdatePhase::Idle { return; }
+        let Some(current) = release::parse_tag(&self.current_version) else { return; };
+        let Ok(versions) = std::fs::read_dir(self.paths.update_packages_dir()) else { return; };
+        let mut candidates = Vec::new();
+        for version in versions.flatten().filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir())) {
+            let Ok(assets) = std::fs::read_dir(version.path()) else { continue; };
+            for asset in assets.flatten().filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir())) {
+                let Ok(raw) = std::fs::read(asset.path().join("update.json")) else { continue; };
+                let Ok(info) = serde_json::from_slice::<UpdateInfo>(&raw) else { continue; };
+                let Some(version) = release::parse_tag(&info.version) else { continue; };
+                if version <= current || info.kind == UpdateKind::Manual { continue; }
+                let Ok(path) = self.asset_path(&info) else { continue; };
+                if path.parent() == Some(asset.path().as_path()) {
+                    candidates.push((version, info, path));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, info, path) in candidates {
+            let ready = self.cached_package_valid(&path, &info).await;
+            let resumable = has_partial_package(&path);
+            if !ready && !resumable { continue; }
+            let mut status = self.status.lock();
+            status.latest = Some(info);
+            status.phase = if ready { UpdatePhase::Downloaded } else { UpdatePhase::Available };
+            status.resumable = !ready;
+            status.normalize();
+            let snap = status.clone();
+            drop(status);
+            self.publish(&snap);
+            break;
+        }
+    }
+
+    fn cleanup_completed_packages(&self) {
+        let Some(current) = release::parse_tag(&self.current_version) else { return; };
+        let Ok(entries) = std::fs::read_dir(self.paths.update_packages_dir()) else { return; };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(target) = name.to_str().and_then(release::parse_tag) else { continue; };
+            if target.to_string() != name.to_string_lossy() || target > current
+                || !entry.file_type().is_ok_and(|ty| ty.is_dir()) { continue; }
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                log::warn!("[updater] 清理已完成版本的安装包失败：{error}");
+            }
+        }
     }
 
     // -----------------------------------------------------------------
@@ -519,16 +623,15 @@ impl UpdaterService {
             .get_or("update.auto_check", Value::Bool(true))
             .as_bool()
             .unwrap_or(true);
-        if !enabled {
-            log::info!("[updater] 已关闭启动自动检查（设置 update.auto_check）");
-            return;
-        }
         let this = Arc::clone(self);
         drop(tauri::async_runtime::spawn(async move {
             tokio::time::sleep(BACKGROUND_CHECK_DELAY).await;
-            if let Err(error) = this.run_check(true).await {
-                log::info!("[updater] 后台检查未完成：{error}");
+            if enabled {
+                if let Err(error) = this.run_check(true).await {
+                    log::info!("[updater] 后台检查未完成：{error}");
+                }
             }
+            this.restore_cached_update().await;
         }));
     }
 
@@ -655,6 +758,33 @@ impl UpdaterService {
 }
 
 /// 秒级时间戳（更新只关心「多久前查过」，不需要更高精度）。
+fn package_digest_matches(path: &std::path::Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let mut digest = Sha256::new();
+    use std::io::Read;
+    let mut buffer = [0u8; 32768];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => digest.update(&buffer[..n]),
+            Err(_) => return false,
+        }
+    }
+    format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected)
+}
+
+fn complete_package(path: &std::path::Path, info: &UpdateInfo) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0
+        && (info.asset_size == 0 || m.len() == info.asset_size))
+}
+
+fn has_partial_package(path: &std::path::Path) -> bool {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    std::fs::metadata(part).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -828,8 +958,8 @@ impl UpdaterService {
                 .clone()
                 .ok_or_else(|| KernelError::Updater("当前没有可安装的新版本".into()))?
         };
-        let asset = self.asset_path(&info);
-        if !asset.exists() {
+        let asset = self.asset_path(&info)?;
+        if !complete_package(&asset, &info) {
             return Err(KernelError::Updater("更新包不存在，请重新下载".into()));
         }
         let current_exe = std::env::current_exe()
@@ -871,8 +1001,8 @@ impl UpdaterService {
                     .clone()
                     .ok_or_else(|| KernelError::Updater("当前没有可安装的新版本".into()))?
             };
-            let asset = self.asset_path(&info);
-            if !asset.exists() {
+            let asset = self.asset_path(&info)?;
+            if !complete_package(&asset, &info) {
                 return Err(KernelError::Updater("更新包不存在，请重新下载".into()));
             }
             return crate::platform::android::install_apk(&asset);

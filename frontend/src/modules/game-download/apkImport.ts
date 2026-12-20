@@ -41,10 +41,10 @@ export async function pickApkViaHost(
 ): Promise<PickedApk> {
   const requestId = newRequestId();
   // 交给调用方保存：复制阶段要用它读进度、发取消。
-  options?.onRequestId?.(requestId);
   const url = `coppergolem://import-apk?request_id=${encodeURIComponent(requestId)}`;
   try {
     await invoke("game_download_prepare_apk_import", { requestId });
+    options?.onRequestId?.(requestId);
     await openExternal(url);
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;

@@ -72,6 +72,7 @@ struct Ticket {
     created: Instant,
     preview: ImportPreview,
     module: Option<ModTicket>,
+    pack_roots: Option<Vec<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -142,26 +143,90 @@ fn safe_detail(message: &str) -> Option<String> {
     Some(message.chars().take(300).collect())
 }
 
-fn resource_manifest(root: &Path) -> Result<(usize, String), KernelError> {
-    let roots = crate::services::content_archive::discover_addon_pack_roots(root);
-    if roots.is_empty() { return Err(KernelError::InvalidArgument("Resource archive has no manifest.json".into())); }
-    let found_count = roots.len();
-    let mut first_name = None;
-    for root in &roots {
-        let bytes = std::fs::read(root.join("manifest.json"))?;
-        let manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| KernelError::InvalidArgument(format!("Resource manifest.json is invalid: {e}")))?;
-        let header = manifest.get("header").and_then(serde_json::Value::as_object).ok_or_else(|| KernelError::InvalidArgument("Resource manifest header is missing or invalid".into()))?;
-        let raw_name = header.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| KernelError::InvalidArgument("Resource manifest name is missing".into()))?;
-        // `header.name` 可能只是本地化键（`pack.name`），真实文字在 `texts/*.lang`。
-        // 解析不出就留空，由调用方回退到归档文件名。
-        let name = crate::services::content_archive::resolve_manifest_name(root, raw_name);
-        let modules = manifest.get("modules").and_then(serde_json::Value::as_array).filter(|modules| !modules.is_empty()).ok_or_else(|| KernelError::InvalidArgument("Resource manifest modules are missing".into()))?;
-        if !modules.iter().any(|module| module.get("type").and_then(serde_json::Value::as_str).is_some_and(|kind| matches!(kind, "resources"|"data"|"script"|"client_data"|"world_template"))) {
-            return Err(KernelError::InvalidArgument("Resource manifest has no supported module type".into()));
+/// Read pack metadata from the ZIP index without opening unrelated entries.
+fn inspect_indexed_content(path: &Path, extension: &str) -> Result<(&'static str, Vec<PathBuf>, String), KernelError> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)
+        .map_err(|e| KernelError::InvalidArgument(format!("Invalid resource archive: {e}")))?;
+    if matches!(extension, "zip" | "mcworld" | "mctemplate") {
+        let worlds = indexed_markers(&zip, "level.dat");
+        if !worlds.is_empty() || extension != "zip" {
+            let [(root, level)] = worlds.as_slice() else {
+                return Err(KernelError::InvalidArgument("Expected exactly one world root (level.dat)".into()));
+            };
+            let level = zip.by_name(level).map_err(|e| KernelError::InvalidArgument(format!("Cannot open level.dat: {e}")))?;
+            if level.is_dir() || level.size() == 0 {
+                return Err(KernelError::InvalidArgument("World level.dat is empty".into()));
+            }
+            drop(level);
+            let template = zip.file_names().find(|name| {
+                name.rsplit(['/', '\\']).next() == Some("manifest.json") &&
+                    install_target::sanitize_relative(&name.replace('\\', "/")).is_some_and(|path| Path::new(&path).parent() == Some(root.as_path()))
+            }).map(str::to_owned);
+            if extension == "mctemplate" || (extension == "zip" && template.is_some()) {
+                let entry = template.ok_or_else(|| KernelError::InvalidArgument("World template manifest is missing".into()))?;
+                let manifest = read_indexed_manifest(&mut zip, &entry)?;
+                if !crate::services::content_archive::has_template_module(&manifest) {
+                    return Err(KernelError::InvalidArgument("World template manifest must declare a world_template module".into()));
+                }
+                return Ok(("template", vec![root.clone()], manifest_name(&manifest)?));
+            }
+            return Ok(("world", vec![root.clone()], String::new()));
         }
-        if first_name.is_none() { first_name = name; }
     }
-    Ok((found_count, first_name.unwrap_or_default()))
+    let candidates = indexed_markers(&zip, "manifest.json");
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut display = String::new();
+    for (root, name) in candidates {
+        let manifest = read_indexed_manifest(&mut zip, &name)?;
+        let name = manifest_name(&manifest)?;
+        let modules = manifest.get("modules").and_then(serde_json::Value::as_array).filter(|modules| !modules.is_empty())
+            .ok_or_else(|| KernelError::InvalidArgument("Resource manifest modules are missing".into()))?;
+        if !modules.iter().all(|module| module.get("type").and_then(serde_json::Value::as_str).is_some_and(|kind| !kind.trim().is_empty())) {
+            return Err(KernelError::InvalidArgument("Resource manifest module type is missing".into()));
+        }
+        if display.is_empty() && !matches!(name.as_str(), "pack.name" | "pack.description") { display = name; }
+        roots.push(root);
+    }
+    if roots.is_empty() {
+        return if extension == "zip" && crate::services::content_archive::shader_index_layout(&mut zip) {
+            Ok(("shader", Vec::new(), String::new()))
+        } else {
+            Err(KernelError::InvalidArgument("Resource archive has no manifest.json".into()))
+        };
+    }
+    let kind = if matches!(extension, "mcaddon" | "addon") || roots.len() > 1 { "addon" } else { "pack" };
+    Ok((kind, roots, display))
+}
+
+fn indexed_markers(zip: &zip::ZipArchive<std::fs::File>, marker: &str) -> Vec<(PathBuf, String)> {
+    let mut paths: Vec<_> = zip.file_names().filter_map(|name| {
+        if name.rsplit(['/', '\\']).next() != Some(marker) { return None; }
+        let normalized = install_target::sanitize_relative(&name.replace('\\', "/"))?;
+        let root = Path::new(&normalized).parent()?;
+        if root.components().count() > 4 || root.iter().any(|part| {
+            let part = part.to_string_lossy();
+            part.starts_with('.') || part.eq_ignore_ascii_case("__MACOSX")
+        }) { return None; }
+        Some((root.to_owned(), name.to_owned()))
+    }).collect();
+    paths.sort_unstable();
+    let mut selected: Vec<(PathBuf, String)> = Vec::new();
+    for (root, name) in paths {
+        if !selected.iter().any(|(parent, _)| root.starts_with(parent)) {
+            selected.push((root, name));
+        }
+    }
+    selected
+}
+
+fn read_indexed_manifest(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<serde_json::Value, KernelError> {
+    let entry = zip.by_name(name).map_err(|e| KernelError::InvalidArgument(format!("Cannot open manifest.json: {e}")))?;
+    crate::services::content_archive::read_bedrock_manifest(entry)
+}
+
+fn manifest_name(manifest: &serde_json::Value) -> Result<String, KernelError> {
+    manifest.pointer("/header/name").and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty())
+        .map(str::to_owned).ok_or_else(|| KernelError::InvalidArgument("Resource manifest name is missing".into()))
 }
 
 fn sha256_of(path: &Path) -> Result<String, InspectError> {
@@ -183,12 +248,12 @@ fn inspect_mcmod(snapshot: &Path, work: &Path, filename: &str, sha256: String, t
         .map_err(|e| InspectError { code: "invalid_archive", detail: safe_detail(&e.to_string()) })?;
     let name = crate::services::lip_engine::workspace::inspect_mcmod_name(&archive)
         .map_err(|e| InspectError { code: "invalid_manifest", detail: safe_detail(&e.to_string()) })?;
-    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), module: None, preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None } })
+    Ok(Ticket { path: snapshot.to_path_buf(), work: work.to_path_buf(), created: Instant::now(), module: None, pack_roots: None, preview: ImportPreview { ticket, filename: filename.to_owned(), kind: "llomd".into(), name, version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None } })
 }
 
-/// 安卓原生模块 / 模组归档预检：只读解包到票据工作目录，校验清单与 `.so` 入口。
+/// 安卓原生模块 / 模组归档预览：读取清单和 ZIP 索引中的 `.so` 入口。
 fn inspect_android_module(snapshot: &Path, work: &Path, filename: &str, sha256: String, ticket: String, levipack: bool) -> Result<Ticket, InspectError> {
-    let info = ll_android::inspect_mod_archive(snapshot, &work.join("mod-inspect"))
+    let info = ll_android::inspect_mod_archive(snapshot)
         .map_err(|(code, detail)| InspectError { code: known_lla_code(code), detail: safe_detail(&detail) })?;
     let stem = Path::new(filename).file_stem().and_then(|value| value.to_str()).unwrap_or("mod");
     let folder = ll_android::normalize_mod_id(stem)
@@ -202,6 +267,7 @@ fn inspect_android_module(snapshot: &Path, work: &Path, filename: &str, sha256: 
         work: work.to_path_buf(),
         created: Instant::now(),
         preview,
+        pack_roots: None,
         module: Some(ModTicket {
             folder,
             name,
@@ -264,7 +330,12 @@ fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Re
     }
     output.flush().map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
     output.sync_all().map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
-    let sha256 = sha256_of(&snapshot)?;
+    drop(output);
+    let indexed_pack = if matches!(extension, "mcpack" | "mcaddon" | "addon" | "zip" | "mcworld" | "mctemplate") {
+        let fallback = if matches!(extension, "mcworld" | "mctemplate") { "world_invalid" } else { "resource_invalid" };
+        Some(inspect_indexed_content(&snapshot, extension).map_err(|e| InspectError::kernel(e, fallback))?)
+    } else { None };
+    let sha256 = if indexed_pack.is_some() { String::new() } else { sha256_of(&snapshot)? };
     let ticket = uuid::Uuid::new_v4().to_string();
     if extension == "so" {
         // 裸共享库没有 zip 容器：只校验 ELF 头，其余交给安卓预加载模组链路。
@@ -290,15 +361,19 @@ fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Re
         _ => "resource_invalid",
     };
     let mut preview = ImportPreview { ticket, filename: filename.clone(), kind: String::new(), name: install_target::dir_name_hint(&filename), version: None, permissions: vec![], module_id: None, publisher_verified: false, installed_version: None, sha256, native_backend: false, native_capabilities: Vec::new(), bepack: None };
-    if extension == "bepack" {
+    let mut pack_roots = None;
+    if let Some((kind, paths, name)) = indexed_pack {
+        preview.kind = kind.into();
+        if !name.is_empty() { preview.name = name; }
+        pack_roots = Some(paths);
+    } else if extension == "bepack" {
         let pack = bepack::inspect(&snapshot).map_err(|e| InspectError::kernel(e, fallback))?;
         preview.kind = "bepack".into();
         preview.name.clone_from(&pack.name);
         preview.version = Some(pack.version.clone());
         preview.bepack = Some(pack);
     } else if extension == "cglm" {
-        let package = crate::registry::package::extract_package(&snapshot, &work.join("inspect")).map_err(|e| InspectError::kernel(e, fallback))?;
-        let m = package.manifest; m.validate().map_err(|e| InspectError::kernel(e, fallback))?;
+        let m = crate::registry::package::inspect_manifest(&snapshot).map_err(|e| InspectError::kernel(e, fallback))?;
         if !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) { return Err(InspectError::code("incompatible_version")); }
         if let Some(backend) = m.native_backend() {
             preview.native_backend = true;
@@ -306,65 +381,9 @@ fn inspect_into(path: &Path, work: &Path, extension: &str, filename: &str) -> Re
         }
         preview.kind = "module".into(); preview.name = m.display_name; preview.version = Some(m.version); preview.permissions = m.permissions; preview.module_id = Some(m.id);
     } else {
-        let extracted = work.join("inspect"); std::fs::create_dir(&extracted).map_err(|e| InspectError::kernel(e.into(), "publish_failed"))?;
-        install_target::extract_archive(&snapshot, &extracted).map_err(|e| InspectError::kernel(e, fallback))?;
-        let ext = install_target::classify(&filename).ok_or_else(|| InspectError::code("unsupported_type"))?;
-        preview.kind = classify_imported_kind(ext, &extracted, &snapshot, fallback)?;
-        match preview.kind.as_str() {
-            "world" => { crate::services::content_archive::resolve_world_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?; }
-            "template" => {
-                let root = crate::services::content_archive::resolve_template_root(&extracted).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
-                let (_, name) = resource_manifest(&root).map_err(|e| InspectError::kernel(e, "world_invalid"))?;
-                if !name.is_empty() { preview.name = name; }
-            }
-            "pack" | "addon" => {
-                let (count, name) = resource_manifest(&extracted).map_err(|e| InspectError::kernel(e, fallback))?;
-                if preview.kind == "pack" && count != 1 { return Err(InspectError::code("resource_invalid")); }
-                // 名称解析不出时保留归档文件名兜底，不要把预览清空。
-                if !name.is_empty() { preview.name = name; }
-            }
-            _ => {}
-        }
+        return Err(InspectError::code("unsupported_type"));
     }
-    Ok(Ticket { path: snapshot, work: work.to_path_buf(), created: Instant::now(), preview, module: None })
-}
-
-/// 解包后判定导入种类：世界优先，其次是带 manifest 的包，最后才是光影包。
-///
-/// 光影包同样是 zip 但没有 manifest，必须在报「无法识别」之前单独判定，
-/// 否则用户只能把 zip 丢进系统下载目录，装不进 Arke 的光影目录。
-fn classify_imported_kind(
-    ext: ExtKind,
-    extracted: &Path,
-    snapshot: &Path,
-    fallback: &'static str,
-) -> Result<String, InspectError> {
-    Ok(match ext {
-        ExtKind::World => "world".into(),
-        ExtKind::Template => "template".into(),
-        ExtKind::Addon => "addon".into(),
-        ExtKind::Pack => "pack".into(),
-        ExtKind::Zip => {
-            if let Ok(root) = crate::services::content_archive::resolve_world_root(extracted) {
-                if root.join("manifest.json").exists() {
-                    crate::services::content_archive::resolve_template_root(extracted)
-                        .map_err(|e| InspectError::kernel(e, fallback))?;
-                    "template".into()
-                } else {
-                    "world".into()
-                }
-            } else {
-                match resource_manifest(extracted) {
-                    Ok((count, _)) if count == 1 => "pack".into(),
-                    Ok((count, _)) if count > 1 => "addon".into(),
-                    _ if crate::services::content_archive::shader_pack_layout(snapshot) => "shader".into(),
-                    Ok(_) => return Err(InspectError::code("resource_invalid")),
-                    Err(error) => return Err(InspectError::kernel(error, fallback)),
-                }
-            }
-        }
-        ExtKind::Llp => return Err(InspectError::code("unsupported_type")),
-    })
+    Ok(Ticket { path: snapshot, work: work.to_path_buf(), created: Instant::now(), preview, module: None, pack_roots })
 }
 
 /// 裸 `.so` 预检：校验 ELF 头，按文件名生成模组目录与展示信息。
@@ -404,6 +423,7 @@ fn inspect_bare_library(
         work: snapshot.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")),
         created: Instant::now(),
         preview,
+        pack_roots: None,
         module: Some(ModTicket {
             folder,
             name,
@@ -420,15 +440,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     #[test]
-    fn mcmod_is_accepted_and_resource_manifest_must_parse() {
-        let root = std::env::temp_dir().join(format!("import-manifest-test-{}", uuid::Uuid::new_v4()));
-        let pack = root.join("pack");
-        std::fs::create_dir_all(&pack).unwrap();
-        assert!(resource_manifest(&pack).is_err());
-        std::fs::write(pack.join("manifest.json"), br#"{"header":{"name":"Pack"},"modules":[{"type":"resources"}]}"#).unwrap();
-        assert_eq!(resource_manifest(&pack).unwrap(), (1, "Pack".into()));
-        std::fs::write(pack.join("manifest.json"), b"not-json").unwrap();
-        assert!(resource_manifest(&pack).is_err());
+    fn native_import_extensions_are_platform_aware() {
         assert!(accepted(Path::new("test.mcmod")));
         assert!(accepted(Path::new("test.levipack")));
         // 裸 .so 只对安卓有意义：桌面没有对应加载器，必须按不支持处理。
@@ -436,7 +448,6 @@ mod tests {
         assert_eq!(accepted(Path::new("TEST.SO")), cfg!(target_os = "android"));
         assert!(is_mcmod(Path::new("test.MCMOD")));
         assert!(is_levipack(Path::new("test.LEVIPACK")));
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn inbox_names_restore_the_original_filename() {
@@ -447,6 +458,92 @@ mod tests {
         // 普通文件名里的 `--` 不能被当成收件箱前缀剥离。
         assert_eq!(display_name(Path::new("a--b.mcpack")), "a--b.mcpack");
     }
+    #[test]
+    fn local_pack_preview_reads_indexed_manifests_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("addon.mcaddon");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Wrapper/Behavior/manifest.json", options).unwrap();
+        zip.write_all(br#"{"header":{"name":"Behavior"},"modules":[{"type":"script"}]}"#).unwrap();
+        zip.start_file("Wrapper/Behavior/nested/manifest.json", options).unwrap();
+        zip.write_all(b"Not a standalone pack manifest").unwrap();
+        zip.start_file("Wrapper/Resources/manifest.json", options).unwrap();
+        zip.write_all(br#"{"header":{"name":"Resources"},"modules":[{"type":"resources"}]}"#).unwrap();
+        zip.finish().unwrap();
+        let ticket = inspect(&path, temp.path()).unwrap_or_else(|err| panic!("{}", err.code));
+        assert_eq!(ticket.preview.kind, "addon");
+        assert_eq!(ticket.pack_roots.as_deref().unwrap(), [PathBuf::from("Wrapper/Behavior"), PathBuf::from("Wrapper/Resources")]);
+        let roots = crate::services::instance_layout::ContentRoots { com_mojang: temp.path().join("mojang"), users_root: temp.path().join("users"), worlds: None };
+        install_target::install_confirmed(&ticket.path, ExtKind::Addon, &roots, &ticket.preview.name, false, ticket.pack_roots.as_deref()).unwrap();
+        assert!(roots.com_mojang.join("behavior_packs/Behavior/nested/manifest.json").is_file());
+        assert!(roots.com_mojang.join("resource_packs/Resources/manifest.json").is_file());
+        assert!(!ticket.work.join("inspect").exists());
+
+        let bad = temp.path().join("incomplete.mcpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&bad).unwrap());
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(br#"{"header":{"name":"Incomplete"}}"#).unwrap();
+        zip.finish().unwrap();
+        assert_eq!(inspect(&bad, temp.path()).err().unwrap().code, "resource_invalid");
+    }
+
+    #[test]
+    fn commented_bedrock_mcpack_previews_and_installs_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(format!("{}--护眼包.mcpack", uuid::Uuid::new_v4()));
+        let manifest = r#"{
+            "header": { "name": "护眼包" }, // Name
+            "modules": [{ "type": "resources" }],
+            "metadata": { "url": "https://example.com/a//b", "note": "\"//\"", "authors": [
+                "作者" // 中文注释
+            ] }
+        } // EOF"#;
+        let bytes = [b"\xef\xbb\xbf".as_slice(), manifest.as_bytes()].concat();
+        let parsed = crate::services::content_archive::parse_bedrock_manifest(&bytes).unwrap();
+        assert_eq!(parsed["metadata"]["url"], "https://example.com/a//b");
+        assert_eq!(parsed["metadata"]["note"], "\"//\"");
+        assert!(crate::services::content_archive::parse_bedrock_manifest(b"{\"a\": tru// comment\ne}").is_err());
+
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+        zip.finish().unwrap();
+        let ticket = inspect(&source, temp.path()).unwrap_or_else(|err| panic!("{}: {:?}", err.code, err.detail));
+        assert_eq!(ticket.preview.filename, "护眼包.mcpack");
+        assert_eq!(ticket.preview.name, "护眼包");
+        assert_eq!(ticket.preview.kind, "pack");
+        let roots = crate::services::instance_layout::ContentRoots {
+            com_mojang: temp.path().join("mojang"),
+            users_root: temp.path().join("users"),
+            worlds: None,
+        };
+        install_target::install_confirmed(&ticket.path, ExtKind::Pack, &roots, &ticket.preview.name, false, ticket.pack_roots.as_deref()).unwrap();
+        assert_eq!(std::fs::read(roots.com_mojang.join("resource_packs/护眼包/manifest.json")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn indexed_world_template_and_shader_previews_do_not_extract() {
+        let temp = tempfile::tempdir().unwrap();
+        for (filename, kind, entries) in [
+            ("save.mcworld", "world", vec![("wrapper/save/level.dat", &b"level data"[..])]),
+            ("template.mctemplate", "template", vec![("wrapper/template/level.dat", &b"level data"[..]), ("wrapper/template/manifest.json", &br#"{"header":{"name":"Template"},"modules":[{"type":"world_template"}]}"#[..])]),
+            ("shader.zip", "shader", vec![("wrapper/shaders/test.txt", &b"shader"[..])]),
+        ] {
+            let path = temp.path().join(filename);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for (name, bytes) in entries {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            let ticket = inspect(&path, temp.path()).unwrap_or_else(|e| panic!("{filename}: {}", e.code));
+            assert_eq!(ticket.preview.kind, kind);
+            assert!(ticket.preview.sha256.is_empty());
+            assert!(!ticket.work.join("inspect").exists());
+        }
+    }
+
     #[test]
     fn inspected_snapshot_survives_source_change_and_unknown_zip_is_rejected() {
         let root = std::env::temp_dir().join(format!("import-ticket-test-{}", uuid::Uuid::new_v4()));
@@ -459,7 +556,8 @@ mod tests {
         let snapshot = std::fs::read(&item.path).unwrap();
         std::fs::write(&archive, b"changed externally").unwrap();
         assert_eq!(std::fs::read(&item.path).unwrap(), snapshot);
-        assert_eq!(item.preview.kind, "pack"); assert_eq!(item.preview.sha256.len(), 64);
+        assert_eq!(item.preview.kind, "pack"); assert!(item.preview.sha256.is_empty());
+        assert!(!item.work.join("inspect").exists());
         let unknown = root.join("unknown.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&unknown).unwrap());
         zip.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
@@ -748,7 +846,7 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
         } else if item.module.is_some() {
             commit_android_module(kernel, &item, instance, replace)?;
         } else {
-            verify_snapshot(&item.path, &item.preview.sha256)?;
+            if item.pack_roots.is_none() { verify_snapshot(&item.path, &item.preview.sha256)?; }
             let instance = instance.ok_or_else(|| CommandError::import_failure("instance_required", "请选择目标实例。"))?;
             if item.preview.kind == "shader" {
                 // 光影包原样进 Arke 目录（<实例>/mods/arke/shaderpacks），不解包：
@@ -764,7 +862,7 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
                 return Err(CommandError::import_failure("wrong_page", "该文件应在安卓端的原生模块或模组页导入。"));
             }
             let ext = match item.preview.kind.as_str() { "world" => ExtKind::World, "template" => ExtKind::Template, "addon" => ExtKind::Addon, _ => ExtKind::Pack };
-            install_target::install_confirmed(&item.path, ext, &roots, &item.preview.name, replace).map_err(|error| map_install_error(error, &item.preview.kind))?;
+            install_target::install_confirmed(&item.path, ext, &roots, &item.preview.name, replace, item.pack_roots.as_deref()).map_err(|error| map_install_error(error, &item.preview.kind))?;
         }
         Ok(())
     })();
