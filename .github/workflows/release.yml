@@ -10,12 +10,17 @@ on:
         description: '版本 tag 名称（如 v0.1.0），仅作为发布名，需先 push 对应标签'
         required: true
         type: string
+      android-only:
+        description: Build only Android for an existing release from main
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   publish:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.android-only }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -101,6 +106,7 @@ jobs:
   # v0.0.6 发版失败的原因正是这里复制了一份 job 却漏掉 NDK 的 RANLIB 环境变量，
   # 同一个提交在 build.yml 能出包、在 release.yml 却以 127 失败。
   android:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.android-only || github.ref == 'refs/heads/main' }}
     name: Android APK
     uses: ./.github/workflows/android-apk.yml
     with:
@@ -156,6 +162,7 @@ jobs:
           ls -l dist
 
       - name: 创建 Release（桌面 job 尚未创建时）
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.android-only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.changelog.outputs.tag }}
@@ -171,7 +178,11 @@ jobs:
           TAG_NAME: ${{ steps.changelog.outputs.tag }}
         run: |
           set -e
-          gh release upload "$TAG_NAME" dist/*.apk --clobber
+          if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.android-only }}" == true ]]; then
+            gh release upload "$TAG_NAME" dist/*.apk
+          else
+            gh release upload "$TAG_NAME" dist/*.apk --clobber
+          fi
           {
             echo "## Android APK"
             echo ""
