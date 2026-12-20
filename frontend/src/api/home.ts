@@ -244,6 +244,11 @@ export function homeContentList(name: string): Promise<ContentItem[]> {
   return call<ContentItem[]>("home_content_list", { name });
 }
 
+/** Save an installed resource to a location selected in the native picker. */
+export function homeContentExport(name: string, itemId: string): Promise<boolean> {
+  return call<boolean>("home_content_export", { name, itemId });
+}
+
 /** 删除内容条目。 */
 export function homeContentRemove(name: string, itemId: string): Promise<void> {
   return call<void>("home_content_remove", { name, itemId });

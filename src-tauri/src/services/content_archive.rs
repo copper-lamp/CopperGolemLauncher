@@ -6,6 +6,21 @@ use serde_json::Value;
 
 use crate::error::KernelError;
 
+/// Normalize archive paths and reject components unsafe on Windows.
+pub(crate) fn sanitize_relative(rel: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in rel.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            p if p.contains(':') || p.ends_with('.') || p.ends_with(' ') || p.chars().any(|c| c.is_control() || matches!(c, '<'|'>'|'"'|'|'|'?'|'*')) => return None,
+            p if { let base = p.split('.').next().unwrap_or("").to_ascii_uppercase(); matches!(base.as_str(), "CON"|"PRN"|"AUX"|"NUL") || (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && matches!(base.as_bytes()[3], b'1'..=b'9')) } => return None,
+            p => parts.push(p),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 const MANIFEST_FILE: &str = "manifest.json";
 const BEDROCK_MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
 

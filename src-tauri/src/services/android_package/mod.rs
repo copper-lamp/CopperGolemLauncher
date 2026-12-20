@@ -205,7 +205,7 @@ pub fn inspect_base(path: &Path) -> Result<ApkPackageInfo, KernelError> {
 }
 
 /// 读取 base APK 的清单与 ABI，并在同一遍流式读取里算出摘要并上报进度。
-fn inspect_base_observed(
+pub(crate) fn inspect_base_observed(
     path: &Path,
     progress: &dyn Fn(ImportStage, u64, u64),
     cancelled: &dyn Fn() -> bool,

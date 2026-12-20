@@ -81,6 +81,10 @@
   "open_folder": "Version folder",
   "rename_placeholder": "Enter a new version name",
   "basic": {
+    "instance_backup": "Export instance backup",
+    "instance_backup_running": "Backing up instance…",
+    "instance_backup_done": "Instance backup saved",
+    "instance_backup_failed": "Could not back up instance: {message}",
     "cover": "Cover",
     "name": "Version name",
     "logo_hint": "Click to change the cover",
@@ -138,6 +142,9 @@
   },
   "content": {
     "title": "Content",
+    "export": "Export",
+    "exporting": "Exporting…",
+    "export_done": "Exported “{name}”",
     "empty": "No content for this version",
     "empty_search": "No matching content",
     "load_failed": "Content directory unavailable",

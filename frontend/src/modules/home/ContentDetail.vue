@@ -1,8 +1,7 @@
 <script setup lang="ts">
 // 资源详情面板：右侧副栏的操作面板。
 //
-// 只做「看」和两个动作：查看部分信息（预览图、类型、位置、大小、修改时间）、
-// 打开所在文件夹、删除。路径完全来自后端枚举结果，前端不拼路径。
+// 查看详情、打开所在文件夹、导出或删除。路径完全来自后端枚举结果，前端不拼路径。
 //
 // 预览图由内核转成 data URL（未启用 assetProtocol），一次只取当前选中项，
 // 切换选中项时用请求序号丢弃过期响应，避免快速点击时旧图覆盖新图。
@@ -10,6 +9,7 @@
 import { computed, ref, watch } from "vue";
 import {
   Box,
+  Download,
   FileBox,
   FolderOpen,
   Globe,
@@ -23,6 +23,7 @@ import { useI18n, useLocaleRef } from "../../i18n";
 import { showToast } from "../../composables/useToast";
 import CoButton from "../../components/ui/CoButton.vue";
 import {
+  homeContentExport,
   homeContentOpenFolder,
   homeContentPreview,
   homeContentRemove,
@@ -52,6 +53,7 @@ const KIND_META: Record<ContentKind, { icon: typeof Box; key: string }> = {
 const preview = ref<string | null>(null);
 const previewLoading = ref(false);
 const busy = ref(false);
+const exporting = ref(false);
 let previewToken = 0;
 
 const kindLabel = computed(() =>
@@ -119,9 +121,24 @@ async function openFolder() {
   }
 }
 
+async function exportItem() {
+  const item = props.item;
+  if (!item || busy.value || exporting.value || props.canManage === false) return;
+  exporting.value = true;
+  try {
+    if (await homeContentExport(props.versionName, item.id)) {
+      showToast(t("module.home.content.export_done", { name: item.name }), "success");
+    }
+  } catch (e) {
+    showToast(String(e), "error");
+  } finally {
+    exporting.value = false;
+  }
+}
+
 async function remove() {
   const item = props.item;
-  if (!item || busy.value || props.canManage === false) return;
+  if (!item || busy.value || exporting.value || props.canManage === false) return;
   if (!window.confirm(t("module.home.content.remove_confirm", { name: item.name }))) return;
   busy.value = true;
   try {
@@ -193,7 +210,11 @@ async function remove() {
           <FolderOpen :size="15" />
           <span>{{ t("module.home.content.detail.open_folder") }}</span>
         </CoButton>
-        <CoButton variant="danger" :disabled="busy || canManage === false" @click="remove">
+        <CoButton variant="secondary" :disabled="busy || exporting || canManage === false" :aria-busy="exporting" @click="exportItem">
+          <Download :size="15" />
+          <span>{{ t(exporting ? "module.home.content.exporting" : "module.home.content.export") }}</span>
+        </CoButton>
+        <CoButton variant="danger" :disabled="busy || exporting || canManage === false" @click="remove">
           <Trash2 :size="15" />
           <span>{{ t("module.home.content.remove") }}</span>
         </CoButton>

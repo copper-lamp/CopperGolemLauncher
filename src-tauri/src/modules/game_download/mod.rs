@@ -152,3 +152,5 @@ mod tests {
         assert_eq!(GameDownloadModule::new().id(), "game-download");
     }
 }
+#[cfg(any(target_os = "android", test))]
+pub mod android_instance_backup;

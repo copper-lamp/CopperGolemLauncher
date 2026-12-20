@@ -40,6 +40,7 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         hideLauncherSystemUi()
         CopperGameHostBridge.attach(this)
+        NativeSavePicker.attach(this)
         // 原生库此时已由 TauriActivity 加载；把系统/Wi-Fi 代理推给内核。
         CopperNetworkBridge.publishSystemProxy()
         if (savedInstanceState == null) dispatchLauncherIntent(intent)
@@ -71,6 +72,7 @@ class MainActivity : TauriActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            NativeSavePicker.REQUEST -> NativeSavePicker.receive(resultCode, data)
             ResourceInbox.REQUEST -> {
                 // 取消也要有明确反馈：写入 .cancelled 标记，内核扫描后回传 cancelled=true。
                 if (resultCode == RESULT_OK) ResourceInbox.receive(this, data)
@@ -103,7 +105,7 @@ class MainActivity : TauriActivity() {
                 Intent(this, CopperApkPickerActivity::class.java).putExtra(
                     CopperApkPickerActivity.EXTRA_REQUEST_ID,
                     data.getQueryParameter("request_id").orEmpty()
-                )
+                ).putExtra(CopperApkPickerActivity.EXTRA_ALLOW_BACKUPS, data.getQueryParameter("allow_backups") == "1")
             )
             return
         }
@@ -157,6 +159,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        NativeSavePicker.detach(this)
         CopperGameHostBridge.detach(this)
         Log.d(TAG, "MainActivity onDestroy")
         super.onDestroy()

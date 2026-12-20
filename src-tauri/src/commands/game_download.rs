@@ -306,20 +306,28 @@ pub async fn game_download_import_apk(
         return Err(into_command_error(error));
     }
 
-    // 落位前切到收尾阶段：此后没有字节进度，前端画不确定进度条。
-    let imported = crate::modules::game_download::import::finalize_import(
-        &root,
-        &name,
-        &staging,
-        &source,
-        || {
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        // Keep the single-flight guard until the worker actually exits.
+        let _guard = _guard;
+        let on_finalizing = || {
             APK_IMPORT_STAGE.store(STAGE_INSTALLING, Ordering::Release);
             APK_IMPORT_DONE.store(0, Ordering::Release);
             APK_IMPORT_TOTAL.store(0, Ordering::Release);
-        },
-        &|stage, done, total| report_import_progress(stage, done, total),
-        &|| import_cancelled(),
-    )
+        };
+        #[cfg(target_os = "android")]
+        if crate::modules::game_download::android_instance_backup::is_backup(&source) {
+            return crate::modules::game_download::android_instance_backup::restore(
+                &root, &name, &staging, &source, on_finalizing,
+                &report_import_progress, &import_cancelled,
+            );
+        }
+        crate::modules::game_download::import::finalize_import(
+            &root, &name, &staging, &source, on_finalizing,
+            &report_import_progress, &import_cancelled,
+        )
+    })
+    .await
+    .map_err(|error| into_command_error(KernelError::Module(error.to_string())))?
     .map_err(into_command_error)?;
 
     kernel.events().publish(
@@ -327,6 +335,41 @@ pub async fn game_download_import_apk(
         serde_json::json!({ "name": imported.instance_name, "platform": "android" }),
     );
     Ok(imported)
+}
+
+/// Export the whole instance directory after the user chooses an Android document.
+#[tauri::command]
+pub async fn game_download_backup_instance(
+    app: tauri::AppHandle,
+    kernel: State<'_, KernelContext>,
+    name: String,
+    timestamp: String,
+) -> CommandResult<bool> {
+    #[cfg(target_os = "android")]
+    {
+        if !meta::is_instance_name_canonical(&name)
+            || timestamp.len() != 14
+            || !timestamp.bytes().enumerate().all(|(i, b)| {
+                if i == 2 || i == 7 { b == b'-' } else { b.is_ascii_digit() }
+            })
+        {
+            return Err(into_command_error(KernelError::InvalidArgument("实例名或备份时间戳无效".into())));
+        }
+        let instance = kernel.versions_root().join(&name);
+        crate::services::native_save::save(
+            &app,
+            format!("{name}-{timestamp}.mcpe"),
+            "application/octet-stream",
+            move |destination| crate::modules::game_download::android_instance_backup::export(&instance, destination),
+        )
+        .await
+        .map_err(into_command_error)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, kernel, name, timestamp);
+        Err(into_command_error(KernelError::InvalidArgument("实例备份仅支持 Android".into())))
+    }
 }
 
 /// 取走安卓游戏退出记录（文件信箱，take 语义）。

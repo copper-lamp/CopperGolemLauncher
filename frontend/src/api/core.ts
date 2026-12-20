@@ -66,6 +66,9 @@ const LONG_RUNNING_COMMANDS: Record<string, number> = {
   // 安装流水线（校验整包、解包、注册版本）与整包重装。
   game_download_install: 900_000,
   game_download_import_apk: 900_000,
+  // Android backup includes the system save picker and streaming the full instance.
+  game_download_backup_instance: 7_200_000,
+  home_content_export: 7_200_000,
   // Play 登录在宿主内最多等待 180 秒，随后还需完成账号会话初始化。
   play_sign_in: 360_000,
   play_details: 180_000,

@@ -297,6 +297,19 @@ pub fn home_content_set_enabled(
         .map_err(into_command_error)
 }
 
+/// Export the selected resource through the native save picker.
+#[tauri::command]
+pub async fn home_content_export(
+    app: tauri::AppHandle,
+    kernel: State<'_, KernelContext>,
+    name: String,
+    item_id: String,
+) -> CommandResult<bool> {
+    content::export_content(&app, kernel.inner(), &name, &item_id)
+        .await
+        .map_err(into_command_error)
+}
+
 /// 删除内容条目。
 #[tauri::command]
 pub fn home_content_remove(

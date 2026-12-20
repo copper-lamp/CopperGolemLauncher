@@ -41,7 +41,7 @@
     "install": "Install",
     "installed": "Installed",
     "refresh": "Refresh",
-    "import": "Import APK",
+    "import": "Import APK or instance backup",
     "play_store": "Get from Google Play",
     "back": "Back",
     "cancel": "Cancel",
@@ -64,7 +64,7 @@
     "name_placeholder": "e.g. 1.21.130.22",
     "checking": "Checking instance name",
     "available": "Instance name is available",
-    "confirm": "Import APK",
+    "confirm": "Start import",
     "reason": {
       "empty": "Instance name cannot be empty",
       "too_long": "Instance name is too long (64 characters max)",
@@ -127,8 +127,8 @@
       "icon_and_refresh_failed": "Imported successfully, but the icon could not be saved and the instance list could not refresh."
     },
     "picked": "Imported {name} ({version})",
-    "stage_picking": "Waiting for a package",
-    "stage_copying": "Copying package",
+    "stage_picking": "Waiting for a file",
+    "stage_copying": "Copying import file",
     "stage_naming": "Name this instance",
     "stage_importing": "Importing",
     "stage_extracting": "Extracting package",

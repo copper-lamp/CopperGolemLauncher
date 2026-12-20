@@ -54,6 +54,7 @@ import RailToc from "./RailToc.vue";
 import InstanceNameDialog from "../game-download/InstanceNameDialog.vue";
 import type { PackDialogContext } from "../game-download/pack-dialog";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
+import FavoriteButton from "./FavoriteButton.vue";
 import { currentPlatform, usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
@@ -842,15 +843,18 @@ onUnmounted(() => {
             </div>
 
             <div class="cd-info__main">
-              <div class="cd-info__badges">
-                <CoBadge
-                  :tone="typeBadgeTone(detail.item.contentType)"
-                  :label="typeBadgeLabel(detail.item.contentType, detail.item.source)"
-                />
-                <CoBadge
-                  :tone="sourceBadgeTone(detail.item.source)"
-                  :label="sourceBadgeLabel(detail.item.source)"
-                />
+              <div class="cd-info__badge-row">
+                <div class="cd-info__badges">
+                  <CoBadge
+                    :tone="typeBadgeTone(detail.item.contentType)"
+                    :label="typeBadgeLabel(detail.item.contentType, detail.item.source)"
+                  />
+                  <CoBadge
+                    :tone="sourceBadgeTone(detail.item.source)"
+                    :label="sourceBadgeLabel(detail.item.source)"
+                  />
+                </div>
+                <FavoriteButton :item="detail.item" class="cd-info__favorite" />
               </div>
               <h1 class="cd-info__name">{{ displayedName }}</h1>
               <p class="cd-info__desc">{{ displayedDescription }}</p>
@@ -2301,6 +2305,21 @@ html[data-form-factor="mobile"] .cd-detail-page {
 .cd-info__badges {
   display: flex;
   gap: 6px;
+}
+
+.cd-info__badge-row {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-1);
+}
+.cd-info__favorite { margin-inline-start: auto; }
+.cd-detail--drawer .cd-info__head {
+  /* TOC lives in the separate sticky rail; reserve its entire hit target on this row. */
+  gap: var(--copper-space-2);
+}
+.cd-detail--drawer .cd-info__thumb {
+  width: clamp(48px, 16vw, 96px);
+  height: clamp(48px, 16vw, 96px);
 }
 
 /* 大黑体：模组名是整页的主标题。 */
