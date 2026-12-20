@@ -13,61 +13,12 @@
     "requiredTitle":"安装所需组件", "requiredBody":"此操作需要受管的 lip 守护进程和 .NET 10 运行时。下载并验证官方组件后，将继续本次操作一次。",
     "installing":"正在安装并检查组件…", "cancel":"取消", "installContinue":"安装并继续"
   },
-  "androidStorageMigration": {
-    "title": "安卓储存迁移",
-    "settingsLabel": "迁移启动器数据到新位置",
-    "open": "管理迁移",
-    "source": "旧位置",
-    "target": "新位置",
-    "later": "稍后",
-    "start": "开始迁移",
-    "pause": "暂停",
-    "resume": "继续迁移",
-    "abandon": "放弃迁移",
-    "refresh": "检查状态",
-    "working": "正在等待安卓储存操作…",
-    "copyProgress": "复制进度",
-    "statusError": "无法读取迁移状态。请重新检查后再操作。",
-    "bytesOf": "已复制 {done}，共 {total}",
-    "bytesDone": "已复制 {done}",
-    "filesOf": "已复制文件：{done} / {total}",
-    "filesDone": "已复制 {done} 个文件",
-    "phase": {
-      "loading": "正在检查状态",
-      "unavailable": "不可用",
-      "offered": "可以开始复制",
-      "copying": "正在复制文件",
-      "interrupted": "迁移已中断",
-      "paused": "已暂停",
-      "restart_required": "需要重启",
-      "maintenanceFinished": "请再次重启",
-      "complete": "新位置已启用",
-      "cleaned": "旧副本已删除",
-      "failed": "迁移无法继续",
-      "recovery": "需要恢复储存",
-      "scheduled": "等待复制"
-    },
-    "detail": {
-      "interrupted": "迁移任务未运行，已保存的复制进度仍可继续。",
-      "loading": "正在检查当前迁移状态。",
-      "unavailable": "此安装没有可用的储存迁移。",
-      "offered": "直接把旧目录复制到新位置。复制成功后自动删除旧目录。",
-      "copying": "正在复制目录。下方显示实际已经复制的文件和体积。",
-      "paused": "复制已暂停。即使关闭并重新打开启动器，也可以从「设置 → 储存位置」继续。",
-      "restart_required": "复制已完成。请关闭并重新打开启动器，使用新位置。",
-      "maintenanceFinished": "请完全关闭并重新打开启动器，返回首页。",
-      "complete": "正在使用新位置，旧目录将自动清理。",
-      "cleaned": "迁移完成，旧目录已删除。",
-      "failed": "迁移已停止。可以尝试继续，或放弃迁移以丢弃未完成的副本。如果文件已变化，可能需要重新复制。",
-      "recovery": "启动器无法安全确定应使用哪个位置。请勿移动或删除任何一份数据。若重新检查仍无法解决，请联系支持。",
-      "scheduled": "退出游戏后，完全关闭并重新打开启动器，迁移会自动开始。如果已经重开，可以选择继续迁移重试。"
-    },
-    "confirm": {
-      "abandon": "要放弃这次迁移并丢弃已复制的进度吗？原始数据会保留。"
-    },
-    "confirmAction": {
-      "abandon": "丢弃已复制的进度"
-    }
+  "androidStorageNotice": {
+    "title": "安卓旧版储存位置",
+    "upgrade": "覆盖升级后，启动器可以继续使用原有的数据位置。",
+    "uninstall": "卸载应用会删除应用数据，包括游戏世界，删除后无法恢复。请在卸载前先备份数据。",
+    "recoveryTitle": "安卓储存需要恢复",
+    "recoveryDetail": "启动器无法安全确定应使用哪个数据位置，已暂停启动。请勿移动或删除任何现有数据。请完全关闭并重新打开启动器；如果问题仍然存在，请联系支持。"
   },
   "app": {
     "name": "铜傀儡",

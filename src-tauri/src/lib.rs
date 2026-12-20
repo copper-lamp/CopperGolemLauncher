@@ -223,8 +223,6 @@ pub fn run() {
             //
             // `prepare` 会建目录并做写探针：目录"存在但不可写"是此前最难定位的
             // 一类启动失败（裸 `os error 5`，不带路径），现在会带着目录名报出。
-            #[cfg(target_os = "android")]
-            if commands::storage::prepare_android_storage(app)? { return Ok(()); }
             log::info!("[boot] resolving storage root");
             let opened = (|| -> Result<_, KernelError> {
                 let mut resolved = Paths::resolve(app.handle())
@@ -424,9 +422,11 @@ pub fn run() {
                 #[cfg(not(debug_assertions))]
                 let record_root = true;
                 if record_root {
-                    services::storage::publish_android_active_root(kernel.paths())
-                        .map_err(|e| KernelError::startup("确认安卓数据目录", e))?;
-                    commands::storage::mark_android_storage_ready(app.handle(), &kernel);
+                    if let Err(error) = services::storage::publish_android_active_root(kernel.paths()) {
+                        log::error!("[boot] Could not publish Android storage root: {error}");
+                        app.manage(commands::storage::AndroidStorageRecovery(error.to_string()));
+                        return Ok(());
+                    }
                 }
             }
             app.manage(kernel);
@@ -460,7 +460,7 @@ pub fn run() {
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
-            commands::storage::android_storage_migration,
+            commands::storage::android_storage_status,
             commands::logs::read_launcher_log,
             commands::storage::storage_preview,
             commands::storage::storage_apply,

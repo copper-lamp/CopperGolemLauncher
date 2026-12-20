@@ -26,7 +26,8 @@ import { homeVersionsRoot } from "../../api/home";
 import { storageStatus } from "../../api/storage";
 import { useStorageScan } from "../../composables/useStorageScan";
 import { usePlatform } from "../../composables/usePlatform";
-import { useAndroidStorageMigration } from "../../composables/useAndroidStorageMigration";
+import { androidStorageStatus } from "../../composables/useAndroidStorageStatus";
+import AndroidStorageNotice from "../../components/AndroidStorageNotice.vue";
 
 const { t } = useI18n();
 const { get, set } = useSettings();
@@ -36,7 +37,6 @@ const resolvedRoot = ref("");
 const environmentOverride = ref(false);
 const { isAndroid, isMobile } = usePlatform();
 const { init: initScan } = useStorageScan();
-const { phase: migrationPhase, refresh: refreshMigration, openFromSettings } = useAndroidStorageMigration();
 
 const gameDir = computed({
   get: () => get<string>("game.directory", ""),
@@ -94,7 +94,6 @@ onBeforeUnmount(() => {
 onMounted(() => {
   void loadRootState();
   void initScan();
-  if (isAndroid.value) void refreshMigration();
 });
 </script>
 
@@ -119,11 +118,7 @@ onMounted(() => {
       <p v-if="(gameDir.trim() && resolvedRoot !== gameDir.trim()) || environmentOverride" class="game-dir__warn">{{ t("settings.storage.overridden") }}</p>
     </SettingSection>
 
-    <SettingSection v-if="isAndroid && migrationPhase !== 'unavailable'" title-key="androidStorageMigration.title">
-      <SettingRow label-key="androidStorageMigration.settingsLabel" :hint-key="'androidStorageMigration.phase.' + (migrationPhase ?? 'loading')">
-        <CoButton @click="openFromSettings">{{ t("androidStorageMigration.open") }}</CoButton>
-      </SettingRow>
-    </SettingSection>
+    <AndroidStorageNotice v-if="androidStorageStatus?.mode === 'legacy'" placement="settings" />
 
     <StorageUsageCard />
 

@@ -323,9 +323,6 @@ data class CopperGameInstance(
                 ?: throw IllegalArgumentException("缺少实例名")
             require(rawName.isNotBlank()) { "实例名为空" }
 
-            require(com.copperlamp.coppergolem.AndroidStorageRoot.acquireGameWriter(context)) {
-                "正在切换启动器存储，请稍后再启动游戏"
-            }
             val root = intent.getStringExtra(EXTRA_INSTANCE_DIR)?.let { path ->
                 File(path).also { require(it.isAbsolute && it.name == rawName && it.isDirectory) { "实例目录不可用: $rawName" } }
             } ?: CopperGameLayout.resolveInstanceDir(context, rawName)

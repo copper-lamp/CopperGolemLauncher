@@ -76,6 +76,12 @@ export function useLocaleRef() {
   return currentLocale;
 }
 
+/** Recovery cannot read kernel settings; use the WebView language and local packs only. */
+export function initLocalI18n(): void {
+  currentLocale.value = /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : FALLBACK_LOCALE;
+  catalog.value = LOCAL_CATALOGS[currentLocale.value];
+}
+
 /** 初始化：读取当前语言并加载目录。 */
 export async function initI18n(): Promise<void> {
   try {

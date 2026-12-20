@@ -20,7 +20,8 @@ import { showToast } from "../../composables/useToast";
 import { useSettings } from "../../composables/useSettings";
 import { useAccount } from "../../composables/useAccount";
 import { usePlatform } from "../../composables/usePlatform";
-import { useAndroidStorageMigration } from "../../composables/useAndroidStorageMigration";
+import { androidStorageStatus } from "../../composables/useAndroidStorageStatus";
+import AndroidStorageNotice from "../../components/AndroidStorageNotice.vue";
 import {
   beginLaunch,
   endSession,
@@ -79,8 +80,6 @@ const mode = ref<HomeMode>(
 const versions = ref<VersionView[]>([]);
 const selectedName = ref("");
 const loading = ref(true);
-const { setHomeReady } = useAndroidStorageMigration();
-watch([isAndroid, loading], ([android, pending]) => setHomeReady(android && !pending), { flush: "post" });
 // 只取账户名给欢迎语做称呼；未登录横幅已按产品要求彻底移除。
 const { account } = useAccount();
 
@@ -290,7 +289,6 @@ function onHomeScroll() {
 let unlisten: Array<() => void> = [];
 
 onUnmounted(() => {
-  setHomeReady(false);
   window.clearTimeout(scrollIdle);
   unlisten.forEach((u) => u());
   unlisten = [];
@@ -435,6 +433,11 @@ function goDownload() {
         :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"
         @scroll.passive="onHomeScroll"
       >
+        <AndroidStorageNotice
+          v-if="!loading && androidStorageStatus?.mode === 'legacy'"
+          class="home-page__storage-notice"
+          placement="home"
+        />
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
         <DefaultHome
           v-if="mode === 'default' && !loading"
@@ -568,6 +571,7 @@ function goDownload() {
 
 <style scoped>
 .home-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.home-page__storage-notice { flex-shrink: 0; margin-bottom: var(--copper-space-3); }
 .home-page__mode {
   position: absolute;
   right: max(var(--copper-space-4), var(--copper-safe-right));

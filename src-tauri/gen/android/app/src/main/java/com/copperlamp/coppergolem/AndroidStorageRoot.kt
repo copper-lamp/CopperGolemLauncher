@@ -47,13 +47,6 @@ object AndroidStorageRoot {
         }
     }
 
-    fun acquireGameWriter(context: Context): Boolean {
-        System.loadLibrary("copper_core_lib")
-        return nativeAcquireGameWriter(context.dataDir.absolutePath)
-    }
-
-    @JvmStatic private external fun nativeAcquireGameWriter(dataDir: String): Boolean
-
     /** The kernel publishes this only after opening the selected data root. */
     fun activeRoot(context: Context): File {
         val raw = File(bridgeDir(context), "active-root").readText().trim()

@@ -13,61 +13,12 @@
     "requiredTitle":"Install required components", "requiredBody":"This operation needs the managed lip daemon and .NET 10 runtime. Download and verify the official packages, then continue this operation once.",
     "installing":"Installing and checking components…", "cancel":"Cancel", "installContinue":"Install and continue"
   },
-  "androidStorageMigration": {
-    "title": "Android storage migration",
-    "settingsLabel": "Move launcher data to a new location",
-    "open": "Manage migration",
-    "source": "Old location",
-    "target": "New location",
-    "later": "Later",
-    "start": "Start migration",
-    "pause": "Pause",
-    "resume": "Resume",
-    "abandon": "Abandon migration",
-    "refresh": "Check status",
-    "working": "Waiting for Android storage…",
-    "copyProgress": "Copy progress",
-    "statusError": "Could not check migration status. Check again before taking another action.",
-    "bytesOf": "{done} of {total} copied",
-    "bytesDone": "{done} copied",
-    "filesOf": "Files copied: {done} of {total}",
-    "filesDone": "Files copied: {done}",
-    "phase": {
-      "loading": "Checking status",
-      "unavailable": "Not available",
-      "offered": "Ready to copy",
-      "copying": "Copying files",
-      "interrupted": "Migration interrupted",
-      "paused": "Paused",
-      "restart_required": "Restart required",
-      "maintenanceFinished": "Restart again",
-      "complete": "New location active",
-      "cleaned": "Old copy deleted",
-      "failed": "Migration could not continue",
-      "recovery": "Storage recovery required",
-      "scheduled": "Waiting to copy"
-    },
-    "detail": {
-      "interrupted": "The migration worker is no longer running. Continue from the saved checkpoint.",
-      "loading": "Checking the current storage migration status.",
-      "unavailable": "There is no migration available for this installation.",
-      "offered": "Copy the old directory to the new location, then automatically remove the old directory.",
-      "copying": "Copying the directory. The counters show files and bytes already copied.",
-      "paused": "Copying is paused. You can resume from Settings → Storage, even after closing and reopening the launcher.",
-      "restart_required": "Copy complete. Close and reopen the launcher to use the new location.",
-      "maintenanceFinished": "Close and reopen the launcher to return to Home.",
-      "complete": "The new location is active. The old directory is cleaned up automatically.",
-      "cleaned": "Migration complete. The old directory was removed.",
-      "failed": "The migration stopped. Try resuming, or abandon it to discard the partial copy. If files changed, you may need to start a new copy.",
-      "recovery": "The launcher cannot safely determine which location to use. Do not move or delete either copy. If checking again does not help, contact support.",
-      "scheduled": "Exit the game and close and reopen the launcher to start copying automatically. If already reopened, choose Resume to retry."
-    },
-    "confirm": {
-      "abandon": "Discard this migration and its copied progress? Your original data will be kept."
-    },
-    "confirmAction": {
-      "abandon": "Discard copied progress"
-    }
+  "androidStorageNotice": {
+    "title": "Android legacy storage",
+    "upgrade": "You can keep using your existing data location after an in-place upgrade.",
+    "uninstall": "Uninstalling the app deletes its data, including worlds. Deleted data cannot be recovered. Back up your data before uninstalling.",
+    "recoveryTitle": "Android storage recovery required",
+    "recoveryDetail": "The launcher could not safely determine which data location to use, so startup is paused. Do not move or delete any existing data. Close and reopen the launcher; if the problem persists, contact support."
   },
   "app": {
     "name": "Copper Golem",

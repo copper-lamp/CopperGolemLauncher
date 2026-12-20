@@ -34,8 +34,6 @@ pub mod playtime;
 pub mod metadata_cache;
 mod levi_leveldb;
 pub mod levi_preferences;
-#[cfg(any(target_os = "android", test))]
-pub mod android_migration;
 pub mod storage;
 pub mod storage_scan;
 pub mod storage_usage;

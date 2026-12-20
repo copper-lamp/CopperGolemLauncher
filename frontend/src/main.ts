@@ -22,7 +22,7 @@ import router from "./router";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
-import { initI18n } from "./i18n";
+import { initI18n, initLocalI18n } from "./i18n";
 import { initTheme } from "./theme";
 import { initPlatform } from "./composables/usePlatform";
 import { initSettings } from "./composables/useSettings";
@@ -37,7 +37,7 @@ import { markKernelReady } from "./composables/useKernelReady";
 import { initGameSession } from "./composables/useGameSession";
 import { loadAddonFrontends } from "./modules/addonRuntime";
 import { invoke } from "@tauri-apps/api/core";
-import { androidStorageMigration } from "./api/androidStorageMigration";
+import { checkAndroidStorageStatus, finishAndroidStorageCheckWithoutStatus, isAndroidStorageStartup } from "./composables/useAndroidStorageStatus";
 import {
   beginStep,
   endStep,
@@ -181,13 +181,22 @@ app.mount("#app");
 logBoot("info", "加载界面已挂载，开始装配内核能力");
 await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-const storageOwnsStartup = /Android/i.test(navigator.userAgent) && await waitForIpcBridge(IPC_BRIDGE_TIMEOUT_MS)
-  ? await androidStorageMigration("status").then((value) => value.maintenance === true || value.startupBlocked === true).catch(() => false)
-  : false;
+async function isStorageRecoveryStartup(): Promise<boolean> {
+  if (!isAndroidStorageStartup) return false;
+  if (await waitForIpcBridge(IPC_BRIDGE_TIMEOUT_MS)) {
+    try {
+      return (await checkAndroidStorageStatus()).mode === "recovery";
+    } catch (error) {
+      logBoot("warn", "Android storage status unavailable: " + String(error));
+    }
+  }
+  finishAndroidStorageCheckWithoutStatus();
+  return false;
+}
 
-if (storageOwnsStartup) {
-  logBoot("info", "Android storage maintenance or recovery owns this startup");
-  markKernelReady();
+if (await isStorageRecoveryStartup()) {
+  initLocalI18n();
+  logBoot("info", "Android storage recovery owns this startup");
 } else {
 // Addons load after the core is visible; pending ESM is observed, never cancelled.
 beginStep("addons", "boot.error.step.addons");
