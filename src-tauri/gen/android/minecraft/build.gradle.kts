@@ -51,6 +51,8 @@ android {
 }
 
 dependencies {
+    // The host initializes Play Games; Bedrock also calls it directly through JNI.
+    api("com.google.android.gms:play-services-games-v2:21.0.0")
     implementation("androidx.room:room-runtime:2.8.4")
     implementation("androidx.room:room-ktx:2.8.4")
     implementation("androidx.sqlite:sqlite-framework:2.6.2")

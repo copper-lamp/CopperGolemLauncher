@@ -236,6 +236,13 @@ jobs:
             exit 1
           fi
           mkdir -p dist
+          apk_dir=$(dirname "${files[0]}")
+          flavor=$(basename "$(dirname "$apk_dir")")
+          if [[ "$flavor" == apk ]]; then
+            echo "gradle-variant=$APK_VARIANT" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle-variant=${flavor}${APK_VARIANT^}" >> "$GITHUB_OUTPUT"
+          fi
           cp "${files[0]}" "dist/CopperGolem-android-arm64-${APK_VARIANT}.apk"
           ls -l dist
 
@@ -250,6 +257,17 @@ jobs:
               exit 1
             fi
           done
+
+      - name: 校验 Release 游戏依赖的 DEX 类
+        if: inputs.release-build
+        env:
+          GRADLE_VARIANT: ${{ steps.apk.outputs.gradle-variant }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-android-game-dex.py \
+            dist/CopperGolem-android-arm64-release.apk \
+            "src-tauri/gen/android/app/build/generated/game-keep/$GRADLE_VARIANT/game.pro" \
+            "$ANDROID_SDK_ROOT/build-tools/36.0.0/dexdump"
 
       - name: 校验 APK 签名
         # 被中断的构建能留下半截 APK：体积正常、.so 一致，但 v2 完整性校验失败。
