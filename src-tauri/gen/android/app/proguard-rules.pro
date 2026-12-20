@@ -7,6 +7,11 @@
 -keep class com.mojang.** { *; }
 -keep class com.microsoft.xal.** { *; }
 -keep class com.microsoft.xbox.** { *; }
+# These are separate packages, not descendants of com.microsoft.xbox.
+-keep class com.microsoft.xboxlive.** { *; }
+-keep class com.microsoft.xboxtcui.** { *; }
+# PlayFab resolves the Xbox HTTP bridge by name from JNI_OnLoad.
+-keep class com.xbox.httpclient.** { *; }
 -keep class com.microsoft.applications.** { *; }
 -keep class com.microsoft.playfab.** { *; }
 -keep class com.madgag.spongycastle.** { *; }
