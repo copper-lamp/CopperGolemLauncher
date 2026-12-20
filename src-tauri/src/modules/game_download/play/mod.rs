@@ -67,7 +67,7 @@ struct SignInResult {
 }
 
 fn mailbox_path(kernel: &KernelContext) -> PathBuf {
-    kernel.paths().data_dir().join(SIGN_IN_RESULT)
+    kernel.paths().android_bridge_dir().join(SIGN_IN_RESULT)
 }
 
 pub fn status(kernel: &KernelContext) -> Result<PlayAccountStatus, KernelError> {

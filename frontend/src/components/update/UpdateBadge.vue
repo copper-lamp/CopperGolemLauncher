@@ -20,7 +20,9 @@ import { useUpdate } from "../../composables/useUpdate";
 import { useI18n } from "../../i18n";
 
 const { t } = useI18n();
-const { visible, downloading, ready, failed, progress, openPanel } = useUpdate();
+const { visible, downloading, ready, failed, progress, openPanel, hasUpdate, latest } = useUpdate();
+
+const pendingApk = computed(() => hasUpdate.value && latest.value?.kind === "apk");
 
 /** 收起态只有「检查失败」需要可点但无新版本这一组合，其余靠相位决定。 */
 const failedOnly = computed(() => failed.value && !downloading.value && !ready.value);
@@ -52,7 +54,7 @@ const label = computed(() => {
 
 /** 悬浮说明比 32px 圆能承载的多，放完整语义。 */
 const title = computed(() => {
-  if (ready.value) return t("update.ready_body");
+  if (ready.value) return t(latest.value?.kind === "apk" ? "update.ready_body_apk" : "update.ready_body");
   if (failedOnly.value) return t("update.badge.failed");
   if (downloading.value) return t("update.downloading_hint");
   return t("update.available_title");
@@ -65,6 +67,7 @@ const title = computed(() => {
     class="update-badge"
     :class="{
       'update-badge--expanded': expanded,
+      'update-badge--pending-apk': pendingApk,
       'update-badge--ready': ready,
       'update-badge--failed': failedOnly,
       'update-badge--pulse': downloading && ratio == null,
@@ -116,6 +119,13 @@ const title = computed(() => {
 .update-badge:hover {
   background: var(--copper-update-blue-hover);
 }
+
+.update-badge--pending-apk {
+  background: var(--copper-surface-2);
+  --copper-update-foreground: var(--copper-text);
+}
+.update-badge--pending-apk:hover { background: var(--copper-surface-3); }
+.update-badge--pending-apk .update-badge__ring { visibility: hidden; }
 
 .update-badge:active {
   transform: scale(0.96);

@@ -38,6 +38,15 @@ fn hot_load(kernel: &KernelContext, id: &str) -> AddonLoadReport {
     report
 }
 
+#[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+pub(crate) fn hot_load_development(kernel: &KernelContext, id: &str) -> AddonLoadReport {
+    let report = addon_loader(kernel).load_addon(kernel, id);
+    if report.loaded {
+        kernel.modules().boot_development_addon(kernel, id);
+    }
+    report
+}
+
 /// 热重载：先停掉运行中的会话，再按磁盘当前状态重新装载。
 pub fn hot_reload_module(
     kernel: &KernelContext,

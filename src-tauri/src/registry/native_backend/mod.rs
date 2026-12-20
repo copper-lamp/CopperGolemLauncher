@@ -162,6 +162,18 @@ impl NativeBackends {
         transport::already_loaded(id)
     }
 
+    #[cfg(all(debug_assertions, any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64"))))]
+    pub(crate) async fn start_development_backend(&self, app: &AppHandle, id: &str) -> Result<(), NativeError> {
+        let kernel = app.state::<KernelContext>();
+        let manifest = Self::manifest(kernel.inner(), id)?;
+        let slot = {
+            let mut control = self.control.lock();
+            if control.stopped { return Err(NativeError::inactive()); }
+            control.sessions.entry(id.to_owned()).or_default().clone()
+        };
+        slot.ready(app, id, &manifest).await.map(drop)
+    }
+
     pub(crate) async fn call(&self, app: &AppHandle, window: &str, token: &str, request_id: &str, method: &str,
         params: serde_json::Value, timeout_ms: Option<u64>) -> Result<serde_json::Value, NativeError>
     {

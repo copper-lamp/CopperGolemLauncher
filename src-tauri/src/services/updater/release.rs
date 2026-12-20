@@ -31,6 +31,7 @@ pub struct ReleaseInfo {
 /// 下载所需的资产最小集。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseAsset {
+    pub id: Option<u64>,
     /// 资产原始文件名（落盘用，不可改）。
     pub name: String,
     /// 字节数（GitHub 未给时为 0）。
@@ -310,6 +311,7 @@ fn parse_assets(assets: Option<&Vec<Value>>) -> Vec<ReleaseAsset> {
                 .and_then(|other| other.get("browser_download_url").and_then(Value::as_str))
                 .map(str::to_string);
             Some(ReleaseAsset {
+                id: item.get("id").and_then(Value::as_u64),
                 name,
                 size: item.get("size").and_then(Value::as_u64).unwrap_or(0),
                 url,

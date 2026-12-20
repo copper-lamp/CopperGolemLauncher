@@ -47,6 +47,10 @@ jobs:
           npm ci
           npm --prefix frontend ci
 
+      - name: 检查 Windows 开发宿主
+        # 正式安装包不编译 debug_assertions 分支；开发部署入口需要独立类型检查。
+        run: cargo check --locked -p copper-core --features vendored-openssl
+
       - name: 打包 Windows 安装包
         # runner 上没有 OpenSSL，启用 vendored 特性从源码静态编译 openssl
         run: npm run tauri:build -- --features vendored-openssl --bundles nsis,msi

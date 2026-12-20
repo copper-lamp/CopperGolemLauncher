@@ -35,6 +35,8 @@ pub struct Paths {
     versions_dir: PathBuf,
     modules_dir: PathBuf,
     cache_dir: PathBuf,
+    android_bridge_dir: PathBuf,
+    update_packages_dir: PathBuf,
     logs_dir: PathBuf,
     db_file: PathBuf,
 }
@@ -57,6 +59,8 @@ impl Paths {
         let db_file = data_dir.join("copper.db");
         Self {
             root: root.clone(),
+            android_bridge_dir: root.join("copper-android-bridge"),
+            update_packages_dir: root.join("copper-update-packages"),
             locator_dir: root.join("bootstrap"),
             game_override: None,
             data_dir,
@@ -81,6 +85,13 @@ impl Paths {
     pub fn resolve(app: &AppHandle) -> Result<Self, KernelError> {
         let app_data = app.path().app_data_dir()
             .map_err(|e| KernelError::Config(format!("无法解析应用数据目录 app_data_dir: {e}")))?;
+        #[cfg(all(debug_assertions, target_os = "android"))]
+        if let Some(root) = crate::dev_module_deploy::root(app) {
+            let mut paths = Self::with_root(root.clone());
+            paths.android_bridge_dir = app_data.join("copper-android-bridge");
+            paths.update_packages_dir = root.join("copper-update-packages");
+            return Ok(paths);
+        }
         #[cfg(target_os = "android")]
         let legacy = app_data.join("files");
         #[cfg(not(target_os = "android"))]
@@ -106,6 +117,12 @@ impl Paths {
         };
         let root = super::storage::bootstrap(&locator,&default,&legacy,non_empty_env("COPPER_DATA_DIR"))?;
         let mut paths = Self::with_root(root);
+        #[cfg(target_os = "android")]
+        {
+            // Stable host IPC, outside both the legacy files/ tree and movable data.
+            paths.android_bridge_dir = app_data.join("copper-android-bridge");
+            paths.update_packages_dir = legacy.join("copper-update-packages");
+        }
         if non_empty_env("COPPER_DATA_DIR").is_none() { paths.game_override = super::storage::game_override(&locator)?; }
         paths.locator_dir = if non_empty_env("COPPER_DATA_DIR").is_some() { paths.root.join("bootstrap") } else { locator };
         paths.logs_dir = Self::resolve_logs_dir_for(&paths.data_dir);
@@ -162,6 +179,8 @@ impl Paths {
     }
 
     pub fn launcher_root(&self) -> &PathBuf { &self.root }
+    pub fn update_packages_dir(&self) -> &Path { &self.update_packages_dir }
+    pub fn android_bridge_dir(&self) -> &Path { &self.android_bridge_dir }
     pub fn locator_dir(&self) -> &PathBuf { &self.locator_dir }
     pub fn game_root(&self, settings:&SettingsService) -> PathBuf {
         if let Some(versions)=non_empty_env(VERSIONS_DIR_ENV){return versions.parent().unwrap_or(&versions).to_owned();}

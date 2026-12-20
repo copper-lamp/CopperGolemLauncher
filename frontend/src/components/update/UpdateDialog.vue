@@ -258,7 +258,7 @@ async function openReleasePage() {
           <!-- 有新版但自动下载尚未生效（手动触发 / 自动投递失败） -->
           <template v-else-if="available && latest">
             <p class="update-dialog__hint">
-              {{ t("update.auto_download_failed_hint") }}
+              {{ t(isApk ? "update.apk_download_hint" : "update.auto_download_failed_hint") }}
             </p>
           </template>
 
@@ -307,6 +307,13 @@ async function openReleasePage() {
               <CoButton variant="ghost" @click="closePanel">{{ t("common.close") }}</CoButton>
               <CoButton variant="secondary" :disabled="busy" @click="onCancel">
                 {{ t("update.cancel_download") }}
+              </CoButton>
+            </template>
+
+            <template v-else-if="available && isApk">
+              <CoButton variant="ghost" @click="closePanel">{{ t("common.close") }}</CoButton>
+              <CoButton variant="primary" :disabled="busy" @click="download">
+                {{ t(status?.resumable ? "update.resume_download" : "update.download_now") }}
               </CoButton>
             </template>
 

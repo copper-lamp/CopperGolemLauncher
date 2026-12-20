@@ -11,7 +11,7 @@ import java.io.File
  * 游戏 Activity 与启动器在同一进程，退出时 Mojang 的 native 库无法卸载，
  * 也没有可靠的 Java 回调能穿透到 Tauri 内核。因此这里采用**文件信箱**：
  *
- * 1. 游戏 Activity 销毁时把退出记录原子写入 `<filesDir>/data/game_exit.json`；
+ * 1. 游戏 Activity 销毁时把退出记录原子写入 `<dataDir>/copper-android-bridge/game_exit.json`；
  * 2. Rust 侧命令 `android_game_take_exit` 读取后立即删除（take 语义，不重复消费）；
  * 3. 前端在窗口重新获得焦点、以及每次挂载时调用一次。
  *
@@ -60,9 +60,9 @@ object CopperGameExitRecord {
             val temp = File(file.absolutePath + ".tmp")
             temp.writeText(
                 JSONObject()
-                    .put("instance_name", instance)
+                    .put("instanceName", instance)
                     .put("reason", reason)
-                    .put("exited_at", now)
+                    .put("exitedAt", now)
                     .toString()
             )
             if (!temp.renameTo(file)) {

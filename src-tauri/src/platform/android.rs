@@ -412,68 +412,111 @@ pub fn valid_apk_request_id(request_id: &str) -> bool {
         })
 }
 
-/// Drain the APK pick mailbox, discarding results that belong to an earlier
-/// request so a stale file cannot be attributed to the current pick.
-pub fn take_apk_pick_result(
-    data_root: &std::path::Path,
-    request_id: &str,
-) -> Result<Option<ApkPickResult>, KernelError> {
+fn apk_pick_dir(root: &std::path::Path, request_id: &str) -> Result<std::path::PathBuf, KernelError> {
     if !valid_apk_request_id(request_id) {
         return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
     }
-    Ok(take_json::<ApkPickResult>(data_root, APK_PICK_RESULT_FILE)?
-        .filter(|result| result.request_id == request_id))
+    Ok(root.join(request_id))
 }
 
-/// Read (never take) the copy progress snapshot for one request.
-///
-/// A missing / half-written / unparsable file is reported as `None` rather
-/// than an error: the host rewrites it continuously, so a torn read is a
-/// normal race that must not surface as a failed import. Records belonging to
-/// an earlier request are ignored for the same reason as the pick result.
-pub fn read_apk_pick_progress(
-    data_root: &std::path::Path,
-    request_id: &str,
-) -> Result<Option<ApkPickProgress>, KernelError> {
-    if !valid_apk_request_id(request_id) {
-        return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
-    }
-    let path = data_root.join(APK_PICK_PROGRESS_FILE);
-    let Ok(raw) = std::fs::read(&path) else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_slice::<ApkPickProgress>(&raw)
-        .ok()
-        .filter(|progress| progress.request_id == request_id))
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApkPickRequest {
+    request_id: String,
+    transaction_path: std::path::PathBuf,
 }
 
-/// Ask the Java host to abort the in-flight copy of `request_id`.
-///
-/// Written atomically (temp file + rename) because the host reads this file
-/// from its copy loop and must never observe a truncated record.
-pub fn request_apk_pick_cancel(
-    data_root: &std::path::Path,
-    request_id: &str,
-) -> Result<(), KernelError> {
-    if !valid_apk_request_id(request_id) {
-        return Err(KernelError::InvalidArgument("APK 导入请求 ID 无效".into()));
+/// Keep control files on internal storage and reserve the payload on the instance volume.
+pub fn prepare_apk_pick(root: &std::path::Path, versions: &std::path::Path, request_id: &str) -> Result<(), KernelError> {
+    let mailbox = apk_pick_dir(root, request_id)?;
+    let import_root = versions.join(".import");
+    std::fs::create_dir_all(root)?;
+    prune_apk_pick_requests(root);
+    std::fs::create_dir_all(&import_root)?;
+    let transaction_path = import_root.canonicalize()?.join(request_id);
+    let record = serde_json::to_vec(&ApkPickRequest { request_id: request_id.into(), transaction_path: transaction_path.clone() })?;
+    std::fs::create_dir(&mailbox)?;
+    if let Err(error) = std::fs::create_dir(&transaction_path) {
+        let _ = std::fs::remove_dir(&mailbox);
+        return Err(error.into());
     }
-    let path = data_root.join(APK_PICK_CANCEL_FILE);
-    let body = serde_json::to_vec(&json!({ "requestId": request_id }))?;
-    let temp = data_root.join(format!("{APK_PICK_CANCEL_FILE}.tmp"));
-    std::fs::write(&temp, body)?;
-    std::fs::rename(&temp, &path)?;
+    if let Err(error) = std::fs::write(mailbox.join("request.json"), record) {
+        let _ = std::fs::remove_dir(&transaction_path);
+        let _ = std::fs::remove_dir_all(&mailbox);
+        return Err(error.into());
+    }
     Ok(())
 }
 
-/// Remove leftover progress / cancel markers before a new pick starts.
-///
-/// Without this a stale `requestId` in the cancel mailbox would abort the very
-/// first chunk of the next import.
-pub fn clear_apk_pick_markers(data_root: &std::path::Path) {
-    for file in [APK_PICK_PROGRESS_FILE, APK_PICK_CANCEL_FILE] {
-        let _ = std::fs::remove_file(data_root.join(file));
+fn prune_apk_pick_requests(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return; };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| valid_apk_request_id(id)) else { continue; };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue; };
+        if !meta.is_dir() || !meta.modified().ok().and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age >= std::time::Duration::from_secs(6 * 60 * 60)) {
+            continue;
+        }
+        if let Err(error) = discard_apk_pick(root, id) {
+            log::warn!("[android] 无法清理过期 APK 导入事务 {id}: {error}");
+        }
     }
+}
+
+pub fn apk_pick_transaction(root: &std::path::Path, request_id: &str) -> Result<Option<std::path::PathBuf>, KernelError> {
+    let mailbox = apk_pick_dir(root, request_id)?;
+    let record = match std::fs::read(mailbox.join("request.json")) {
+        Ok(raw) => serde_json::from_slice::<ApkPickRequest>(&raw)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let path = record.transaction_path;
+    if record.request_id != request_id || !path.is_absolute()
+        || path.file_name().and_then(|name| name.to_str()) != Some(request_id)
+        || path.parent().and_then(std::path::Path::file_name).and_then(|name| name.to_str()) != Some(".import")
+    {
+        return Err(KernelError::InvalidArgument("APK 导入事务路径无效".into()));
+    }
+    Ok(Some(path))
+}
+
+/// Use the original reservation even if settings changed while the picker was open.
+pub fn discard_apk_pick(root: &std::path::Path, request_id: &str) -> Result<(), KernelError> {
+    if let Some(path) = apk_pick_transaction(root, request_id)? {
+        remove_apk_pick_dir(&path)?;
+    }
+    remove_apk_pick_dir(&apk_pick_dir(root, request_id)?)
+}
+
+fn remove_apk_pick_dir(path: &std::path::Path) -> Result<(), KernelError> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn take_apk_pick_result(root: &std::path::Path, request_id: &str) -> Result<Option<ApkPickResult>, KernelError> {
+    let mailbox = apk_pick_dir(root, request_id)?;
+    Ok(take_json::<ApkPickResult>(&mailbox, APK_PICK_RESULT_FILE)?
+        .filter(|result| result.request_id == request_id))
+}
+
+pub fn read_apk_pick_progress(root: &std::path::Path, request_id: &str) -> Result<Option<ApkPickProgress>, KernelError> {
+    let path = apk_pick_dir(root, request_id)?.join(APK_PICK_PROGRESS_FILE);
+    let Ok(raw) = std::fs::read(&path) else { return Ok(None); };
+    Ok(serde_json::from_slice::<ApkPickProgress>(&raw).ok()
+        .filter(|progress| progress.request_id == request_id))
+}
+
+pub fn request_apk_pick_cancel(root: &std::path::Path, request_id: &str) -> Result<(), KernelError> {
+    let mailbox = apk_pick_dir(root, request_id)?;
+    let body = serde_json::to_vec(&json!({ "requestId": request_id }))?;
+    let temp = mailbox.join(format!("{APK_PICK_CANCEL_FILE}.tmp"));
+    std::fs::write(&temp, body)?;
+    std::fs::rename(&temp, mailbox.join(APK_PICK_CANCEL_FILE))?;
+    Ok(())
 }
 
 fn take_json<T: serde::de::DeserializeOwned>(
@@ -535,8 +578,8 @@ pub(crate) fn system_proxy() -> Option<String> {
 /// PackageInstaller。真正的 content URI 由 Kotlin 侧的 FileProvider 生成
 /// （见 CopperApkInstaller），Rust 只传文件路径，避免两边各拼一次 authority。
 ///
-/// 前置条件：调用方必须已确认文件存在且位于 cache 目录（FileProvider 的
-/// file_paths.xml 里声明了 cache-path），否则 getsUriForFile 会抛异常。
+/// 前置条件：调用方必须已确认文件存在且位于专用更新目录（FileProvider 的
+/// file_paths.xml 里声明了该 files-path），否则 getsUriForFile 会抛异常。
 #[cfg(target_os = "android")]
 pub fn install_apk(path: &std::path::Path) -> Result<(), KernelError> {
     let vm = ANDROID_VM
@@ -629,6 +672,26 @@ mod tests {
     }
 
     #[test]
+    fn apk_pick_keeps_mailbox_and_payload_on_separate_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = dir.path().join("bridge");
+        let versions = dir.path().join("configured-game-root/versions");
+        let id = "123e4567-e89b-12d3-a456-426614174010";
+        let other = "123e4567-e89b-12d3-a456-426614174011";
+        prepare_apk_pick(&bridge, &versions, id).unwrap();
+        prepare_apk_pick(&bridge, &versions, other).unwrap();
+        let staged = apk_pick_transaction(&bridge, id).unwrap().unwrap();
+        assert_eq!(staged, versions.canonicalize().unwrap().join(".import").join(id));
+        request_apk_pick_cancel(&bridge, id).unwrap();
+        assert!(bridge.join(id).join(APK_PICK_CANCEL_FILE).is_file());
+        assert!(!bridge.join(other).join(APK_PICK_CANCEL_FILE).exists());
+        discard_apk_pick(&bridge, id).unwrap();
+        assert!(!staged.exists());
+        assert!(!bridge.join(id).exists());
+        assert!(apk_pick_transaction(&bridge, other).unwrap().unwrap().is_dir());
+    }
+
+    #[test]
     fn take_apk_pick_result_matches_request_id() {
         let dir = std::env::temp_dir().join(format!("copper_android_pick_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -637,9 +700,10 @@ mod tests {
         let other_request_id = "123e4567-e89b-12d3-a456-426614174001";
         assert!(take_apk_pick_result(&dir, request_id).unwrap().is_none());
         assert!(take_apk_pick_result(&dir, "").is_err());
+        std::fs::create_dir(dir.join(request_id)).unwrap();
 
         std::fs::write(
-            dir.join(APK_PICK_RESULT_FILE),
+            dir.join(request_id).join(APK_PICK_RESULT_FILE),
             br#"{"requestId":"123e4567-e89b-12d3-a456-426614174000","path":"/data/versions/.import/req-1/source.apk","displayName":"a.apk"}"#,
         )
         .unwrap();
@@ -649,7 +713,7 @@ mod tests {
 
         // 另一个 requestId 不得领取同一份结果
         std::fs::write(
-            dir.join(APK_PICK_RESULT_FILE),
+            dir.join(request_id).join(APK_PICK_RESULT_FILE),
             br#"{"requestId":"123e4567-e89b-12d3-a456-426614174000","path":"/data/versions/.import/req-1/source.apk"}"#,
         )
         .unwrap();
@@ -663,8 +727,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let request_id = "123e4567-e89b-12d3-a456-426614174002";
+        std::fs::create_dir(dir.join(request_id)).unwrap();
         std::fs::write(
-            dir.join(APK_PICK_RESULT_FILE),
+            dir.join(request_id).join(APK_PICK_RESULT_FILE),
             br#"{"requestId":"123e4567-e89b-12d3-a456-426614174002","error":"permission denied"}"#,
         )
         .unwrap();

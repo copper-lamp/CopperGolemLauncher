@@ -294,18 +294,11 @@ pub async fn game_download_import_apk(
         .file_name()
         .and_then(|id| id.to_str())
         .unwrap_or_default();
-    if transaction_id.len() != 36
-        || !transaction_id
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() || character == '-')
-    {
+    let registered = crate::platform::android::apk_pick_transaction(&apk_pick_root(&kernel), transaction_id)
+        .map_err(into_command_error)?;
+    if registered.as_deref() != Some(transaction_dir) {
         return Err(into_command_error(KernelError::InvalidArgument(
-            "APK 导入事务 ID 无效".into(),
-        )));
-    }
-    if !source.starts_with(&staging) {
-        return Err(into_command_error(KernelError::InvalidArgument(
-            "APK 导入源路径无效".into(),
+            "APK 导入源不属于当前登记的事务".into(),
         )));
     }
     if let Err(error) = meta::validate_version_name(&root, &name) {
@@ -372,7 +365,7 @@ pub async fn android_apk_pick_progress(
     kernel: State<'_, KernelContext>,
     request_id: String,
 ) -> CommandResult<Option<crate::platform::android::ApkPickProgress>> {
-    crate::platform::android::read_apk_pick_progress(&data_root(&kernel), &request_id)
+    crate::platform::android::read_apk_pick_progress(&apk_pick_root(&kernel), &request_id)
         .map_err(into_command_error)
 }
 
@@ -382,7 +375,7 @@ pub async fn android_apk_cancel_pick(
     kernel: State<'_, KernelContext>,
     request_id: String,
 ) -> CommandResult<()> {
-    crate::platform::android::request_apk_pick_cancel(&data_root(&kernel), &request_id)
+    crate::platform::android::request_apk_pick_cancel(&apk_pick_root(&kernel), &request_id)
         .map_err(into_command_error)
 }
 
@@ -396,7 +389,7 @@ pub async fn android_apk_cancel_pick(
 pub async fn android_game_take_exit(
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<Option<crate::platform::android::ExitRecord>> {
-    let record = crate::platform::android::take_exit_record(&data_root(&kernel))
+    let record = crate::platform::android::take_exit_record(kernel.paths().android_bridge_dir())
         .map_err(into_command_error)?;
     if let Some(record) = record.as_ref() {
         if let Err(error) = kernel.playtime().end(&record.instance_name) {
@@ -415,7 +408,7 @@ pub async fn android_apk_pick_result(
     kernel: State<'_, KernelContext>,
     request_id: String,
 ) -> CommandResult<Option<crate::platform::android::ApkPickResult>> {
-    crate::platform::android::take_apk_pick_result(&data_root(&kernel), &request_id)
+    crate::platform::android::take_apk_pick_result(&apk_pick_root(&kernel), &request_id)
         .map_err(into_command_error)
 }
 
@@ -425,42 +418,8 @@ pub async fn game_download_prepare_apk_import(
     kernel: State<'_, KernelContext>,
     request_id: String,
 ) -> CommandResult<()> {
-    if !valid_apk_request_id(&request_id) {
-        return Err(into_command_error(KernelError::InvalidArgument(
-            "APK 导入请求 ID 无效".into(),
-        )));
-    }
-    // 上一次导入可能留下进度 / 取消标记；取消标记若残留会让本次复制首块即中止。
-    crate::platform::android::clear_apk_pick_markers(&data_root(&kernel));
-    let transaction = kernel.versions_root().join(".import").join(&request_id);
-    if transaction.exists() {
-        return Err(into_command_error(KernelError::Conflict(
-            "APK 导入请求目录已存在".into(),
-        )));
-    }
-    std::fs::create_dir_all(&transaction)
-        .map_err(|error| into_command_error(KernelError::Io(error)))?;
-    let request_file = data_root(&kernel).join("apk_import_requests").join(format!("{request_id}.json"));
-    if let Some(parent) = request_file.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| into_command_error(KernelError::Io(error)))?;
-    }
-    let record = serde_json::json!({"requestId": request_id, "transactionPath": transaction});
-    let bytes = serde_json::to_vec(&record)
-        .map_err(|error| into_command_error(KernelError::Serde(serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::Other, error.to_string())))))?;
-    if let Err(error) = std::fs::write(request_file, bytes) {
-        let _ = std::fs::remove_dir_all(&transaction);
-        return Err(into_command_error(KernelError::Io(error)));
-    }
-    Ok(())
-}
-
-fn valid_apk_request_id(request_id: &str) -> bool {
-    let bytes = request_id.as_bytes();
-    bytes.len() == 36
-        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit()
-        })
+    crate::platform::android::prepare_apk_pick(&apk_pick_root(&kernel), &kernel.versions_root(), &request_id)
+        .map_err(into_command_error)
 }
 
 /// 删除未完成的 APK 导入事务，仅接受 UUID 请求 ID。
@@ -469,34 +428,10 @@ pub async fn game_download_discard_apk_import(
     kernel: State<'_, KernelContext>,
     request_id: String,
 ) -> CommandResult<()> {
-    if !valid_apk_request_id(&request_id) {
-        return Err(into_command_error(KernelError::InvalidArgument(
-            "APK 导入请求 ID 无效".into(),
-        )));
-    }
-    let transaction = Ctx::from_kernel(&kernel)
-        .versions_root()
-        .join(".import")
-        .join(&request_id);
-    match std::fs::remove_dir_all(&transaction) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(into_command_error(KernelError::Io(error))),
-    }?;
-    let request_file = data_root(&kernel).join("apk_import_requests").join(format!("{request_id}.json"));
-    match std::fs::remove_file(request_file) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(into_command_error(KernelError::Io(error))),
-    }
+    crate::platform::android::discard_apk_pick(&apk_pick_root(&kernel), &request_id)
+        .map_err(into_command_error)
 }
 
-/// 数据根目录：`<root>/data`（`Paths::with_root` 布局）。
-fn data_root(kernel: &State<'_, KernelContext>) -> PathBuf {
-    kernel
-        .paths()
-        .versions_dir()
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| kernel.paths().versions_dir().clone())
+fn apk_pick_root(kernel: &State<'_, KernelContext>) -> PathBuf {
+    kernel.paths().android_bridge_dir().join("apk-pick")
 }

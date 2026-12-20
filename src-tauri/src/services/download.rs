@@ -290,7 +290,7 @@ impl DownloadService {
         }
         // 重试丢弃 `.part`：断点字节可能来自已被服务端截断 / 内容变更的响应，
         // 续用它得到的仍可能是坏包；只有「继续」（resume）才保留字节。
-        self.revive(&row, true)
+        self.revive(&row, row.options.remove_on_cancel)
     }
 
     pub fn remove(&self, id: u64) -> Result<(), KernelError> {

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // 开始页 · 小组件栏宿主。
 //
-// 五个小组件（陪伴 / 模组 / 内容 / 足迹 / 日历）共用这一层外壳与顺序：
+// 内置和模块注册的小组件共用这一层外壳与顺序：
 // - 顺序与显隐来自内核设置 `home.widgets`（见 docs/模块/开始页/小组件数据契约.md）；
 // - 平时只有干净的卡片，管理控件只在「编辑态」出现；
-// - 桌面右键空白处打开管理菜单，触屏用常驻的「管理小组件」按钮——五张卡全隐藏时
+// - 桌面右键空白处打开管理菜单，触屏用常驻的「管理小组件」按钮——卡片全隐藏时
 //   仍要留得下恢复入口，否则用户会把自己锁在空栏里；
 // - 拖拽只从卡头拖柄开始，卡片正文里的链接、日期格、输入框的指针手势不受影响。
 //
@@ -32,6 +32,8 @@ import ModsWidget from "./ModsWidget.vue";
 import ContentWidget from "./ContentWidget.vue";
 import PlaytimeWidget from "./PlaytimeWidget.vue";
 import CalendarWidget from "./CalendarWidget.vue";
+import { getAddonHomeWidgets } from "../../homeWidgetRegistry";
+import { BUILTIN_WIDGET_ORDER, completeWidgetOrder, isBuiltinWidget, readWidgetLayout, replaceActiveWidgetOrder } from "./widgetLayout";
 
 const props = defineProps<{
   /** 当前实例名；空字符串表示还没有实例。 */
@@ -45,14 +47,16 @@ const emit = defineEmits<{ "select-instance": [name: string] }>();
 const { t } = useI18n();
 const settings = useSettings();
 
-/** 组件标识：与契约表格逐字一致，也是设置里保存的 id。 */
-type WidgetId = "companion" | "mods" | "content" | "playtime" | "calendar";
-
-const DEFAULT_ORDER: WidgetId[] = ["companion", "mods", "content", "playtime", "calendar"];
+type WidgetId = string;
 const SETTINGS_KEY = "home.widgets";
-
-const order = ref<WidgetId[]>([...DEFAULT_ORDER]);
+const addonWidgets = getAddonHomeWidgets();
+const defaultOrder = computed(() => [...BUILTIN_WIDGET_ORDER, ...addonWidgets.keys()]);
+const active = computed(() => new Set(defaultOrder.value));
+// Stored preferences survive even when the corresponding widget is unregistered.
+const savedOrder = ref<WidgetId[]>([]);
 const hidden = ref<WidgetId[]>([]);
+const hiddenIds = computed(() => new Set(hidden.value));
+const order = computed(() => completeWidgetOrder(savedOrder.value, active.value).filter((id) => active.value.has(id)));
 const editing = ref(false);
 const dragging = ref<WidgetId | null>(null);
 const dropTarget = ref<{ id: WidgetId; after: boolean } | null>(null);
@@ -90,93 +94,76 @@ function observeWidgetLayout(): void {
   layoutWidgets();
 }
 
-const known = (value: unknown): value is WidgetId =>
-  typeof value === "string" && (DEFAULT_ORDER as string[]).includes(value);
-
-/**
- * 归一化设置值。
- *
- * 顺序里未知的 id 直接丢弃（旧版本或手改过的配置），缺失的 id 追加到末尾 ——
- * 这样以后新增小组件时，老用户的配置不会把它藏起来。
- */
-function normalize(value: unknown): { order: WidgetId[]; hidden: WidgetId[] } {
-  const record = (value && typeof value === "object" ? value : {}) as {
-    order?: unknown;
-    hidden?: unknown;
-  };
-  const rawOrder = Array.isArray(record.order) ? record.order.filter(known) : [];
-  const deduped = rawOrder.filter((id, index) => rawOrder.indexOf(id) === index);
-  const nextOrder = [...deduped, ...DEFAULT_ORDER.filter((id) => !deduped.includes(id))];
-  const rawHidden = Array.isArray(record.hidden) ? record.hidden.filter(known) : [];
-  const nextHidden = DEFAULT_ORDER.filter((id) => rawHidden.includes(id));
-  return { order: nextOrder, hidden: nextHidden };
-}
-
-function readLayout(): void {
-  const layout = normalize(settings.get<unknown>(SETTINGS_KEY, null));
-  order.value = layout.order;
+watch(settings.snapshotReady, (ready) => {
+  if (!ready) return;
+  const layout = readWidgetLayout(settings.get<unknown>(SETTINGS_KEY, null));
+  savedOrder.value = layout.order;
   hidden.value = layout.hidden;
+}, { immediate: true });
+
+let pendingWrite = Promise.resolve();
+function persist(): void {
+  const layout = { order: completeWidgetOrder(savedOrder.value, active.value), hidden: [...hidden.value] };
+  savedOrder.value = layout.order;
+  // Keep rapid visibility/sort edits in interaction order across async settings writes.
+  pendingWrite = pendingWrite.then(async () => { await settings.set(SETTINGS_KEY, layout); });
 }
 
-function persist(): Promise<boolean> {
-  return settings.set(SETTINGS_KEY, { order: order.value, hidden: hidden.value });
+const visible = computed(() => order.value.filter((id) => !hiddenIds.value.has(id)));
+const builtinComponents = {
+  companion: CompanionWidget,
+  mods: ModsWidget,
+  content: ContentWidget,
+  playtime: PlaytimeWidget,
+  calendar: CalendarWidget,
+};
+
+function titleOf(id: WidgetId): string {
+  if (isBuiltinWidget(id)) return t('module.home.widget.' + id + '.title');
+  try {
+    const title = addonWidgets.get(id)?.title;
+    const label = typeof title === "function" ? title() : title;
+    return typeof label === "string" && label.trim() ? label : id;
+  } catch {
+    return id;
+  }
 }
 
-// 设置快照在启动阶段才到；到达之前保持默认顺序，避免先渲染错顺序再跳一次。
-watch(
-  () => settings.loaded.value,
-  (loaded) => {
-    if (loaded) readLayout();
-  },
-  { immediate: true },
-);
-
-/** 可见的小组件（按自定义顺序）。 */
-const visible = computed(() => order.value.filter((id) => !hidden.value.includes(id)));
-
-const titleOf = (id: WidgetId): string => t(`module.home.widget.${id}.title`);
-
-const componentOf = (id: WidgetId) =>
-  id === "companion"
-    ? CompanionWidget
-    : id === "mods"
-      ? ModsWidget
-      : id === "content"
-        ? ContentWidget
-        : id === "playtime"
-          ? PlaytimeWidget
-          : CalendarWidget;
+const componentOf = (id: WidgetId) => isBuiltinWidget(id) ? builtinComponents[id] : addonWidgets.get(id)?.component;
 
 function widgetProps(id: WidgetId): Record<string, unknown> {
-  if (id === "companion") return {};
-  if (id === "mods") return { selectedName: props.selectedName, version: props.version };
-  if (id === "content") return { selectedName: props.selectedName, version: props.version };
+  if (id === "mods" || id === "content") return { selectedName: props.selectedName, version: props.version };
   if (id === "playtime") return { selectedName: props.selectedName };
-  return { versions: props.versions, onSelectInstance: (name: string) => {
+  if (id === "calendar") return { versions: props.versions, onSelectInstance: (name: string) => {
     if (props.versions.some((version) => version.name === name)) emit("select-instance", name);
   } };
+  return {};
 }
 
 // ---------------------------------------------------------------- 显隐
 
 function toggleVisible(id: WidgetId): void {
-  hidden.value = hidden.value.includes(id)
-    ? hidden.value.filter((item) => item !== id)
-    : order.value.filter((item) => item === id || hidden.value.includes(item));
-  void persist();
+  if (!active.value.has(id)) return;
+  hidden.value = hiddenIds.value.has(id) ? hidden.value.filter((item) => item !== id) : [...hidden.value, id];
+  persist();
 }
 
 function isVisible(id: WidgetId): boolean {
-  return !hidden.value.includes(id);
+  return !hiddenIds.value.has(id);
 }
 
 function restoreDefaults(): void {
-  order.value = [...DEFAULT_ORDER];
-  hidden.value = [];
-  void persist();
+  savedOrder.value = replaceActiveWidgetOrder(savedOrder.value, active.value, defaultOrder.value);
+  hidden.value = hidden.value.filter((id) => !active.value.has(id));
+  persist();
 }
 
 // ---------------------------------------------------------------- 顺序
+
+function saveOrder(list: readonly WidgetId[]): void {
+  savedOrder.value = replaceActiveWidgetOrder(savedOrder.value, active.value, list);
+  persist();
+}
 
 function move(id: WidgetId, delta: number): void {
   const list = [...order.value];
@@ -184,8 +171,7 @@ function move(id: WidgetId, delta: number): void {
   const to = from + delta;
   if (from < 0 || to < 0 || to >= list.length) return;
   list.splice(to, 0, ...list.splice(from, 1));
-  order.value = list;
-  void persist();
+  saveOrder(list);
 }
 
 /** 拖拽落点：把拖起项移动到目标项之前 / 之后。 */
@@ -194,13 +180,12 @@ function applyDrop(): void {
   const target = dropTarget.value;
   dragging.value = null;
   dropTarget.value = null;
-  if (!draggingId || !target || draggingId === target.id) return;
+  if (!draggingId || !active.value.has(draggingId) || !target || draggingId === target.id) return;
   const list = order.value.filter((id) => id !== draggingId);
   const index = list.indexOf(target.id);
   if (index < 0) return;
   list.splice(target.after ? index + 1 : index, 0, draggingId);
-  order.value = list;
-  void persist();
+  saveOrder(list);
 }
 
 // ---------------------------------------------------------------- 拖拽（指针）
@@ -223,12 +208,12 @@ function findScrollParent(element: HTMLElement | null): HTMLElement | null {
 }
 
 function updateDropTarget(clientX: number, clientY: number): void {
-  const list = root.value?.querySelectorAll<HTMLElement>("[data-widget-id]");
+  const list = widgetList.value?.querySelectorAll<HTMLElement>(":scope > [data-widget-id]");
   if (!list) return;
   let best: { id: WidgetId; after: boolean } | null = null;
   for (const element of list) {
     const id = element.dataset.widgetId;
-    if (!known(id)) continue;
+    if (id === undefined || !active.value.has(id)) continue;
     if (id === dragging.value) continue;
     const rect = element.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
@@ -318,21 +303,23 @@ function openMenu(event: MouseEvent): void {
   const target = event.target;
   if (target instanceof Element && target.closest("button, a, input, textarea, select, [contenteditable], [data-widget-own-context]")) return;
   event.preventDefault();
-  const width = 212;
-  const height = 268;
+  placeMenu(event.clientX, event.clientY);
+}
+
+const MENU_WIDTH = 212;
+const MENU_MAX_HEIGHT = 320;
+const MENU_MARGIN = 8;
+
+function placeMenu(x: number, y: number): void {
   menu.value = {
-    x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
-    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+    x: Math.max(MENU_MARGIN, Math.min(x, window.innerWidth - MENU_WIDTH - MENU_MARGIN)),
+    y: Math.max(MENU_MARGIN, Math.min(y, window.innerHeight - MENU_MAX_HEIGHT - MENU_MARGIN)),
   };
 }
 
 function openMenuFromButton(event: MouseEvent): void {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const width = 212;
-  menu.value = {
-    x: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
-    y: Math.min(rect.bottom + 4, window.innerHeight - 268 - 8),
-  };
+  placeMenu(rect.right - MENU_WIDTH, rect.bottom + 4);
 }
 
 function closeMenu(): void {
@@ -354,7 +341,11 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch(visible, observeWidgetLayout, { flush: "post" });
+watch(visible, (ids) => {
+  if (dragging.value !== null && !ids.includes(dragging.value)) cancelDrag();
+  if (dropTarget.value && !ids.includes(dropTarget.value.id)) dropTarget.value = null;
+  observeWidgetLayout();
+}, { flush: "post" });
 
 onMounted(() => {
   masonryObserver = new ResizeObserver(layoutWidgets);
@@ -390,7 +381,7 @@ onBeforeUnmount(() => {
         </button>
       </header>
       <div
-        v-for="id in order"
+        v-for="(id, index) in order"
         :key="`editor-${id}`"
         class="home-widgets__editor-row"
       >
@@ -410,7 +401,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="home-widgets__icon-button"
-            :disabled="order.indexOf(id) === 0"
+            :disabled="index === 0"
             :title="t('module.home.widget.manage.move_up')"
             :aria-label="t('module.home.widget.manage.move_up')"
             @click="move(id, -1)"
@@ -420,7 +411,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="home-widgets__icon-button"
-            :disabled="order.indexOf(id) === order.length - 1"
+            :disabled="index === order.length - 1"
             :title="t('module.home.widget.manage.move_down')"
             :aria-label="t('module.home.widget.manage.move_down')"
             @click="move(id, 1)"

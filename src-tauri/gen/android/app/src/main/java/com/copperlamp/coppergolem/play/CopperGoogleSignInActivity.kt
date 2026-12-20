@@ -2,6 +2,7 @@ package com.copperlamp.coppergolem.play
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import com.copperlamp.coppergolem.AndroidStorageRoot
 import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
@@ -26,7 +27,7 @@ import java.io.File
  * 只负责把 Google 自己的登录页呈现给用户，并在登录完成后读取一次性的
  * `oauth_token` Cookie。令牌交换在 Rust 完成，密码不经过启动器。
  *
- * 结果通过文件信箱交给 Rust：`<filesDir>/data/play_sign_in_result.json`。
+ * 结果通过文件信箱交给 Rust：`<dataDir>/copper-android-bridge/play_sign_in_result.json`。
  * 与游戏退出记录同样走文件而不是 JNI 回调——Activity 与 Rust 线程生命周期
  * 没有稳定对应关系，信箱是唯一不会丢消息的通道。
  */
@@ -154,7 +155,7 @@ class CopperGoogleSignInActivity : Activity() {
 
     private fun writeResult(email: String, token: String, error: String) {
         try {
-            val dataDir = File(filesDir, "data").apply { mkdirs() }
+            val dataDir = AndroidStorageRoot.bridgeDir(this).apply { mkdirs() }
             val payload = JSONObject().apply {
                 put("requestId", requestId)
                 put("email", email)

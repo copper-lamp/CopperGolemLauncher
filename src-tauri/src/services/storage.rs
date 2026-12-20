@@ -101,6 +101,8 @@ pub fn adopt_android_root(legacy: &Path, target: &Path) {
         // 上次已搬完，只是删除内部副本时中断了：补删即可。
         if let Ok(entries) = std::fs::read_dir(legacy) {
             for entry in entries.flatten() {
+                // Pending launcher updates live here independently of game data migration.
+                if entry.file_name() == "copper-update-packages" { continue; }
                 let _ = remove_entry(&entry.path());
             }
         }
@@ -138,6 +140,8 @@ pub fn adopt_android_root(legacy: &Path, target: &Path) {
             // 用户选择「不保留内部副本」：搬完即删，失败只记日志。
             if let Ok(entries) = std::fs::read_dir(legacy) {
                 for entry in entries.flatten() {
+                    // Pending launcher updates live here independently of game data migration.
+                    if entry.file_name() == "copper-update-packages" { continue; }
                     if let Err(e) = remove_entry(&entry.path()) {
                         log::warn!("[storage] 清理内部旧数据失败 {}: {e}", entry.path().display());
                     }

@@ -546,6 +546,9 @@
     "later": "Later",
     "view_release": "View release",
     "open_page_failed": "Could not open the release page",
+    "apk_download_hint": "A new version is available. Download it to install with the system installer.",
+    "resume_download": "Resume download",
+    "ready_toast_apk": "Update v{version} is downloaded and ready to install",
     "ready_toast": "Update v{version} is ready — restart to apply"
   },
   "download": {

@@ -24,6 +24,15 @@ export interface AddonSettingsSectionV1 {
   component: Component;
 }
 
+export interface AddonHomeWidgetV1 {
+  /** Stable ID within this module: 1–64 ASCII letters, digits, underscores or hyphens. */
+  id: string;
+  /** Management label; use a function for reactive SDK translations. */
+  title: AddonTitle;
+  /** Mounted on the default home page only. No host props are injected. */
+  component: Component;
+}
+
 export interface LauncherInstanceV1 {
   name: string;
   gameVersion: string;
@@ -159,6 +168,8 @@ export interface CopperHostSdkV1 {
     registerExtension<K extends keyof AddonExtensionsV1>(point: K, extension: AddonExtensionsV1[K]): Cleanup;
     addRoute(route: AddonRouteV1): Cleanup;
     addSettingsSection(section: AddonSettingsSectionV1): Cleanup;
+    /** Removes the widget on cleanup or module stop; absent on older SDK v1 hosts. */
+    addHomeWidget?(widget: AddonHomeWidgetV1): Cleanup;
     readonly titlebarTarget: string;
     /** Supplies the active page hierarchy for a view managed inside an addon route. */
     setBreadcrumbs?(items: readonly AddonBreadcrumbV1[]): Cleanup;

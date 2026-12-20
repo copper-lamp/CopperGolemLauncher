@@ -546,6 +546,9 @@
     "later": "稍后",
     "view_release": "查看发行页",
     "open_page_failed": "无法打开发行页",
+    "apk_download_hint": "发现新版本。下载完成后，可通过系统安装器安装更新。",
+    "resume_download": "继续下载",
+    "ready_toast_apk": "更新 v{version} 已下载完成，可以安装了",
     "ready_toast": "更新 v{version} 已下载完成，重启即可生效"
   },
   "download": {

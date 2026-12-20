@@ -8,6 +8,8 @@
 #![allow(dead_code)]
 
 mod commands;
+#[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+mod dev_module_deploy;
 pub mod pe;
 pub mod error;
 mod modules;
@@ -404,12 +406,26 @@ pub fn run() {
             app.manage(kernel);
             modules::recover_jobs(app.state::<KernelContext>().inner());
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
-            let app_for_addons = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let kernel = app_for_addons.state::<KernelContext>();
-                kernel.modules().boot_addons(kernel.inner());
-                log::info!("[kernel] 附加模块后台启动阶段已完成");
-            });
+            #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
+            let boot_from_dev_inbox = dev_module_deploy::root(app.handle())
+                .filter(|root| root == app.state::<KernelContext>().paths().launcher_root())
+                .is_some_and(|root| match dev_module_deploy::start(app.handle().clone(), root) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::error!("[dev-module] could not start deployment inbox: {error}");
+                        false
+                    }
+                });
+            #[cfg(not(all(debug_assertions, any(windows, target_os = "android"))))]
+            let boot_from_dev_inbox = false;
+            if !boot_from_dev_inbox {
+                let app_for_addons = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let kernel = app_for_addons.state::<KernelContext>();
+                    kernel.modules().boot_addons(kernel.inner());
+                    log::info!("[kernel] 附加模块后台启动阶段已完成");
+                });
+            }
             updater_for_boot.spawn_background_check();
 
             Ok(())

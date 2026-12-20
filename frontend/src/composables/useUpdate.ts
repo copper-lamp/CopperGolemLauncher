@@ -7,7 +7,8 @@
 // 三条产品规则（与后端 `services::updater` 的静默检查配套）：
 // 1. 启动期的检查由内核在后台发起，**失败与过程都不经前端**，前端只在拿到
 //    「有新版」时才出现任何界面；
-// 2. 一旦确认有可自动安装的正式版，**自动投递下载** —— 用户不需要为一次
+// 2. 桌面确认有可自动安装的正式版时自动投递；Android 等用户主动下载。
+//    桌面用户不需要为一次
 //    必然要装的更新多点一次；
 // 3. 下载完成才向用户要决策：弹窗问「是否现在更新并重启」。
 //
@@ -134,7 +135,7 @@ function clearProgressWhenIdle(): void {
  * - 不是已经投过的同一个版本（避免状态回放导致重复投递）。
  */
 function maybeAutoDownload(): void {
-  if (!hasUpdate.value || !autoInstallable.value) return;
+  if (!hasUpdate.value || !autoInstallable.value || latest.value?.kind === "apk") return;
   const version = latest.value?.version;
   if (!version || version === autoDownloadedFor || failedVersions.has(version)) return;
   autoDownloadedFor = version;
@@ -241,10 +242,11 @@ export async function initUpdate(): Promise<void> {
     const { t } = useI18n();
     // 下载完成是「自动下载」这条规则的终点：此刻才第一次向用户要决策。
     // Toast 承载入口（用户可能已经切到别的页面），按钮展开承载状态（余光可见）。
-    showActionToast(t("update.ready_toast", { version }), {
+    const apk = latest.value?.kind === "apk";
+    showActionToast(t(apk ? "update.ready_toast_apk" : "update.ready_toast", { version }), {
       kind: "success",
       durationMs: 12_000,
-      action: { label: t("update.install_now"), onClick: () => void install() },
+      action: { label: t(apk ? "update.install_apk" : "update.install_now"), onClick: () => void install() },
     });
   });
 }
