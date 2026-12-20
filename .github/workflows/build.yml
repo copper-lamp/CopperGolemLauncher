@@ -130,3 +130,5 @@ jobs:
   android:
     name: Android 安装包
     uses: ./.github/workflows/android-apk.yml
+    with:
+      release-build: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}

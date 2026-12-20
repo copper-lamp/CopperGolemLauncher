@@ -12,7 +12,7 @@ import org.levimc.launcher.util.NativeBridgeHelper
  * 2. `scanImage` / `rewriteImage`：处理从用户 APK 中解出的 `.so`。
  *
  * [NativeBridgeHelper] 保留打包二进制使用的 JNI 类名与方法签名，
- * 对应 keep 规则见 `app/proguard-rules.pro`。
+ * 这些入口名称由原生宿主按名查找，不可随意改名。
  */
 object CopperNativeBridge {
     private const val TAG = "CopperNativeBridge"
