@@ -20,6 +20,7 @@ import { useTranslationMessages } from "../../services/translation-messages";
 import { useTranslation } from "../../composables/useTranslation";
 import { onBeforeRouteLeave, RouterLink } from "vue-router";
 import FavoriteButton from "./FavoriteButton.vue";
+import { homeVersionsList } from "../../api/home";
 import { favoritePage, favoriteSearch, favoriteSearchInput, favoriteSort, favoriteSourceSelected, favoriteType, useMarketFavorites } from "./favorites";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
 
@@ -93,10 +94,23 @@ const { favorites } = useMarketFavorites();
 const settings = useSettings();
 const { isAndroid } = usePlatform();
 /** 当前实例版本：用于「适配版本」标签，只在能取到时才显示该标签。 */
-const currentInstanceVersion = computed(() => settings.get<string>("launch.default_version", "").trim());
+const currentInstanceVersion = ref("");
+const selectedInstance = computed(() => settings.get<string>("launch.default_version", "").trim());
+watch([isAndroid, selectedInstance], async ([android, selected], _, onCleanup) => {
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  if (!android) { currentInstanceVersion.value = ""; return; }
+  const versions = await homeVersionsList().catch(() => []);
+  if (stale) return;
+  const instances = versions.filter((entry) => entry.is_android);
+  currentInstanceVersion.value = (instances.find((entry) => entry.name === selected) ?? instances[0])?.game_version.trim() ?? "";
+}, { immediate: true });
 /** 是否已按「适配版本」过滤：不写入 gameVersion，避免与具体版本 chip 混淆。 */
 const onlyCompatible = ref(false);
-watch(currentInstanceVersion, (v) => { if (!v) onlyCompatible.value = false; });
+watch(currentInstanceVersion, (version) => {
+  if (!version) onlyCompatible.value = false;
+  else if (contentType.value === "ll_mod" || source.value === "lla") onlyCompatible.value = true;
+});
 const { isMobile: drawerMode } = usePlatform();
 const filtersOpen = ref(false);
 watch(drawerMode, () => { filtersOpen.value = false; });
@@ -354,7 +368,9 @@ async function fetchPage() {
       source: source.value || undefined,
       contentType: contentType.value || undefined,
       search: searchInput.value.trim() || undefined,
-      gameVersion: onlyCompatible.value && currentInstanceVersion.value ? currentInstanceVersion.value : gameVersion.value || undefined,
+      gameVersion: isAndroid.value
+        ? (onlyCompatible.value ? currentInstanceVersion.value : gameVersion.value) || undefined
+        : undefined,
       tag: tag.value || undefined,
       sort: sort.value,
       page: page.value,
@@ -440,7 +456,11 @@ function rememberScroll() {
 }
 
 async function loadVersions(force = false) {
-  if (isAndroid.value) { versions.value = []; versionsError.value = null; return; }
+  if (!isAndroid.value || contentType.value === "ll_mod") {
+    versions.value = [];
+    versionsError.value = null;
+    return;
+  }
   const ctype = contentType.value;
   if (!force && hasLoadedVersions(ctype) && versions.value.length > 0) return;
   if (versionsLoading.value) return;
@@ -537,7 +557,7 @@ async function loadTags() {
   if (tag.value && !tagOptions.value.includes(tag.value)) tag.value = "";
 }
 
-watch([source, contentType, gameVersion, sort, tag, onlyCompatible], () => {
+watch([source, contentType, gameVersion, sort, tag, onlyCompatible, () => onlyCompatible.value ? currentInstanceVersion.value : ""], () => {
   page.value = 0;
   void fetchPage();
   void settings.setMany({
@@ -616,7 +636,7 @@ onMounted(() => {
       source.value = restoredSource;
       // 旧版本可能保存过后端不接受的组合（如安卓模组 + 行为包），恢复时按来源校正。
       contentType.value = typesFor(restoredSource).includes(savedType) ? savedType : "";
-      gameVersion.value = isAndroid.value ? "" : savedVersion;
+      gameVersion.value = isAndroid.value ? savedVersion : "";
       sort.value = savedSort;
       tag.value = isAndroid.value ? "" : savedTag;
       if (before.every((value, i) => value === [source.value, contentType.value, gameVersion.value, sort.value, tag.value][i])) {
@@ -698,25 +718,27 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                   :label="sourceBadgeLabel(item.source)"
                 />
               </div>
-              <FavoriteButton :item="item" class="content-card__favorite" />
             </div>
             <div class="content-card__desc">{{ translatedField(itemIndex, 1, item.description) }}</div>
 
-            <!-- 元信息：作者 / 下载量 / 游戏版本。 -->
-            <div class="content-card__meta">
-              <span class="content-card__meta-item" :title="item.author || ''">
-                <User :size="15" />
-                <span class="content-card__meta-text">
-                  {{ item.author || t(MB_KEY + ".unknownVersion") }}
+            <div class="content-card__aside">
+              <!-- 元信息：作者 / 下载量 / 游戏版本。 -->
+              <div class="content-card__meta">
+                <span class="content-card__meta-item" :title="item.author || ''">
+                  <User :size="15" />
+                  <span class="content-card__meta-text">
+                    {{ item.author || t(MB_KEY + ".unknownVersion") }}
+                  </span>
                 </span>
-              </span>
-              <span class="content-card__meta-item" :title="t(MB_KEY + '.downloads')">
-                <Download :size="15" />
-                <span class="content-card__meta-text">{{ item.downloadCount.toLocaleString() }}</span>
-              </span>
-              <span class="content-card__meta-item" :title="t(MB_KEY + '.version')">
-                <span class="content-card__meta-text">{{ versionRange(item) }}</span>
-              </span>
+                <span class="content-card__meta-item" :title="t(MB_KEY + '.downloads')">
+                  <Download :size="15" />
+                  <span class="content-card__meta-text">{{ item.downloadCount.toLocaleString() }}</span>
+                </span>
+                <span class="content-card__meta-item" :title="t(MB_KEY + '.version')">
+                  <span class="content-card__meta-text">{{ versionRange(item) }}</span>
+                </span>
+              </div>
+              <FavoriteButton :item="item" compact class="content-card__favorite" />
             </div>
 
             <!-- 标签行整宽铺在图标下方那一排，从卡片左内边距起排。 -->
@@ -821,7 +843,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
               </div>
             </div>
 
-            <div v-if="!favoriteSourceSelected" class="filter-group">
+            <div v-if="isAndroid && !favoriteSourceSelected" class="filter-group">
               <span class="filter-group__label">{{ t(MB_KEY + ".version") }}</span>
               <div v-if="versionsLoading" class="filter-group__hint">
                 <LoaderCircle :size="12" class="spin" />
@@ -1037,16 +1059,16 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   width: 60%;
 }
 
-/* 标题、徽标和收藏共用首行；元数据和描述在下一行，标签整宽铺开。
+/* 宽屏的元信息和收藏跨越全部内容行，作为一组垂直居中。
  * 卡片只用 surface 微色阶与页面底色分层，不加独立阴影、不描边。 */
 .content-card {
   display: grid;
   position: relative;
   grid-template-columns: 64px minmax(0, 1fr) minmax(96px, 22%);
   grid-template-areas:
-    "thumb title title"
-    "thumb desc  meta"
-    "tags  tags  tags";
+    "thumb title aside"
+    "thumb desc  aside"
+    "tags  tags  aside";
   align-items: start;
   column-gap: 14px;
   row-gap: 10px;
@@ -1128,27 +1150,37 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   flex-wrap: wrap;
   min-width: 0;
 }
+.content-card__aside {
+  grid-area: aside;
+  align-self: center;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
 .content-card__favorite {
-  margin-inline-start: auto;
   position: relative;
   z-index: 1;
 }
 .list-page__grid--drawer .content-card {
-  grid-template-columns: 44px minmax(0, 1fr);
-  grid-template-areas: "thumb title" "desc desc" "meta meta" "tags tags";
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-areas: "thumb title title" "desc desc desc" "meta meta meta" "tags tags star";
   column-gap: var(--copper-space-2);
   padding: var(--copper-space-2);
 }
 .list-page__grid--drawer .content-card__thumb { width: 44px; height: 44px; }
 .list-page__grid--drawer .content-card__title-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "name name" "badges star";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "name" "badges";
 }
 .list-page__grid--drawer .content-card__name { grid-area: name; }
 .list-page__grid--drawer .content-card__badges { grid-area: badges; }
-.list-page__grid--drawer .content-card__favorite { grid-area: star; }
+.list-page__grid--drawer .content-card__aside { display: contents; }
+.list-page__grid--drawer .content-card__favorite { grid-area: star; align-self: center; }
 .list-page__grid--drawer .content-card__meta {
+  grid-area: meta;
   width: 100%;
   flex-direction: row;
   justify-content: space-between;
@@ -1169,14 +1201,13 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   line-height: 1.5;
 }
 
-/* 标签行占满整宽、单行排布：多了横向截断，剩余数量由「+n」胶囊交代。 */
+/* 标签行保留原来的 20px 高度，只裁切标签。 */
 .content-card__tags {
   grid-area: tags;
+  height: 20px;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
   gap: 6px;
-  height: 20px;
   min-width: 0;
   overflow: hidden;
 }
@@ -1194,11 +1225,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   text-transform: capitalize;
 }
 
-/* 右列：三项元信息纵向排列、右对齐，相对卡片垂直居中（三行加高字号后靠上会显得悬空）。 */
+/* 右列：三项元信息纵向排列，和星标一起居中。 */
 .content-card__meta {
-  grid-area: meta;
-  justify-self: end;
-  align-self: center;
+  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;

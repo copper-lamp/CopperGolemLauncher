@@ -1,23 +1,5 @@
-# CopperGolem Android game host keep rules.
-#
-# The Minecraft Bedrock host is entered from native code and through reflection
-# (AssetManager#addAssetPath, JNI method binding on com.mojang.minecraftpe.*),
-# so neither R8 nor the resource shrinker may rename or drop it.
-
--keep class com.mojang.** { *; }
--keep class com.microsoft.xal.** { *; }
--keep class com.microsoft.xbox.** { *; }
-# These are separate packages, not descendants of com.microsoft.xbox.
--keep class com.microsoft.xboxlive.** { *; }
--keep class com.microsoft.xboxtcui.** { *; }
-# PlayFab resolves the Xbox HTTP bridge by name from JNI_OnLoad.
--keep class com.xbox.httpclient.** { *; }
--keep class com.microsoft.applications.** { *; }
--keep class com.microsoft.playfab.** { *; }
-# SC registers JCA implementations by class name; com.madgag.spongycastle is the Maven group, not the Java package.
--keep class org.spongycastle.** { *; }
--keep class org.conscrypt.** { *; }
--keep class org.fmod.** { *; }
+# App-owned entry points. Release game runtime classes are kept by the
+# generated rules from the resolved :minecraft dependency graph.
 
 -keep class com.copperlamp.coppergolem.game.** { *; }
 # Rust 通过类名调用系统代理桥（CopperNetworkBridge），R8 不能重命名或删除。

@@ -6,7 +6,7 @@ import { showToast } from "../../composables/useToast";
 import type { ContentItem } from "./api";
 import { useMarketFavorites } from "./favorites";
 
-const props = defineProps<{ item: ContentItem }>();
+const props = defineProps<{ item: ContentItem; compact?: boolean }>();
 const { t } = useI18n();
 const { favorites, pending, toggleFavorite } = useMarketFavorites();
 const starred = computed(() => favorites.value.has(props.item.id));
@@ -30,8 +30,6 @@ async function toggle() {
   }
   const result = await toggleFavorite(item);
   removing.value = false;
-  if (result === "added") showToast(t("module.content-download.favoriteAdded"), "success");
-  if (result === "removed") showToast(t("module.content-download.favoriteRemoved"), "success");
   if (result === "failed") showToast(t("module.content-download.favoriteSaveFailed"), "error");
 }
 </script>
@@ -39,12 +37,12 @@ async function toggle() {
 <template>
   <button
     ref="button"
-    class="market-favorite" :class="[animation && 'market-favorite--' + animation, { 'market-favorite--starred': starred }]"
+    class="market-favorite" :class="[animation && 'market-favorite--' + animation, { 'market-favorite--starred': starred, 'market-favorite--compact': compact }]"
     type="button" :aria-label="label" :aria-pressed="starred" :aria-disabled="busy"
     :title="t(starred ? 'module.content-download.favoriteRemove' : 'module.content-download.favoriteAdd')"
     @click.stop="toggle"
   >
-    <Star :size="21" aria-hidden="true" @animationend="animation = undefined" />
+    <Star :size="compact ? 16 : 21" aria-hidden="true" @animationend="animation = undefined" />
   </button>
 </template>
 
@@ -62,6 +60,7 @@ async function toggle() {
   color: var(--copper-text-secondary);
   cursor: pointer;
 }
+.market-favorite--compact { width: 28px; height: 20px; }
 .market-favorite > svg {
   fill: transparent;
   transform-origin: center;
@@ -70,8 +69,11 @@ async function toggle() {
 }
 .market-favorite:hover { color: var(--copper-text); }
 .market-favorite--starred,
-.market-favorite--starred:hover { color: var(--copper-warning); }
-.market-favorite--starred > svg { fill: currentColor; }
+.market-favorite--starred:hover { color: #ffe52f; }
+.market-favorite--starred > svg {
+  fill: currentColor;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 55%));
+}
 .market-favorite--add > svg { animation: favorite-pop 300ms var(--copper-easing); }
 .market-favorite--remove > svg { animation: favorite-shrink 220ms var(--copper-easing); }
 @keyframes favorite-pop {

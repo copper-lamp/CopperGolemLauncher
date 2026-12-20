@@ -51,6 +51,8 @@ android {
 }
 
 dependencies {
+    // The host initializes Play Games; Bedrock also calls it directly through JNI.
+    api("com.google.android.gms:play-services-games-v2:21.0.0")
     implementation("androidx.room:room-runtime:2.8.4")
     implementation("androidx.room:room-ktx:2.8.4")
     implementation("androidx.sqlite:sqlite-framework:2.6.2")
@@ -70,6 +72,8 @@ dependencies {
     implementation("com.madgag.spongycastle:pkix:1.54.0.0")
     implementation("com.madgag.spongycastle:core:1.58.0.0")
     implementation("com.madgag.spongycastle:prov:1.58.0.0")
+    // The old provider POM publishes JUnit as a runtime dependency.
+    configurations.configureEach { exclude(group = "junit", module = "junit") }
     implementation("com.google.firebase:firebase-messaging:25.0.1")
     implementation("com.google.firebase:firebase-iid:21.1.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")

@@ -358,7 +358,29 @@ function compareBranch(a: string, b: string): number {
 
 /** 版本树：顶层是版本号前两段，叶子是该分支下的全部文件。 */
 /** 安卓原生模组（安卓目录来源）：详情只显示适配当前实例的版本。 */
-const isAndroidLl = computed(() => detail.value?.item.contentType === "ll_mod");
+const isAndroidLl = computed(() => isAndroid.value && isLla.value);
+const detailGameVersion = ref("");
+
+/** 先匹配完整版本，再按数字段优先比较主版本、次版本和补丁的距离。 */
+function versionDistance(version: string, target: string): number[] {
+  const parse = (value: string) => /^v?(\d+(?:\.\d+)*)(?:[-+].*)?$/i.exec(value.trim())?.[1]
+    .split(".").map(Number);
+  const a = parse(version);
+  const b = parse(target);
+  if (!a || !b) return [2];
+  return [version === target ? 0 : 1, ...Array.from({ length: Math.max(a.length, b.length) },
+    (_, i) => Math.abs((a[i] ?? 0) - (b[i] ?? 0)))];
+}
+
+function compareVersionDistance(a: string, b: string, target: string): number {
+  const left = versionDistance(a, target);
+  const right = versionDistance(b, target);
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const difference = (left[i] ?? 0) - (right[i] ?? 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
 
 const versionTree = computed<{ branch: string; files: ContentFile[] }[]>(() => {
   const d = detail.value;
@@ -366,7 +388,7 @@ const versionTree = computed<{ branch: string; files: ContentFile[] }[]>(() => {
   const map = new Map<string, ContentFile[]>();
   // 安卓原生模组：只列与当前实例版本兼容的版本，做到「能看见就一定能用」。
   // 未声明版本的文件按兼容处理，与后端判断一致。
-  const target = settings.get<string>("launch.default_version", "").trim();
+  const target = detailGameVersion.value;
   const files = isAndroidLl.value && target
     ? d.files.filter((file) => !file.gameVersions.length || file.gameVersions.includes(target))
     : d.files;
@@ -382,9 +404,18 @@ const versionTree = computed<{ branch: string; files: ContentFile[] }[]>(() => {
       else map.set(key, [file]);
     }
   }
-  return [...map.entries()]
+  const groups = [...map.entries()]
     .sort((a, b) => compareBranch(a[0], b[0]))
     .map(([branch, files]) => ({ branch, files }));
+  // 只移动最匹配项；其余分组保持原先版本顺序。
+  if (isLip.value && !isAndroid.value && detailGameVersion.value && groups.length) {
+    let best = 0;
+    for (let i = 1; i < groups.length; i += 1) {
+      if (compareVersionDistance(groups[i].branch, groups[best].branch, detailGameVersion.value) < 0) best = i;
+    }
+    if (best > 0) groups.unshift(...groups.splice(best, 1));
+  }
+  return groups;
 });
 
 function isExpanded(key: string): boolean {
@@ -429,9 +460,10 @@ const activeDocument = computed(() => documentItems.value.find((item) => item.ke
  */
 const documentTabItems = computed(() => [
   { value: "versions", label: t(`${KB}.versions`), panelId: "cd-sec-versions" },
-  ...documentItems.value.map(({ key, label }) => ({
+  { value: "readme", label: t(`${KB}.readme`), panelId: "cd-panel-readme" },
+  ...documentItems.value.filter(({ key }) => key !== "readme" && key !== "versions").map(({ key, label }) => ({
     value: key,
-    label: key === "readme" ? t(`${KB}.readme`) : label,
+    label,
     panelId: "cd-panel-" + key,
   })),
 ]);
@@ -439,10 +471,10 @@ const documentTabItems = computed(() => [
 const activeTabLabel = computed(() =>
   documentTabItems.value.find((item) => item.value === activeDetailTab.value)?.label ?? "",
 );
-// 内容切换后文档列表会重建：当前标签失效就回到默认的版本页。
-watch(documentItems, (items) => {
-  if (activeDetailTab.value !== "versions" && !items.some((item) => item.key === activeDetailTab.value)) activeDetailTab.value = "versions";
-}, { immediate: true });
+// 主文档标签始终可用，只有动态扩展标签消失时才回到版本页。
+watch(documentTabItems, (items) => {
+  if (!items.some((item) => item.value === activeDetailTab.value)) activeDetailTab.value = "versions";
+});
 
 function readmeFormat(src: string): ReadmeFormat {
   return src === "lip" || src === "lla" ? "markdown" : "html";
@@ -468,7 +500,7 @@ function openInitialVersions() {
   const groups = versionTree.value;
   if (!groups.length) return;
   const totalFiles = groups.reduce((sum, group) => sum + group.files.length, 0);
-  expanded.value = new Set(totalFiles <= 8 ? groups.map((group) => group.branch) : [groups[0].branch]);
+  expanded.value = new Set(!isLip.value && totalFiles <= 8 ? groups.map((group) => group.branch) : [groups[0].branch]);
 }
 
 async function load() {
@@ -483,6 +515,7 @@ async function load() {
   loading.value = true;
   error.value = null;
   expanded.value = new Set();
+  detailGameVersion.value = "";
   detail.value = null;
   tocFlat.value = [];
   // 先清空面包屑末级：上一个内容的名字绝不能留在新页面上。
@@ -507,6 +540,13 @@ async function load() {
   try {
     const data = await contentDownloadDetail(id);
     if (seq !== loadSeq) return;
+    if ((data.item.source === "lip" && !isAndroid.value) || (data.item.source === "lla" && isAndroid.value)) {
+      const selected = settings.get<string>("launch.default_version", "").trim();
+      const versions = await homeVersionsList().catch(() => []);
+      if (seq !== loadSeq) return;
+      const candidates = isAndroid.value ? versions.filter((version) => version.is_android) : versions;
+      detailGameVersion.value = (candidates.find((version) => version.name === selected) ?? candidates[0])?.game_version.trim() ?? "";
+    }
     detail.value = data;
     // 面包屑末级取当前内容名（响应式引用，见 detailCrumb.ts）。
     detailCrumbTitle.value = data.item.name;
@@ -977,7 +1017,7 @@ onUnmounted(() => {
             role="tabpanel"
             :aria-label="activeTabLabel"
           >
-            <div v-if="readmeLoading" class="cd-doc__state">
+            <div v-if="readmeLoading" class="cd-doc__state" role="status">
               <LoaderCircle :size="15" class="spin" />
               {{ t(`${KB}.docLoading`) }}
             </div>
