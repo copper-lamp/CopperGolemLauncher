@@ -14,7 +14,8 @@
 -keep class com.xbox.httpclient.** { *; }
 -keep class com.microsoft.applications.** { *; }
 -keep class com.microsoft.playfab.** { *; }
--keep class com.madgag.spongycastle.** { *; }
+# SC registers JCA implementations by class name; com.madgag.spongycastle is the Maven group, not the Java package.
+-keep class org.spongycastle.** { *; }
 -keep class org.conscrypt.** { *; }
 -keep class org.fmod.** { *; }
 
