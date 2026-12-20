@@ -14,6 +14,10 @@ on:
         description: Build only Android for an existing release from main
         type: boolean
         default: false
+      replace-android-apk:
+        description: Allow Android-only release to replace the existing APK
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -178,7 +182,7 @@ jobs:
           TAG_NAME: ${{ steps.changelog.outputs.tag }}
         run: |
           set -e
-          if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.android-only }}" == true ]]; then
+          if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.android-only && !inputs.replace-android-apk }}" == true ]]; then
             gh release upload "$TAG_NAME" dist/*.apk
           else
             gh release upload "$TAG_NAME" dist/*.apk --clobber
