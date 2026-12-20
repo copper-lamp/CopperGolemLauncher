@@ -1,6 +1,11 @@
 package com.microsoft.xbox.toolkit.network;
 
 import org.apache.http.HttpResponse;
+import org.apache.http.auth.AuthSchemeRegistry;
+import org.apache.http.client.config.AuthSchemes;
+import org.apache.http.impl.auth.BasicSchemeFactory;
+import org.apache.http.impl.auth.DigestSchemeFactory;
+import org.apache.http.impl.auth.NTLMSchemeFactory;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.conn.ClientConnectionManager;
 import org.apache.http.impl.client.DefaultHttpClient;
@@ -14,7 +19,17 @@ public class XLEHttpClient extends AbstractXLEHttpClient {
     DefaultHttpClient client;
 
     public XLEHttpClient(ClientConnectionManager clientConnectionManager, HttpParams httpParams) {
-        this.client = new DefaultHttpClient(clientConnectionManager, httpParams);
+        this.client = new DefaultHttpClient(clientConnectionManager, httpParams) {
+            @Override
+            protected AuthSchemeRegistry createAuthSchemeRegistry() {
+                // Android has no JGSS. Do not register the desktop Kerberos/SPNEGO factories.
+                AuthSchemeRegistry schemes = new AuthSchemeRegistry();
+                schemes.register(AuthSchemes.BASIC, new BasicSchemeFactory());
+                schemes.register(AuthSchemes.DIGEST, new DigestSchemeFactory());
+                schemes.register(AuthSchemes.NTLM, new NTLMSchemeFactory());
+                return schemes;
+            }
+        };
     }
 
     public HttpResponse execute(HttpUriRequest httpUriRequest) throws IOException {
