@@ -60,7 +60,11 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("org.apache.httpcomponents:httpclient:4.5.14")
     implementation("com.google.code.gson:gson:2.13.2")
-    implementation("org.simpleframework:simple-xml:2.7.1")
+    implementation("org.simpleframework:simple-xml:2.7.1") {
+        // Android provides org.xmlpull.v1. Bundling xpp3 makes R8 see
+        // XmlResourceParser implement an app class instead of a platform class.
+        exclude(group = "xpp3", module = "xpp3")
+    }
     implementation("androidx.activity:activity-ktx:1.12.2")
     implementation("androidx.browser:browser:1.9.0")
     implementation("com.madgag.spongycastle:pkix:1.54.0.0")
