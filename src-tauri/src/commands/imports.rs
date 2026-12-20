@@ -220,14 +220,8 @@ fn indexed_markers(zip: &zip::ZipArchive<std::fs::File>, marker: &str) -> Vec<(P
 }
 
 fn read_indexed_manifest(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<serde_json::Value, KernelError> {
-    use std::io::Read;
-    const LIMIT: u64 = 4 * 1024 * 1024;
     let entry = zip.by_name(name).map_err(|e| KernelError::InvalidArgument(format!("Cannot open manifest.json: {e}")))?;
-    let mut bytes = Vec::new();
-    entry.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT { return Err(KernelError::InvalidArgument("Resource manifest is too large".into())); }
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-        .map_err(|e| KernelError::InvalidArgument(format!("Invalid manifest.json: {e}")))
+    crate::services::content_archive::read_bedrock_manifest(entry)
 }
 
 fn manifest_name(manifest: &serde_json::Value) -> Result<String, KernelError> {
@@ -492,6 +486,40 @@ mod tests {
         zip.write_all(br#"{"header":{"name":"Incomplete"}}"#).unwrap();
         zip.finish().unwrap();
         assert_eq!(inspect(&bad, temp.path()).err().unwrap().code, "resource_invalid");
+    }
+
+    #[test]
+    fn commented_bedrock_mcpack_previews_and_installs_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(format!("{}--护眼包.mcpack", uuid::Uuid::new_v4()));
+        let manifest = r#"{
+            "header": { "name": "护眼包" }, // Name
+            "modules": [{ "type": "resources" }],
+            "metadata": { "url": "https://example.com/a//b", "note": "\"//\"", "authors": [
+                "作者" // 中文注释
+            ] }
+        } // EOF"#;
+        let bytes = [b"\xef\xbb\xbf".as_slice(), manifest.as_bytes()].concat();
+        let parsed = crate::services::content_archive::parse_bedrock_manifest(&bytes).unwrap();
+        assert_eq!(parsed["metadata"]["url"], "https://example.com/a//b");
+        assert_eq!(parsed["metadata"]["note"], "\"//\"");
+        assert!(crate::services::content_archive::parse_bedrock_manifest(b"{\"a\": tru// comment\ne}").is_err());
+
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+        zip.finish().unwrap();
+        let ticket = inspect(&source, temp.path()).unwrap_or_else(|err| panic!("{}: {:?}", err.code, err.detail));
+        assert_eq!(ticket.preview.filename, "护眼包.mcpack");
+        assert_eq!(ticket.preview.name, "护眼包");
+        assert_eq!(ticket.preview.kind, "pack");
+        let roots = crate::services::instance_layout::ContentRoots {
+            com_mojang: temp.path().join("mojang"),
+            users_root: temp.path().join("users"),
+            worlds: None,
+        };
+        install_target::install_confirmed(&ticket.path, ExtKind::Pack, &roots, &ticket.preview.name, false, ticket.pack_roots.as_deref()).unwrap();
+        assert_eq!(std::fs::read(roots.com_mojang.join("resource_packs/护眼包/manifest.json")).unwrap(), bytes);
     }
 
     #[test]
