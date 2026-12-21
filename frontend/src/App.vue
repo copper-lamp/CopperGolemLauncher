@@ -1,8 +1,7 @@
 <script setup lang="ts">
 // 应用外壳：内核就绪前显示启动加载页（含随机提示），就绪后按平台形态渲染。
 //
-// 加载页与主界面用 `v-if` 互斥而非叠放：主界面的各视图挂载即拉数据，
-// 在内核未就绪时挂载会拿到一堆失败请求。
+// 主界面仍等内核就绪才挂载；就绪后加载遮罩叠在主界面上淡出。
 //
 // 两态布局（见 docs/平台适配.md 2.5）：
 // - 桌面：左导航（最大化时可展开）+ 标题栏 + 内容区；移动横屏保持单 icon；
@@ -44,10 +43,10 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
 <template>
   <!-- 加载页占满整个窗口（含标题栏区域），此时窗口尚无内容可拖拽 -->
   <AndroidStorageRecovery v-if="androidStorageStatus?.mode === 'recovery'" :error="androidStorageStatus.error" />
-  <LoadingScreen v-else-if="!isKernelReady" />
+  <template v-else-if="isKernelReady">
 
   <!-- 桌面 / 移动横屏：左导航 + 标题栏 + 内容区（同一套外壳） -->
-  <div v-else-if="!isMobile || isLandscape" class="app-shell" :class="{ 'app-shell--expanded-window': !isMobile && !isAndroid && (maximized || fullscreen), 'app-shell--fullscreen': !isMobile && !isAndroid && fullscreen }">
+  <div v-if="!isMobile || isLandscape" class="app-shell" :class="{ 'app-shell--expanded-window': !isMobile && !isAndroid && (maximized || fullscreen), 'app-shell--fullscreen': !isMobile && !isAndroid && fullscreen }">
     <SideNav :detailed="!isMobile && !isAndroid && (maximized || fullscreen)" :resizable="!isMobile && !isAndroid && (maximized || fullscreen)" />
     <div class="app-main">
       <TitleBar :maximized="maximized" />
@@ -70,6 +69,12 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
     <ToastHost />
   </div>
 
+  </template>
+
+  <Transition name="startup-overlay">
+    <LoadingScreen v-if="!isKernelReady && androidStorageStatus?.mode !== 'recovery'" class="startup-overlay" />
+  </Transition>
+
   <template v-if="!androidStoragePending && androidStorageStatus?.mode !== 'recovery'">
     <!-- 更新弹窗：与两态布局平级，仅在用户点击标题栏的更新按钮后出现 -->
     <UpdateDialog />
@@ -83,6 +88,17 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
 </template>
 
 <style scoped>
+.startup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+.startup-overlay-leave-active { transition: opacity 300ms ease; pointer-events: none; }
+.startup-overlay-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .startup-overlay-leave-active { transition: none; }
+}
+
 .app-main {
   flex: 1;
   display: flex;

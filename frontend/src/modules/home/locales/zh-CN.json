@@ -81,6 +81,10 @@
   "open_folder": "版本文件夹",
   "rename_placeholder": "输入新版本名",
   "basic": {
+    "instance_backup": "导出实例备份",
+    "instance_backup_running": "正在备份实例…",
+    "instance_backup_done": "实例备份已保存",
+    "instance_backup_failed": "备份实例失败：{message}",
     "cover": "版本封面",
     "name": "版本名称",
     "logo_hint": "点击更换封面",
@@ -138,6 +142,9 @@
   },
   "content": {
     "title": "内容管理",
+    "export": "导出",
+    "exporting": "正在导出…",
+    "export_done": "已导出「{name}」",
     "empty": "该版本暂无附加内容",
     "empty_search": "没有匹配的内容",
     "load_failed": "内容目录不可用",

@@ -99,7 +99,7 @@ function delay(ms: number): Promise<void> {
  * 这里只是给用户一个默认值，最终以 `gameInstanceCheck` / `gameImportApk` 返回为准。
  */
 function instanceNameFrom(fileName: string): string {
-  const stem = fileName.replace(/\.(apks|apk)$/i, "");
+  const stem = fileName.replace(/\.(levibackup\.zip|mcpe|apks|apk)$/i, "");
   const cleaned = stem
     .replace(/[^A-Za-z0-9._-]+/g, "_")
     .replace(/_+/g, "_")

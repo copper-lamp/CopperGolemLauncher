@@ -195,10 +195,12 @@ impl ContentDownloadModule {
             normalized = ContentListQuery {
                 source: Some(SOURCE_LL_ANDROID.into()),
                 content_type: Some(TYPE_LL_MOD.into()),
-                game_version: None,
                 tag: None,
                 ..query.clone()
             };
+            &normalized
+        } else if !android_ll_source() && query.game_version.is_some() {
+            normalized = ContentListQuery { game_version: None, ..query.clone() };
             &normalized
         } else {
             query

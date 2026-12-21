@@ -8,17 +8,6 @@ android {
 
     defaultConfig {
         minSdk = 26
-        consumerProguardFiles("consumer-rules.pro")
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
     }
 
     buildFeatures {
@@ -72,6 +61,8 @@ dependencies {
     implementation("com.madgag.spongycastle:pkix:1.54.0.0")
     implementation("com.madgag.spongycastle:core:1.58.0.0")
     implementation("com.madgag.spongycastle:prov:1.58.0.0")
+    // The old provider POM publishes JUnit as a runtime dependency.
+    configurations.configureEach { exclude(group = "junit", module = "junit") }
     implementation("com.google.firebase:firebase-messaging:25.0.1")
     implementation("com.google.firebase:firebase-iid:21.1.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")

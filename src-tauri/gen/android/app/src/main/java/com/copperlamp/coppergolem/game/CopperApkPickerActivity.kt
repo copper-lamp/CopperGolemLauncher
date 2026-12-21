@@ -96,7 +96,10 @@ class CopperApkPickerActivity : Activity() {
         executor.execute {
             val outcome = runCatching {
                 val displayName = queryDisplayName(uri)
-                val target = writeToTransaction(uri)
+                val target = writeToTransaction(uri, displayName)
+                if (backupExtension(displayName) != null) {
+                    return@runCatching ImportSummary(target.absolutePath, displayName, null, null)
+                }
                 // 解包与读图标是纯计算（.apks 还要先解出 base.apk），必须留在后台线程：
                 // 放到 UI 线程会让大包在「复制完成」之后再卡住界面好几秒。
                 val base = baseApkFor(target)
@@ -166,7 +169,16 @@ class CopperApkPickerActivity : Activity() {
      * 每块（1MB）检查一次取消标记，并按固定间隔把进度写进快照文件：
      * 前端轮询 `android_apk_pick_progress` 就能在不改动 SAF 流程的前提下看到复制进度。
      */
-    private fun writeToTransaction(uri: Uri): File {
+    private fun backupExtension(displayName: String): String? {
+        if (!intent.getBooleanExtra(EXTRA_ALLOW_BACKUPS, false)) return null
+        return when {
+            displayName.endsWith(".mcpe", ignoreCase = true) -> "mcpe"
+            displayName.endsWith(".levibackup.zip", ignoreCase = true) -> "levibackup.zip"
+            else -> null
+        }
+    }
+
+    private fun writeToTransaction(uri: Uri, displayName: String): File {
         val transaction = transactionRoot() ?: throw IOException("导入事务目标无效")
         if (!transaction.isDirectory) throw IOException("导入事务目录不存在: $transaction")
         if (transaction.list()?.isNotEmpty() == true) throw IOException("导入事务目录非空")
@@ -202,7 +214,7 @@ class CopperApkPickerActivity : Activity() {
                 }
             }
             if (isCancelled()) throw CancelledException(CANCELLED)
-            val extension = CopperApkArchive.extension(staging)
+            val extension = backupExtension(displayName) ?: CopperApkArchive.extension(staging)
             val target = File(transaction, "source.$extension")
             if (!staging.renameTo(target)) throw IOException("无法完成导入暂存")
             return target
@@ -369,6 +381,7 @@ class CopperApkPickerActivity : Activity() {
         /** 进度快照的最小写盘间隔：4 次/秒足够看出「在动」，又不会拖慢复制。 */
         private const val PROGRESS_INTERVAL_MS = 250L
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        const val EXTRA_ALLOW_BACKUPS = "com.copperlamp.coppergolem.extra.ALLOW_BACKUPS"
         const val EXTRA_REQUEST_ID = "com.copperlamp.coppergolem.extra.PICK_REQUEST_ID"
         const val RESULT_FILE = "apk_pick_result.json"
 

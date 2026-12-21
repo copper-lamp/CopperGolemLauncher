@@ -19,6 +19,9 @@ use crate::error::KernelError;
 use crate::state::KernelContext;
 
 use super::isolate::{self, SHARED_GAME_DIR, TEMPLATES_DIR, WORLDS_DIR};
+
+mod export;
+pub use export::export_content;
 use crate::services::instance_metadata::resolve_version_dir;
 use crate::services::instance_access;
 

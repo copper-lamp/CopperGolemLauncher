@@ -15,6 +15,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
 import {
+  Archive,
   Boxes,
   Download,
   Gamepad2,
@@ -38,6 +39,7 @@ import type { InstancePackSummary } from "../content-download/api";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import IconEditDialog from "./IconEditDialog.vue";
 import InstanceEditDialog from "./InstanceEditDialog.vue";
+import { backUpInstance, instanceBackupBusy } from "./instanceBackup";
 import {
   homeLaunchFileRestore,
   homeLaunchFileState,
@@ -383,6 +385,16 @@ const actionGroups = computed<EntryActionGroup[]>(() => {
     reason: view.compatibility && !view.compatibility.capabilities.content ? compatibilityReason(view.compatibility.content_disabled_reason ?? view.compatibility.disabled_reason, compatText) || compatText('sharedUnavailable') : undefined,
     run: () => go("content"),
   });
+
+  if (isAndroid.value && view.is_android && !view.compatibility) {
+    manage.push({
+      key: "backup",
+      icon: Archive,
+      label: t(instanceBackupBusy.value ? "module.home.basic.instance_backup_running" : "module.home.basic.instance_backup"),
+      disabled: instanceBackupBusy.value,
+      run: () => void backUpInstance(view.name),
+    });
+  }
 
   const maintain: EntryAction[] = [
     {

@@ -18,7 +18,10 @@ import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 import { contentAuthorAvatar } from "./contentIcon";
 import { useTranslationMessages } from "../../services/translation-messages";
 import { useTranslation } from "../../composables/useTranslation";
-import { onBeforeRouteLeave, useRouter } from "vue-router";
+import { onBeforeRouteLeave, RouterLink } from "vue-router";
+import FavoriteButton from "./FavoriteButton.vue";
+import { homeVersionsList } from "../../api/home";
+import { favoritePage, favoriteSearch, favoriteSearchInput, favoriteSort, favoriteSourceSelected, favoriteType, useMarketFavorites } from "./favorites";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
 
 import {
@@ -65,6 +68,7 @@ import {
   errorKind,
   type ListErrorKind,
   gameVersion,
+  PAGE_SIZE,
   hasLoadedVersions,
   hasMore,
   items,
@@ -86,14 +90,27 @@ import {
 } from "./listStore";
 
 const { t } = useI18n();
-const router = useRouter();
+const { favorites } = useMarketFavorites();
 const settings = useSettings();
 const { isAndroid } = usePlatform();
 /** 当前实例版本：用于「适配版本」标签，只在能取到时才显示该标签。 */
-const currentInstanceVersion = computed(() => settings.get<string>("launch.default_version", "").trim());
+const currentInstanceVersion = ref("");
+const selectedInstance = computed(() => settings.get<string>("launch.default_version", "").trim());
+watch([isAndroid, selectedInstance], async ([android, selected], _, onCleanup) => {
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  if (!android) { currentInstanceVersion.value = ""; return; }
+  const versions = await homeVersionsList().catch(() => []);
+  if (stale) return;
+  const instances = versions.filter((entry) => entry.is_android);
+  currentInstanceVersion.value = (instances.find((entry) => entry.name === selected) ?? instances[0])?.game_version.trim() ?? "";
+}, { immediate: true });
 /** 是否已按「适配版本」过滤：不写入 gameVersion，避免与具体版本 chip 混淆。 */
 const onlyCompatible = ref(false);
-watch(currentInstanceVersion, (v) => { if (!v) onlyCompatible.value = false; });
+watch(currentInstanceVersion, (version) => {
+  if (!version) onlyCompatible.value = false;
+  else if (contentType.value === "ll_mod" || source.value === "lla") onlyCompatible.value = true;
+});
 const { isMobile: drawerMode } = usePlatform();
 const filtersOpen = ref(false);
 watch(drawerMode, () => { filtersOpen.value = false; });
@@ -105,12 +122,12 @@ const translationMessages = useTranslationMessages();
 const { busy: translationBusy, translated: showTranslation, error: translationError } = translation;
 function toggleTranslation() {
   if (translationBusy.value || showTranslation.value) { translation.reset(); return; }
-  void translation.run(items.value.flatMap(item => [item.name, item.description ?? ""]));
+  void translation.run(visibleItems.value.flatMap(item => [item.name, item.description ?? ""]));
 }
 function translatedField(index: number, field: 0 | 1, original: string) {
   return showTranslation.value ? translation.results.value[index * 2 + field] ?? original : original;
 }
-watch(items, translation.reset);
+
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 
 /** 筛选设置持久化 key（内核设置系统，全局共享）。 */
@@ -240,15 +257,64 @@ const pagerLabels = computed(() => ({
   goto: (n: number) => t(MB_KEY + ".pageGoto", { page: n }),
 }));
 
-const sourceOptions = computed(() =>
-  SOURCES.value.map((o) => ({ value: o.value, label: t(o.label) })),
+const selectedSource = computed(() => favoriteSourceSelected.value ? "favorites" : source.value);
+const sourceOptions = computed(() => [
+  ...SOURCES.value.map((o) => ({ value: o.value, label: t(o.label) })),
+  { value: "favorites" as const, label: t(MB_KEY + ".sourceFavorites") },
+]);
+const favoriteLoading = ref(false);
+const favoriteError = ref(false);
+const platformFavorites = computed(() => [...favorites.value.values()].filter((item) =>
+  isAndroid.value ? item.source === "lla" || item.source === "curseforge" : item.source !== "lla",
+));
+const filteredFavorites = computed(() => {
+  const term = favoriteSearch.value.toLocaleLowerCase();
+  return platformFavorites.value.filter((item) =>
+    (!favoriteType.value || item.contentType === favoriteType.value) &&
+    (!term || [item.name, item.description, item.author, ...item.categories].some((field) => field?.toLocaleLowerCase().includes(term))),
+  ).sort((a, b) => {
+    switch (favoriteSort.value) {
+      case "downloads_asc": return a.downloadCount - b.downloadCount;
+      case "name_asc": return a.name.localeCompare(b.name);
+      case "updated_desc": return (b.latestPublishedAt ?? "").localeCompare(a.latestPublishedAt ?? "");
+      default: return b.downloadCount - a.downloadCount;
+    }
+  });
+});
+const localPages = computed(() => Math.max(1, Math.ceil(filteredFavorites.value.length / PAGE_SIZE)));
+watch(localPages, (count) => { favoritePage.value = Math.min(favoritePage.value, count - 1); });
+watch([favoriteType, favoriteSort], () => {
+  favoritePage.value = 0;
+  resetVisibleScroll();
+});
+const visiblePage = computed(() => favoriteSourceSelected.value ? Math.min(favoritePage.value, localPages.value - 1) : page.value);
+const visibleTotalPages = computed(() => favoriteSourceSelected.value ? localPages.value : totalPages.value);
+const visibleLoading = computed(() => favoriteSourceSelected.value ? favoriteLoading.value : loading.value);
+const visibleError = computed(() => favoriteSourceSelected.value ? favoriteError.value : !!error.value);
+const visibleSearchInput = computed({
+  get: () => favoriteSourceSelected.value ? favoriteSearchInput.value : searchInput.value,
+  set: (value) => { (favoriteSourceSelected.value ? favoriteSearchInput : searchInput).value = value; },
+});
+const visibleItems = computed(() => favoriteSourceSelected.value
+  ? filteredFavorites.value.slice(visiblePage.value * PAGE_SIZE, (visiblePage.value + 1) * PAGE_SIZE)
+  : items.value,
 );
+watch(visibleItems, translation.reset);
 const typeOptions = computed(() =>
-  TYPES.value.map((o) => ({ value: o.value, label: t(o.label) })),
+  (favoriteSourceSelected.value ? ALL_TYPES.filter((o) => !isAndroid.value || o.value !== "pack") : TYPES.value)
+    .map((o) => ({ value: o.value, label: t(o.label) })),
 );
 const sortOptions = computed(() =>
   SORTS.map((s) => ({ value: s, label: t(SORT_LABEL_KEY[s]) })),
 );
+
+function selectType(value: ContentType | "") {
+  (favoriteSourceSelected.value ? favoriteType : contentType).value = value;
+}
+
+function selectSort(value: ContentSort) {
+  (favoriteSourceSelected.value ? favoriteSort : sort).value = value;
+}
 
 function typeIcon(ct: ContentItem["contentType"]) {
   switch (ct) {
@@ -302,7 +368,9 @@ async function fetchPage() {
       source: source.value || undefined,
       contentType: contentType.value || undefined,
       search: searchInput.value.trim() || undefined,
-      gameVersion: onlyCompatible.value && currentInstanceVersion.value ? currentInstanceVersion.value : gameVersion.value || undefined,
+      gameVersion: isAndroid.value
+        ? (onlyCompatible.value ? currentInstanceVersion.value : gameVersion.value) || undefined
+        : undefined,
       tag: tag.value || undefined,
       sort: sort.value,
       page: page.value,
@@ -323,21 +391,57 @@ async function fetchPage() {
   }
 }
 
-function search() {
-  filtersOpen.value = false;
-  page.value = 0;
+function resetVisibleScroll() {
+  scrollTop.value = 0;
   const scroller = scrollBody();
   if (scroller) scroller.scrollTop = 0;
+}
+
+async function loadFavorites() {
+  favoriteError.value = false;
+  if (settings.snapshotReady.value) return;
+  favoriteLoading.value = true;
+  try { await settings.reloadSnapshot(); }
+  catch { favoriteError.value = true; }
+  finally { favoriteLoading.value = false; }
+}
+
+function selectSource(value: ContentSource | "" | "favorites") {
+  if (value === selectedSource.value) return;
+  resetVisibleScroll();
+  if (value === "favorites") {
+    favoriteSourceSelected.value = true;
+    favoritePage.value = 0;
+    favoriteType.value = "";
+    favoriteSearchInput.value = favoriteSearch.value = "";
+    filtersOpen.value = false;
+    void loadFavorites();
+    return;
+  }
+  favoriteSourceSelected.value = false;
+  if (source.value !== value) source.value = value;
+  else if (!loading.value && listNeedsValidation()) void fetchPage();
+}
+
+function search() {
+  filtersOpen.value = false;
+  resetVisibleScroll();
+  if (favoriteSourceSelected.value) {
+    favoritePage.value = 0;
+    favoriteSearch.value = favoriteSearchInput.value.trim();
+    if (favoriteError.value) void loadFavorites();
+    return;
+  }
+  page.value = 0;
   void fetchPage();
 }
 
 function jumpPage(target: number) {
-  if (target < 0 || target >= totalPages.value || target === page.value) return;
+  if (target < 0 || target >= visibleTotalPages.value || target === visiblePage.value) return;
   filtersOpen.value = false;
-  page.value = target;
-  const scroller = scrollBody();
-  if (scroller) scroller.scrollTop = 0;
-  void fetchPage();
+  resetVisibleScroll();
+  if (favoriteSourceSelected.value) favoritePage.value = target;
+  else { page.value = target; void fetchPage(); }
 }
 
 /** 扫页落定：清掉待定值，按 1 基页码真正翻页（同页不重复请求）。 */
@@ -346,14 +450,17 @@ function onScrubCommit(target: number) {
   jumpPage(target - 1);
 }
 
-function openDetail(item: ContentItem) {
+function rememberScroll() {
   const scroller = scrollBody();
   if (scroller) scrollTop.value = scroller.scrollTop;
-  void router.push("/content/" + encodeURIComponent(item.id));
 }
 
 async function loadVersions(force = false) {
-  if (isAndroid.value) { versions.value = []; versionsError.value = null; return; }
+  if (!isAndroid.value || contentType.value === "ll_mod") {
+    versions.value = [];
+    versionsError.value = null;
+    return;
+  }
   const ctype = contentType.value;
   if (!force && hasLoadedVersions(ctype) && versions.value.length > 0) return;
   if (versionsLoading.value) return;
@@ -450,7 +557,7 @@ async function loadTags() {
   if (tag.value && !tagOptions.value.includes(tag.value)) tag.value = "";
 }
 
-watch([source, contentType, gameVersion, sort, tag, onlyCompatible], () => {
+watch([source, contentType, gameVersion, sort, tag, onlyCompatible, () => onlyCompatible.value ? currentInstanceVersion.value : ""], () => {
   page.value = 0;
   void fetchPage();
   void settings.setMany({
@@ -504,8 +611,16 @@ watch(contentType, () => {
 onMounted(() => {
   // Check age while the page is mounted; new searches and pages keep their normal requests.
   refreshTimer = setInterval(() => {
-    if (!loading.value && listNeedsValidation()) void fetchPage();
+    if (!favoriteSourceSelected.value && !loading.value && listNeedsValidation()) void fetchPage();
   }, 60 * 1000);
+  if (favoriteSourceSelected.value) {
+    void loadFavorites();
+    requestAnimationFrame(() => {
+      const scroller = scrollBody();
+      if (scroller) scroller.scrollTop = scrollTop.value;
+    });
+    return;
+  }
   void loadVersions();
   void loadTags();
   if (items.value.length === 0) {
@@ -521,7 +636,7 @@ onMounted(() => {
       source.value = restoredSource;
       // 旧版本可能保存过后端不接受的组合（如安卓模组 + 行为包），恢复时按来源校正。
       contentType.value = typesFor(restoredSource).includes(savedType) ? savedType : "";
-      gameVersion.value = isAndroid.value ? "" : savedVersion;
+      gameVersion.value = isAndroid.value ? savedVersion : "";
       sort.value = savedSort;
       tag.value = isAndroid.value ? "" : savedTag;
       if (before.every((value, i) => value === [source.value, contentType.value, gameVersion.value, sort.value, tag.value][i])) {
@@ -544,7 +659,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   <!-- 内容市场是宽屏工作台（列表 + 筛选栏），窗口最大化时左右铺满，不套 1240px 版心。 -->
   <CoPage ref="pageRef" :scroll="false" width="full">
     <Teleport defer to="#copper-titlebar-inline-actions">
-      <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="loading || !items.length" @toggle="toggleTranslation" />
+      <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="visibleLoading || !visibleItems.length" @toggle="toggleTranslation" />
     </Teleport>
 
     <div class="list-page" :class="{ 'list-page--drawer': drawerMode }">
@@ -562,27 +677,22 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         ><SlidersHorizontal :size="22" /></button>
       <!-- 左：结果列表 -->
       <section ref="resultsRef" class="list-page__results" @scroll="onResultsScroll">
-        <div v-if="loading && items.length === 0" class="list-page__state">
+        <div v-if="visibleLoading && visibleItems.length === 0" class="list-page__state">
           <CoSkeleton variant="list" :rows="6" :label="translationMessages.contentLoading" />
           <TipsRotator compact />
         </div>
 
-        <div v-else-if="error" class="list-page__state">
-          <p class="list-page__state-text">{{ t(LIST_ERROR_KEY[errorKind]) }}</p>
+        <div v-else-if="visibleError" class="list-page__state">
+          <p class="list-page__state-text">{{ t(favoriteSourceSelected ? MB_KEY + ".favoriteLoadFailed" : LIST_ERROR_KEY[errorKind]) }}</p>
           <button class="list-page__retry" @click="search">{{ t(MB_KEY + ".retry") }}</button>
         </div>
 
-        <div v-else-if="items.length === 0" class="list-page__state">
-          <p class="list-page__state-text">{{ t(MB_KEY + ".noResult") }}</p>
+        <div v-else-if="visibleItems.length === 0" class="list-page__state">
+          <p class="list-page__state-text">{{ t(MB_KEY + (favoriteSourceSelected && !platformFavorites.length ? ".favoriteEmpty" : ".noResult")) }}</p>
         </div>
 
         <div v-else class="list-page__rows">
-          <button
-            v-for="(item, itemIndex) in items"
-            :key="item.id"
-            class="content-card"
-            @click="openDetail(item)"
-          >
+          <article v-for="(item, itemIndex) in visibleItems" :key="item.id" class="content-card">
             <div class="content-card__thumb">
               <CoContentIcon v-if="item.contentType === 'll_mod'" :name="item.name" :src="item.iconUrl" :avatar="contentAuthorAvatar(item)" />
               <img v-else-if="item.iconUrl" :src="item.iconUrl" :alt="item.name" loading="lazy" />
@@ -594,9 +704,11 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
               />
             </div>
 
-            <div class="content-card__main">
-              <div class="content-card__title-row">
-                <span class="content-card__name" :title="item.name">{{ translatedField(itemIndex, 0, item.name) }}</span>
+            <div class="content-card__title-row">
+              <RouterLink class="content-card__name" :to="{ name: 'content-detail', params: { id: item.id } }" :title="item.name" @click="rememberScroll">
+                {{ translatedField(itemIndex, 0, item.name) }}
+              </RouterLink>
+              <div class="content-card__badges">
                 <CoBadge
                   :tone="typeBadgeTone(item.contentType)"
                   :label="typeBadgeLabel(item.contentType, item.source)"
@@ -606,24 +718,27 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                   :label="sourceBadgeLabel(item.source)"
                 />
               </div>
-              <div class="content-card__desc">{{ translatedField(itemIndex, 1, item.description) }}</div>
             </div>
+            <div class="content-card__desc">{{ translatedField(itemIndex, 1, item.description) }}</div>
 
-            <!-- 右列元信息：作者 / 下载量 / 游戏版本。与图标、标题同为第一排，顶部对齐。 -->
-            <div class="content-card__meta">
-              <span class="content-card__meta-item" :title="item.author || ''">
-                <User :size="15" />
-                <span class="content-card__meta-text">
-                  {{ item.author || t(MB_KEY + ".unknownVersion") }}
+            <div class="content-card__aside">
+              <!-- 元信息：作者 / 下载量 / 游戏版本。 -->
+              <div class="content-card__meta">
+                <span class="content-card__meta-item" :title="item.author || ''">
+                  <User :size="15" />
+                  <span class="content-card__meta-text">
+                    {{ item.author || t(MB_KEY + ".unknownVersion") }}
+                  </span>
                 </span>
-              </span>
-              <span class="content-card__meta-item" :title="t(MB_KEY + '.downloads')">
-                <Download :size="15" />
-                <span class="content-card__meta-text">{{ item.downloadCount.toLocaleString() }}</span>
-              </span>
-              <span class="content-card__meta-item" :title="t(MB_KEY + '.version')">
-                <span class="content-card__meta-text">{{ versionRange(item) }}</span>
-              </span>
+                <span class="content-card__meta-item" :title="t(MB_KEY + '.downloads')">
+                  <Download :size="15" />
+                  <span class="content-card__meta-text">{{ item.downloadCount.toLocaleString() }}</span>
+                </span>
+                <span class="content-card__meta-item" :title="t(MB_KEY + '.version')">
+                  <span class="content-card__meta-text">{{ versionRange(item) }}</span>
+                </span>
+              </div>
+              <FavoriteButton :item="item" compact class="content-card__favorite" />
             </div>
 
             <!-- 标签行整宽铺在图标下方那一排，从卡片左内边距起排。 -->
@@ -635,14 +750,14 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                 +{{ (item.categories?.length ?? 0) - 3 }}
               </span>
             </div>
-          </button>
+          </article>
 
-          <footer v-if="drawerMode && totalPages > 1" class="list-page__footer">
+          <footer v-if="drawerMode && visibleTotalPages > 1" class="list-page__footer">
             <CoPagination
               shape="circle"
-              :page="page"
-              :total-pages="totalPages"
-              :loading="loading"
+              :page="visiblePage"
+              :total-pages="visibleTotalPages"
+              :loading="visibleLoading"
               :labels="pagerLabels"
               @change="jumpPage"
             />
@@ -663,7 +778,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
           <div class="rail__search">
             <Search :size="15" class="rail__search-icon" />
             <input
-              v-model="searchInput"
+              v-model="visibleSearchInput"
               type="search"
               enterkeyhint="search"
               class="rail__search-input"
@@ -678,9 +793,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
           <div class="rail__pager">
             <CoPagination
               shape="circle"
-              :page="page"
-              :total-pages="totalPages"
-              :loading="loading"
+              :page="visiblePage"
+              :total-pages="visibleTotalPages"
+              :loading="visibleLoading"
               :preview="pendingPage"
               :labels="pagerLabels"
               @change="jumpPage"
@@ -689,9 +804,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
             <!-- 跳页滑轨：625 页时逐个点太慢。横拖扫页，拖出来的数字显示在
                  分页的当前页位上，松手才翻页（不跟着拖动疯狂请求）。 -->
             <CoPageScrubber
-              :page="page"
-              :total-pages="totalPages"
-              :loading="loading"
+              :page="visiblePage"
+              :total-pages="visibleTotalPages"
+              :loading="visibleLoading"
               :labels="scrubLabels"
               @preview="pendingPage = $event"
               @commit="onScrubCommit"
@@ -705,8 +820,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                 <button
                   v-for="opt in sourceOptions"
                   :key="opt.value"
-                  :class="['chip', { 'chip--active': source === opt.value }]"
-                  @click="source = opt.value"
+                  :class="['chip', { 'chip--active': selectedSource === opt.value }]"
+                  :aria-pressed="selectedSource === opt.value"
+                  @click="selectSource(opt.value)"
                 >
                   {{ opt.label }}
                 </button>
@@ -719,15 +835,15 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                 <button
                   v-for="opt in typeOptions"
                   :key="opt.value"
-                  :class="['chip', { 'chip--active': contentType === opt.value }]"
-                  @click="contentType = opt.value"
+                  :class="['chip', { 'chip--active': (favoriteSourceSelected ? favoriteType : contentType) === opt.value }]"
+                  @click="selectType(opt.value)"
                 >
                   {{ opt.label }}
                 </button>
               </div>
             </div>
 
-            <div class="filter-group">
+            <div v-if="isAndroid && !favoriteSourceSelected" class="filter-group">
               <span class="filter-group__label">{{ t(MB_KEY + ".version") }}</span>
               <div v-if="versionsLoading" class="filter-group__hint">
                 <LoaderCircle :size="12" class="spin" />
@@ -791,15 +907,15 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
                 <button
                   v-for="opt in sortOptions"
                   :key="opt.value"
-                  :class="['chip', { 'chip--active': sort === opt.value }]"
-                  @click="sort = opt.value"
+                  :class="['chip', { 'chip--active': (favoriteSourceSelected ? favoriteSort : sort) === opt.value }]"
+                  @click="selectSort(opt.value)"
                 >
                   {{ opt.label }}
                 </button>
               </div>
             </div>
 
-            <div v-if="tagOptions.length" class="filter-group">
+            <div v-if="!favoriteSourceSelected && tagOptions.length" class="filter-group">
               <span class="filter-group__label">{{ t(MB_KEY + ".tag") }}</span>
               <div class="filter-group__chips">
                 <button :class="['chip', { 'chip--active': tag === '' }]" @click="tag = ''">
@@ -943,16 +1059,16 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   width: 60%;
 }
 
-/* 单卡结构（照 levimc / Modrinth 的项目卡）：
- * 第一排：左图标（顶部对齐标题）→ 中间「标题 + 徽标 / 两行描述」→ 右侧「作者 / 下载量 / 版本」（顶部对齐）。
- * 第二排：标签整宽铺开，正好落在图标下方那一行。
+/* 宽屏的元信息和收藏跨越全部内容行，作为一组垂直居中。
  * 卡片只用 surface 微色阶与页面底色分层，不加独立阴影、不描边。 */
 .content-card {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) minmax(96px, auto);
+  position: relative;
+  grid-template-columns: 64px minmax(0, 1fr) minmax(96px, 22%);
   grid-template-areas:
-    "thumb main meta"
-    "tags  tags tags";
+    "thumb title aside"
+    "thumb desc  aside"
+    "tags  tags  aside";
   align-items: start;
   column-gap: 14px;
   row-gap: 10px;
@@ -999,17 +1115,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   color: var(--copper-text-secondary);
 }
 
-/* 主信息区：标题行 + 两行描述，和图标顶边对齐。 */
-.content-card__main {
-  grid-area: main;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* 标题不占满整行：徽标紧跟在标题文字后面（参考图），标题过长时才让位给徽标。 */
 .content-card__title-row {
+  grid-area: title;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1020,6 +1127,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   flex: 0 1 auto;
   min-width: 0;
   color: var(--copper-text);
+  text-decoration: none;
   font-size: var(--copper-font-size-lg);
   font-weight: 700;
   line-height: 1.35;
@@ -1028,11 +1136,55 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   white-space: nowrap;
 }
 
-.content-card__title-row :deep(.co-badge) {
-  flex: 0 0 auto;
+.content-card__name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
+.content-card:focus-within { background: var(--copper-surface-2); }
+.content-card__badges {
+  display: flex;
+  align-items: center;
+  gap: var(--copper-space-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.content-card__aside {
+  grid-area: aside;
+  align-self: center;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.content-card__favorite {
+  position: relative;
+  z-index: 1;
+}
+.list-page__grid--drawer .content-card {
+  grid-template-columns: 44px minmax(0, 1fr) minmax(72px, 24%);
+  grid-template-areas: "thumb title aside" "desc desc aside" "tags tags aside";
+  column-gap: var(--copper-space-2);
+  padding: var(--copper-space-2);
+}
+.list-page__grid--drawer .content-card__thumb { width: 44px; height: 44px; }
+.list-page__grid--drawer .content-card__title-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "name" "badges";
+}
+.list-page__grid--drawer .content-card__name { grid-area: name; }
+.list-page__grid--drawer .content-card__badges { grid-area: badges; }
+.list-page__grid--drawer .content-card__meta {
+  gap: 4px;
+  font-size: var(--copper-font-size-xs);
+}
+.list-page__grid--drawer .content-card__meta-item { min-width: 0; }
 
 .content-card__desc {
+  grid-area: desc;
   min-width: 0;
   min-height: 3em;
   display: -webkit-box;
@@ -1044,14 +1196,13 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   line-height: 1.5;
 }
 
-/* 标签行占满整宽、单行排布：多了横向截断，剩余数量由「+n」胶囊交代。 */
+/* 标签行保留原来的 20px 高度，只裁切标签。 */
 .content-card__tags {
   grid-area: tags;
+  height: 20px;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
   gap: 6px;
-  height: 20px;
   min-width: 0;
   overflow: hidden;
 }
@@ -1069,11 +1220,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   text-transform: capitalize;
 }
 
-/* 右列：三项元信息纵向排列、右对齐，相对卡片垂直居中（三行加高字号后靠上会显得悬空）。 */
+/* 右列：三项元信息纵向排列，和星标一起居中。 */
 .content-card__meta {
-  grid-area: meta;
-  justify-self: end;
-  align-self: center;
+  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1373,14 +1522,14 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   position: relative;
   --market-action-inset: var(--copper-space-3);
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: var(--copper-space-2);
 }
 
-/* 两颗浮动按钮不占列表行高，且共享右侧对齐线。 */
+/* 给筛选按钮单独的操作行，不覆盖第一张结果卡片的收藏按钮。 */
 .list-page__filters-toggle {
-  position: absolute;
-  z-index: 20;
-  top: var(--copper-space-2);
-  right: var(--market-action-inset);
+  justify-self: end;
+  margin-inline-end: var(--market-action-inset);
   display: grid;
   place-items: center;
   width: 44px;

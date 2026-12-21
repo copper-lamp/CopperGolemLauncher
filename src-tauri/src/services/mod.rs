@@ -12,6 +12,7 @@ pub(crate) mod instance_query;
 pub(crate) mod instance_compatibility;
 pub mod instance_receipts;
 pub(crate) mod content_archive;
+pub(crate) mod native_save;
 pub(crate) mod content_records;
 pub mod bedrock_auth;
 pub mod xal_export;
