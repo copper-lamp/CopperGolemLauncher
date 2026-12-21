@@ -87,9 +87,11 @@ export interface RegistryModuleEntry {
   i18n_namespace?: string;
   /** 展示名；取自 manifest，可为中文。 */
   display_name?: string;
-  /** 本地化简介（locale map）。权威形态，非 i18n 键。 */
-  summary?: Record<string, string>;
-  author?: RegistryAuthor;
+  /** 内核按当前语言折叠的简介。 */
+  summary: string;
+  author_name: string;
+  author_contact: string;
+  author_verified: boolean;
   /** 源码仓库地址（manifest `homepage`）。 */
   repo?: string;
   /** SPDX 标识，闭源为 `proprietary`。 */
@@ -107,14 +109,17 @@ export interface RegistryModuleEntry {
   /** 模块 API 契约版本，当前为 `1`。 */
   api_version?: number;
   icon?: RegistryIcon;
-  assets?: RegistryAsset[];
+  installable: boolean;
+  blocked_reason_key: string | null;
+  download_url: string | null;
+  download_sha256: string | null;
+  download_size: number;
   /** 细粒度权限枚举（权威形态）。 */
   permissions?: (RegistryPermission | string)[];
   /** 权限派生摘要（只读）。 */
   permissions_derived?: RegistryPermissionsDerived;
-  /** 本地化更新说明（locale map）。与 `summary` 同理，内联文本。 */
-  changelog?: Record<string, string>;
-  status?: RegistryEntryStatus | string;
+  /** 内核按当前语言折叠的更新说明。 */
+  changelog: string;
   yanked?: boolean;
   yank_reason?: string | null;
 }
@@ -122,25 +127,24 @@ export interface RegistryModuleEntry {
 /** 索引状态快照（`registry_status` / `registry_refresh` 返回值）。 */
 export interface RegistryStatus {
   /** 元数据是否可用（本地缓存或远端任一成功）。 */
-  available: boolean;
+  availability: "ready" | "stale" | "unavailable";
   /** 数据是否已超出 TTL（陈旧，UI 需提示"可能过期"）。 */
-  stale: boolean;
-  /** 本地缓存最近一次成功刷新的时间（RFC3339）；无缓存时为 `null`。 */
-  last_updated: string | null;
+  degraded: boolean;
+  /** 本地副本最后确认有效的 Unix 秒数；0 表示未知。 */
+  fetched_at: number;
   /** 索引声明的最高 `generated_at`（防降级锚点）。 */
   highest_generated_at: string | null;
   /** 索引 schema 版本；高于客户端支持值时内核拒绝解析。 */
   schema_version: number | null;
   /**
    * minisign 验签是否通过。
-   * 注意：minisign 密钥尚未生成（cgl-libs.md G13），内核当前恒返回 `false`，
-   * UI 必须如实呈现"签名校验未启用"，不得显示为已验签。
    */
   signature_verified: boolean;
   /** 是否正在使用 last-known-good 快照（降级状态，UI 必须可见）。 */
   using_last_known_good: boolean;
   /** 失败原因（降级 / 不可用时给出人话解释）；正常时为 `null`。 */
-  error: string | null;
+  last_fault_message_key: string | null;
+  transport_error?: string;
 }
 
 /** 索引状态快照。 */
@@ -164,14 +168,15 @@ export function registryModules(locale: string): Promise<RegistryModuleEntry[]> 
 /** 不支持任何元数据时的兜底状态（内核命令不可用 / 尚未实现时使用）。 */
 export function unavailableRegistryStatus(error: string): RegistryStatus {
   return {
-    available: false,
-    stale: false,
-    last_updated: null,
+    availability: "unavailable",
+    degraded: false,
+    fetched_at: 0,
     highest_generated_at: null,
     schema_version: null,
     signature_verified: false,
     using_last_known_good: false,
-    error,
+    last_fault_message_key: null,
+    transport_error: error,
   };
 }
 

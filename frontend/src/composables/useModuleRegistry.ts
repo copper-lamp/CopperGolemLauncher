@@ -15,7 +15,6 @@ import {
   type ModuleInfo,
 } from "../api/modules";
 import {
-  pickLocalized,
   registryModules,
   registryRefresh,
   unavailableRegistryStatus,
@@ -163,9 +162,8 @@ function entryBlockedBy(
 ): BlockReason[] {
   const reasons: BlockReason[] = [];
 
-  if (entry.status !== "approved") reasons.push("approval");
-  const asset = entry.assets?.find((a) => a.platform === currentPlatform());
-  if (!asset || !/^[a-f0-9]{64}$/i.test(asset.sha256 ?? "")) reasons.push("asset");
+  if (entry.installable === true) return reasons;
+  if (entry.blocked_reason_key?.endsWith("not_approved")) reasons.push("approval");
   if (entry.yanked === true) reasons.push("yanked");
 
   if (typeof schemaVersion === "number" && schemaVersion > SUPPORTED_SCHEMA_VERSION) {
@@ -193,6 +191,7 @@ function entryBlockedBy(
     reasons.push("api_version");
   }
 
+  if (reasons.length === 0) reasons.push("asset");
   return reasons;
 }
 
@@ -259,7 +258,7 @@ function makeRow(
     local,
     entry,
     displayName: resolveDisplayName(local, entry),
-    summary: pickLocalized(entry?.summary, locale.value),
+    summary: entry?.summary ?? "",
     installedVersion,
     remoteVersion,
     hasUpdate,
@@ -303,7 +302,7 @@ async function loadRegistry(force: boolean): Promise<void> {
   try {
     const next = await registryRefresh(force);
     status.value = next;
-    if (!next.available) {
+    if (next.availability === "unavailable") {
       phase.value = "unavailable";
       entries.value = [];
       return;
@@ -374,7 +373,7 @@ export function useModuleRegistry() {
   const degraded = computed(() => {
     const s = status.value;
     if (!s) return false;
-    return !s.available || s.stale || s.using_last_known_good;
+    return s.availability !== "ready" || s.degraded || s.using_last_known_good;
   });
   /** 索引契约版本是否高于客户端支持值（需提示升级启动器）。 */
   const schemaTooNew = computed(() => computeSchemaTooNew(status.value));

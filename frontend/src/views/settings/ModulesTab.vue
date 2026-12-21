@@ -32,7 +32,7 @@ import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import { moduleMarketInstallStart, moduleMarketJobs, modulesRuntimeReload, type ModuleMarketJob, modulesUninstall, modulesSetEnabled } from "../../api/modules";
 import { isKernelApiError } from "../../api/core";
 import { kernelInfo } from "../../api/theme";
-import { pickLocalized, type RegistryPermission } from "../../api/registry";
+import { type RegistryPermission } from "../../api/registry";
 import {
   useModuleRegistry,
   type BlockReason,
@@ -346,7 +346,7 @@ function formatTime(value: string | null): string {
 const showDegradedBanner = computed(() => degraded.value && phase.value !== "loading");
 
 /** 内核给出的失败原因。 */
-const statusError = computed(() => status.value?.error ?? "");
+const statusError = computed(() => status.value?.transport_error ?? (status.value?.last_fault_message_key ? t(status.value.last_fault_message_key) : ""));
 
 /** 请求中的统一标志（刷新或首次加载）。 */
 const busy = computed(() => actionId.value !== null || refreshing.value || phase.value === "loading");
@@ -370,15 +370,15 @@ const availableEmptyText = computed(() =>
         <Package v-else :size="50" aria-hidden="true" />
         <div>
           <h2 ref="detailHeading" tabindex="-1">{{ detail.displayName }}</h2>
-          <p v-if="detail.entry?.author?.name">{{ t(M + ".author.by", { name: detail.entry.author.name }) }}</p>
+          <p v-if="detail.entry?.author_name">{{ t(M + ".author.by", { name: detail.entry.author_name }) }}</p>
         </div>
         <CoButton variant="primary" :disabled="busy || installing(detail) || detail.blockedBy.length > 0 || (detail.installed && !detail.hasUpdate)" @click="runInstall(detail)">{{ t(M + (detail.hasUpdate ? ".actions.update" : detail.installed ? ".installed_section" : ".actions.install")) }}</CoButton>
       </header>
       <p v-if="detail.summary">{{ detail.summary }}</p>
       <p v-if="reasonsOf(detail).length" role="status">{{ reasonsOf(detail).join(" · ") }}</p>
-      <section v-if="pickLocalized(detail.entry?.changelog, locale)">
+      <section v-if="detail.entry?.changelog">
         <h3>{{ t(M + ".release_notes") }}</h3>
-        <p class="extension-detail__notes">{{ pickLocalized(detail.entry?.changelog, locale) }}</p>
+        <p class="extension-detail__notes">{{ detail.entry?.changelog }}</p>
       </section>
     </article>
     <div v-show="!detail">
@@ -398,7 +398,7 @@ const availableEmptyText = computed(() =>
     >
       <AlertTriangle :size="15" class="modules-tab__banner-icon" />
       <div class="modules-tab__banner-text">
-        <template v-if="!status?.available">
+        <template v-if="status?.availability === 'unavailable'">
           <strong>{{ t(`${M}.metadata_unavailable_title`) }}</strong>
           <div class="modules-tab__banner-hint">
             {{ t(`${M}.metadata_unavailable_hint`) }}
@@ -408,7 +408,7 @@ const availableEmptyText = computed(() =>
         <template v-else>
           <strong>{{ t(`${M}.metadata_stale`) }}</strong>
           <div class="modules-tab__banner-hint">
-            {{ t(`${M}.metadata_stale_hint`, { time: formatTime(status?.last_updated ?? null) }) }}
+            {{ t(`${M}.metadata_stale_hint`, { time: formatTime(status?.fetched_at ? new Date(status.fetched_at * 1000).toISOString() : null) }) }}
             <span v-if="status?.using_last_known_good">
               {{ t(`${M}.last_known_good`) }}
             </span>
@@ -570,7 +570,7 @@ const availableEmptyText = computed(() =>
             <Package v-else :size="36" aria-hidden="true" />
             <span class="extension-market__text">
               <strong>{{ row.displayName }}</strong>
-              <small v-if="row.entry?.author?.name">{{ t(M + ".author.by", { name: row.entry.author.name }) }}</small>
+              <small v-if="row.entry?.author_name">{{ t(M + ".author.by", { name: row.entry.author_name }) }}</small>
               <span v-if="row.summary">{{ row.summary }}</span>
             </span>
           </button>
