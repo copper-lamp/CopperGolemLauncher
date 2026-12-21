@@ -178,6 +178,8 @@ async function probeKernel(): Promise<void> {
 
 // 先挂载加载页并让浏览器完成首帧绘制，再启动异步能力装配。
 app.mount("#app");
+// Vue has inserted its live loading screen; remove the first-paint HTML placeholder.
+document.getElementById("startup-placeholder")?.remove();
 logBoot("info", "加载界面已挂载，开始装配内核能力");
 await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 

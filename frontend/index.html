@@ -13,6 +13,24 @@
     -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>铜傀儡启动器</title>
+    <!-- Paint before the module graph or native IPC is available. -->
+    <style>
+      #startup-placeholder {
+        position: fixed; inset: 0; z-index: 1000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 20px; background: #f6f5f3; color: #222;
+        font: 600 18px system-ui, sans-serif;
+      }
+      #startup-placeholder img { border-radius: 8px; }
+      #startup-placeholder .startup-track { width: 180px; height: 2px; overflow: hidden; border-radius: 2px; background: #dedbd7; }
+      #startup-placeholder .startup-track::after { content: ""; display: block; width: 40%; height: 100%; background: #ad673e; animation: startup-sweep 1.4s ease infinite; }
+      @keyframes startup-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+      @media (prefers-color-scheme: dark) {
+        #startup-placeholder { background: #191817; color: #f5f3f0; }
+        #startup-placeholder .startup-track { background: #393531; }
+      }
+      @media (prefers-reduced-motion: reduce) { #startup-placeholder .startup-track::after { animation: none; margin-inline: auto; } }
+    </style>
 
     <!--
       附加模块前端的裸说明符解析。
@@ -31,6 +49,11 @@
   </head>
 
   <body>
+    <div id="startup-placeholder" role="status">
+      <img src="/app-256.png" width="56" height="56" alt="" />
+      <span>铜傀儡启动器</span>
+      <div class="startup-track" aria-hidden="true"></div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

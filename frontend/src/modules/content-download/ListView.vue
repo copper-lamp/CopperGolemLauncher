@@ -1164,8 +1164,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   z-index: 1;
 }
 .list-page__grid--drawer .content-card {
-  grid-template-columns: 44px minmax(0, 1fr) auto;
-  grid-template-areas: "thumb title title" "desc desc desc" "meta meta meta" "tags tags star";
+  grid-template-columns: 44px minmax(0, 1fr) minmax(72px, 24%);
+  grid-template-areas: "thumb title aside" "desc desc aside" "tags tags aside";
   column-gap: var(--copper-space-2);
   padding: var(--copper-space-2);
 }
@@ -1177,14 +1177,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 .list-page__grid--drawer .content-card__name { grid-area: name; }
 .list-page__grid--drawer .content-card__badges { grid-area: badges; }
-.list-page__grid--drawer .content-card__aside { display: contents; }
-.list-page__grid--drawer .content-card__favorite { grid-area: star; align-self: center; }
 .list-page__grid--drawer .content-card__meta {
-  grid-area: meta;
-  width: 100%;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
+  gap: 4px;
+  font-size: var(--copper-font-size-xs);
 }
 .list-page__grid--drawer .content-card__meta-item { min-width: 0; }
 

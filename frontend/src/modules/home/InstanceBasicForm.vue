@@ -9,13 +9,11 @@
 // 裁剪与上传不属于表单逻辑。
 
 import { computed, onMounted, ref, watch } from "vue";
-import { Archive, FolderOpen, Gamepad2, Puzzle, Upload, Image, RotateCcw, Eraser } from "@lucide/vue";
+import { FolderOpen, Gamepad2, Puzzle, Upload, Image, RotateCcw, Eraser } from "@lucide/vue";
 
 import { isKernelApiError } from "../../api/core";
 import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
-import { usePlatform } from "../../composables/usePlatform";
-import { backUpInstance, instanceBackupBusy } from "./instanceBackup";
 import CoTextField from "../../components/ui/CoTextField.vue";
 import {
   homeLaunchBackupDelete,
@@ -42,7 +40,6 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const { isAndroid } = usePlatform();
 
 const nameDraft = ref(props.version.name);
 
@@ -236,16 +233,6 @@ async function openDir(kind: VersionDirKind) {
             <span>{{ t(item.labelKey) }}</span>
           </button>
         </div>
-      </li>
-      <li v-if="isAndroid && version.is_android && !version.compatibility" class="basic__row">
-        <div class="basic__row-text">
-          <span class="basic__row-title">{{ t("module.home.basic.instance_backup") }}</span>
-          <span v-if="instanceBackupBusy" class="basic__row-hint" role="status">{{ t("module.home.basic.instance_backup_running") }}</span>
-        </div>
-        <button type="button" class="basic__shortcut" :disabled="instanceBackupBusy" @click="backUpInstance(version.name)">
-          <Archive :size="14" />
-          <span>{{ t("module.home.basic.instance_backup") }}</span>
-        </button>
       </li>
       <li v-if="launchFile && !version.compatibility" class="basic__row">
         <div class="basic__row-text">
