@@ -7,9 +7,10 @@
 // - 加载中 / 离线 / 陈旧（last-known-good）必须有可见 UI，不得用空列表代表了事。
 // - 框架图标一律用 lucide，不使用 emoji。
 
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   AlertTriangle,
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -20,6 +21,7 @@ import {
   ShieldAlert,
 } from "@lucide/vue";
 
+import { useRoute, useRouter } from "vue-router";
 import { listen } from '@tauri-apps/api/event';
 import { pickGlobalImport } from '../../services/import-queue';
 import SettingSection from "./SettingSection.vue";
@@ -27,10 +29,10 @@ import CoBadge, { type BadgeTone } from "../../components/ui/CoBadge.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { modulesInstall, modulesRuntimeReload, modulesUninstall, modulesSetEnabled } from "../../api/modules";
+import { moduleMarketInstallStart, moduleMarketJobs, modulesRuntimeReload, type ModuleMarketJob, modulesUninstall, modulesSetEnabled } from "../../api/modules";
 import { isKernelApiError } from "../../api/core";
 import { kernelInfo } from "../../api/theme";
-import type { RegistryPermission } from "../../api/registry";
+import { pickLocalized, type RegistryPermission } from "../../api/registry";
 import {
   useModuleRegistry,
   type BlockReason,
@@ -49,9 +51,10 @@ const {
   phase,
   localLoading,
   refreshing,
-  ensureLoaded,
+  checkOnOpen,
   refresh,
   reloadForLocale,
+  reloadLocal,
   setLauncherVersion,
 } = useModuleRegistry();
 
@@ -62,6 +65,36 @@ const enabledOverride = ref<Record<string, boolean>>({});
 watch(installedRows, () => { enabledOverride.value = {}; });
 
 const M = "settings.modules";
+const route = useRoute();
+const router = useRouter();
+const detailHeading = ref<HTMLElement | null>(null);
+let marketTrigger: HTMLElement | null = null;
+let marketScroll = 0;
+let movedToDetail = false;
+const detailId = computed(() => typeof route.query.extension === 'string' ? route.query.extension : '');
+const detail = computed(() => detailId.value ? [...installedRows.value, ...installableRows.value].find(row => row.id === detailId.value) : undefined);
+async function openDetail(row: ModuleRowView, event: MouseEvent) {
+  marketTrigger = event.currentTarget as HTMLElement;
+  marketScroll = (marketTrigger.closest('.settings__content-scroll') as HTMLElement | null)?.scrollTop ?? 0;
+  movedToDetail = true;
+  await router.push({ query: { ...route.query, extension: row.id } });
+}
+function closeDetail() {
+  if (movedToDetail) router.back();
+  else { const query = { ...route.query }; delete query.extension; void router.replace({ query }); }
+}
+watch(detail, async (row, previous) => {
+  if (row?.id === previous?.id) return;
+  await nextTick();
+  if (row) {
+    detailHeading.value?.focus({ preventScroll: true });
+    detailHeading.value?.closest('.settings__content-scroll')?.scrollTo(0, 0);
+  } else if (!detailId.value) {
+    movedToDetail = false;
+    marketTrigger?.focus({ preventScroll: true });
+    marketTrigger?.closest('.settings__content-scroll')?.scrollTo(0, marketScroll);
+  }
+}, { immediate: true });
 const actionId = ref<string | null>(null);
 const actionError = ref("");
 const restartRequired = ref(false);
@@ -85,19 +118,37 @@ function reportActionFailure(error: unknown) {
   showToast(String(error), "error");
 }
 
+const marketJobs = ref<ModuleMarketJob[]>([]);
+const marketActive = (job: ModuleMarketJob) => ['queued', 'downloading', 'installing'].includes(job.state);
+const installing = (row: ModuleRowView) => marketJobs.value.some(job => job.module_id === row.id && marketActive(job));
+let readingJobs = false;
+async function syncMarketJobs() {
+  if (readingJobs) return;
+  readingJobs = true;
+  try {
+    const previous = marketJobs.value;
+    const current = await moduleMarketJobs();
+    marketJobs.value = current;
+    const completed = current.filter(job => job.state === 'completed' && previous.some(old => old.id === job.id && marketActive(old)));
+    if (completed.some(job => job.outcome?.restart_required)) restartRequired.value = true;
+    if (completed.length) await reloadLocal();
+  } catch { /* A submission failure is shown by runInstall. */ }
+  finally { readingJobs = false; }
+}
+let jobTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => { void syncMarketJobs(); jobTimer = setInterval(syncMarketJobs, 2000); });
+onUnmounted(() => { if (jobTimer !== undefined) clearInterval(jobTimer); });
 async function runInstall(row?: ModuleRowView) {
-  if (busy.value || (row && row.blockedBy.length)) return;
-  if (!row) { await pickGlobalImport(); return; }
-  if (!window.confirm(t(M + ".trust_registry", { name: row.displayName }))) return;
-  actionId.value = row?.id ?? "local-import";
+  if (!row) { await pickGlobalImport({ target: "extension" }); return; }
+  if (busy.value || installing(row) || row.blockedBy.length || !row.remoteVersion || (row.installed && !row.installedVersion)) return;
+  actionId.value = row.id;
   actionError.value = "";
   try {
-    const result = await modulesInstall(row.id);
-    if (result) {
-      // 安装后立即热装载新版本；内核不支持时回退为提示重启。
-      try { await modulesRuntimeReload(result.id); } catch { restartRequired.value = result.restart_required; }
-      await refresh();
-    }
+    const job = await moduleMarketInstallStart(row.id, row.remoteVersion, row.installedVersion);
+    marketJobs.value = [...marketJobs.value.filter(old => old.id !== job.id), job];
+    showToast(t(M + ".queued"), "success");
+    if (job.outcome?.restart_required) restartRequired.value = true;
+    if (job.state === 'completed') await reloadLocal();
   } catch (error) { reportActionFailure(error); }
   finally { actionId.value = null; }
 }
@@ -118,7 +169,7 @@ let disposed = false;
 let offModulesChanged: (() => void) | undefined;
 onMounted(async () => {
   // 热重载事件只刷新列表；是否重启由启用路径自行决定。
-  const off = await listen('modules-changed', () => { void refresh(); });
+  const off = await listen('modules-changed', () => { void reloadLocal(); });
   if (disposed) off(); else offModulesChanged = off;
 });
 /** 初始化：注入启动器版本供兼容性判定，并加载两侧数据。 */
@@ -129,7 +180,7 @@ onMounted(async () => {
   } catch {
     // 内核未就绪时不判负：仅跳过启动器版本相关的前置条件检查。
   }
-  await ensureLoaded();
+  await checkOnOpen();
 });
 
 // 语言切换后远端条目需按新 locale 重取内联本地化文本。
@@ -310,6 +361,27 @@ const availableEmptyText = computed(() =>
 
 <template>
   <div class="modules-tab">
+    <article v-if="detail" class="extension-detail">
+      <p v-if="actionError" role="alert">{{ actionError }}</p>
+      <p v-if="restartRequired" role="status">{{ t(M + ".restart_required") }}</p>
+      <button class="extension-back" type="button" @click="closeDetail"><ArrowLeft :size="17" />{{ t(M + ".available_section") }}</button>
+      <header class="extension-detail__head">
+        <img v-if="detail.iconPath" :src="detail.iconPath" alt="" />
+        <Package v-else :size="50" aria-hidden="true" />
+        <div>
+          <h2 ref="detailHeading" tabindex="-1">{{ detail.displayName }}</h2>
+          <p v-if="detail.entry?.author?.name">{{ t(M + ".author.by", { name: detail.entry.author.name }) }}</p>
+        </div>
+        <CoButton variant="primary" :disabled="busy || installing(detail) || detail.blockedBy.length > 0 || (detail.installed && !detail.hasUpdate)" @click="runInstall(detail)">{{ t(M + (detail.hasUpdate ? ".actions.update" : detail.installed ? ".installed_section" : ".actions.install")) }}</CoButton>
+      </header>
+      <p v-if="detail.summary">{{ detail.summary }}</p>
+      <p v-if="reasonsOf(detail).length" role="status">{{ reasonsOf(detail).join(" · ") }}</p>
+      <section v-if="pickLocalized(detail.entry?.changelog, locale)">
+        <h3>{{ t(M + ".release_notes") }}</h3>
+        <p class="extension-detail__notes">{{ pickLocalized(detail.entry?.changelog, locale) }}</p>
+      </section>
+    </article>
+    <div v-show="!detail">
     <div v-if="restartRequired" role="status" class="modules-tab__banner modules-tab__banner--info">{{ t(M + ".restart_required") }}</div>
     <div v-if="nativeRestartRequired" role="alert" class="modules-tab__banner modules-tab__banner--warning">{{ t(M + ".native_restart_required") }}</div>
     <div v-if="actionId" role="status" class="modules-tab__banner modules-tab__banner--info"><LoaderCircle :size="15" class="spin" />{{ t(M + ".working") }}</div>
@@ -362,7 +434,7 @@ const availableEmptyText = computed(() =>
     <SettingSection :title-key="`${M}.installed_section`">
       <div class="modules-tab__toolbar">
         <CoButton size="sm" :disabled="busy" @click="runInstall()"><PackageCheck :size="14" />{{ t(M + ".import_local") }}</CoButton>
-        <CoButton size="sm" :disabled="busy" @click="refresh">
+        <CoButton size="sm" :disabled="busy" @click="refresh()">
           <RefreshCw :size="14" :class="{ spin: refreshing }" />
           {{ refreshing ? t(`${M}.refreshing`) : t(`${M}.refresh`) }}
         </CoButton>
@@ -474,6 +546,7 @@ const availableEmptyText = computed(() =>
           </div>
 
           <div class="modules-tab__control">
+            <CoButton v-if="row.hasUpdate && !row.builtin && !row.blockedBy.length" size="sm" variant="primary" :disabled="busy || installing(row)" @click="runInstall(row)">{{ t(M + ".actions.update") }}</CoButton>
             <CoButton v-if="!row.builtin" size="sm" :disabled="busy || uninstallBlocked(row)" :title="uninstallBlocked(row) ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
             <CoSwitch
               :model-value="isEnabled(row)"
@@ -486,117 +559,53 @@ const availableEmptyText = computed(() =>
       </div>
     </SettingSection>
 
-    <SettingSection :title-key="`${M}.available_section`">
-      <div v-if="phase === 'loading' || localLoading" class="modules-tab__empty">
-        {{ t(`${M}.loading_metadata`) }}
-      </div>
-      <div v-else-if="installableRows.length === 0" class="modules-tab__empty">
-        {{ availableEmptyText }}
-      </div>
-
-      <div v-for="row in installableRows" :key="row.id" class="modules-tab__row">
-        <div class="modules-tab__main">
-          <img
-            v-if="row.iconPath"
-            class="modules-tab__icon"
-            :src="row.iconPath"
-            :alt="row.displayName"
-          />
-          <Package v-else :size="26" class="modules-tab__icon modules-tab__icon--placeholder" />
-
-          <div class="modules-tab__info">
-            <div class="modules-tab__title-line">
-              <span class="modules-tab__name">{{ row.displayName }}</span>
-              <CoBadge
-                v-for="badge in badgesOf(row)"
-                :key="badge.kind"
-                size="sm"
-                :tone="badge.tone"
-                :label="badge.label"
-              />
-            </div>
-
-            <div v-if="row.summary" class="modules-tab__summary">{{ row.summary }}</div>
-
-            <div class="modules-tab__meta">
-              <span class="modules-tab__meta-item">{{ row.id }}</span>
-              <span v-if="row.remoteVersion" class="modules-tab__meta-item">
-                {{ t(`${M}.version.remote`, { version: row.remoteVersion }) }}
-              </span>
-              <span
-                v-if="row.entry?.author?.verified"
-                class="modules-tab__meta-item modules-tab__meta-item--accent"
-              >
-                {{ t(`${M}.author.verified`) }}
-              </span>
-              <span v-if="row.entry?.author?.name" class="modules-tab__meta-item">
-                {{ t(`${M}.author.by`, { name: row.entry.author.name }) }}
-              </span>
-            </div>
-
-            <ul v-if="reasonsOf(row).length > 0" class="modules-tab__reasons">
-              <li v-for="(reason, idx) in reasonsOf(row)" :key="idx">{{ reason }}</li>
-            </ul>
-
-            <div v-if="hasPermissionInfo(row)" class="modules-tab__perms">
-              <button class="modules-tab__perms-toggle" @click="togglePermissionDetails(row)">
-                <component
-                  :is="isPermissionExpanded(row) ? ChevronDown : ChevronRight"
-                  :size="13"
-                />
-                <span>{{ t(`${M}.permissions.summary`) }}</span>
-              </button>
-              <span class="modules-tab__perms-summary">
-                <template v-if="row.permissionsDerived">
-                  <span v-if="row.permissionsDerived.network" class="modules-tab__chip">
-                    {{ derivedLabel("network") }}
-                  </span>
-                  <span v-if="row.permissionsDerived.spawn_process" class="modules-tab__chip">
-                    {{ derivedLabel("spawn_process") }}
-                  </span>
-                  <span
-                    v-if="row.permissionsDerived.write_outside_module_dir"
-                    class="modules-tab__chip"
-                  >
-                    {{ derivedLabel("write_outside_module_dir") }}
-                  </span>
-                </template>
-                <span
-                  v-if="row.permissions.length === 0 || !row.permissionsDerived"
-                  class="modules-tab__chip modules-tab__chip--muted"
-                >
-                  {{ t(`${M}.permissions.none`) }}
-                </span>
-              </span>
-              <ul v-if="isPermissionExpanded(row)" class="modules-tab__perms-list">
-                <li v-for="permission in row.permissions" :key="permission">
-                  {{ permissionLabel(permission) }}
-                  <code class="modules-tab__perm-code">{{ permission }}</code>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="modules-tab__control">
-            <!-- 后端再次校验审核、平台与资产 SHA。 -->
-            <CoButton
-              size="sm"
-              variant="primary"
-              :disabled="busy || row.blockedBy.length > 0"
-              @click="runInstall(row)"
-              :title="reasonsOf(row)[0] ?? t(`${M}.actions.not_supported`)"
-            >
-              <PackageCheck :size="14" />
-              {{ t(`${M}.actions.install`) }}
-            </CoButton>
-          </div>
-        </div>
-      </div>
-    </SettingSection>
+    <section class="extension-market" aria-labelledby="extension-market-title">
+      <h2 id="extension-market-title">{{ t(M + ".available_section") }}</h2>
+      <div v-if="phase === 'loading' || localLoading" class="modules-tab__empty">{{ t(M + ".loading_metadata") }}</div>
+      <div v-else-if="installableRows.length === 0" class="modules-tab__empty">{{ availableEmptyText }}</div>
+      <ul v-else class="extension-market__list">
+        <li v-for="row in installableRows" :key="row.id" class="extension-market__row">
+          <button class="extension-market__entry" type="button" @click="openDetail(row, $event)">
+            <img v-if="row.iconPath" :src="row.iconPath" alt="" />
+            <Package v-else :size="36" aria-hidden="true" />
+            <span class="extension-market__text">
+              <strong>{{ row.displayName }}</strong>
+              <small v-if="row.entry?.author?.name">{{ t(M + ".author.by", { name: row.entry.author.name }) }}</small>
+              <span v-if="row.summary">{{ row.summary }}</span>
+            </span>
+          </button>
+          <CoButton size="sm" variant="primary" :disabled="busy || installing(row) || row.blockedBy.length > 0" @click="runInstall(row)">
+            {{ t(M + ".actions.install") }}
+          </CoButton>
+        </li>
+      </ul>
+    </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.extension-market { margin-block: var(--copper-space-5); }
+.extension-market h2 { font-size: var(--copper-font-size-lg); }
+.extension-market__list { list-style: none; margin: 0; padding: 0; }
+.extension-market__row, .extension-detail__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding-block: 8px; }
+.extension-market__entry, .extension-back { border: 0; color: inherit; background: transparent; cursor: pointer; text-align: start; border-radius: var(--copper-radius-control); }
+.extension-market__entry { display: grid; grid-template-columns: 42px minmax(0,1fr); align-items: start; gap: 12px; min-width: 0; padding: 8px; }
+.extension-market__entry:hover, .extension-back:hover { background: var(--copper-surface-2); }
+.extension-market__entry img, .extension-detail__head img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: var(--copper-radius-sm); }
+.extension-market__text { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.extension-market__text small, .extension-market__text > span, .extension-detail__head p { color: var(--copper-text-secondary); }
+.extension-market__text > span { font-size: var(--copper-font-size-sm); }
+.extension-back { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px; }
+.extension-detail { overflow-wrap: anywhere; }
+.extension-detail__head { grid-template-columns: 56px minmax(0, 1fr) auto; margin-block: 12px; }
+.extension-detail__head :is(h2,p) { margin: 0; }
+.extension-detail__notes { white-space: pre-wrap; line-height: 1.65; }
+.settings-body--narrow .extension-market__row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.settings-body--narrow :is(.extension-market__row, .extension-detail__head) > :last-child { justify-self: end; grid-column: 1 / -1; min-height: 44px; }
+.settings-body--narrow .extension-detail__head { grid-template-columns: 48px minmax(0, 1fr); }
+.settings-body--narrow :is(.modules-tab__toolbar, .modules-tab__control) { flex-wrap: wrap; }
+
 .modules-tab {
   max-width: 760px;
 }

@@ -54,6 +54,9 @@ pub struct DownloadOptions {
     /// 备用地址（镜像候选链）。首次用任务 url，之后每次重试轮换到下一个，
     /// 用于某个镜像临时故障时自动换路。旧任务没有该字段，默认为空。
     pub alternate_urls: Vec<String>,
+    /// Internal transfer whose parent owns UI, retry and history.
+    #[serde(skip)]
+    pub internal: bool,
 }
 
 impl Default for DownloadOptions {
@@ -67,6 +70,7 @@ impl Default for DownloadOptions {
             filename: None,
             existing_policy: ExistingFilePolicy::Overwrite,
             alternate_urls: Vec::new(),
+            internal: false,
         }
     }
 }
@@ -149,6 +153,7 @@ impl TaskState {
     fn snapshot(&self) -> TaskSnapshot {
         TaskSnapshot {
             id: self.id,
+            internal: self.options.internal,
             filename: self.filename.clone(),
             url: self.url.clone(),
             dest: self.dest.clone(),
@@ -449,7 +454,7 @@ impl DownloadManager {
             .tasks
             .lock()
             .values()
-            .filter(|s| s.status.lock().is_active())
+            .filter(|s| !s.options.internal && s.status.lock().is_active())
             .cloned()
             .collect();
         for t in tasks {
@@ -476,7 +481,7 @@ impl DownloadManager {
             .tasks
             .lock()
             .values()
-            .filter(|s| *s.status.lock() == DownloadStatus::Paused)
+            .filter(|s| !s.options.internal && *s.status.lock() == DownloadStatus::Paused)
             .cloned()
             .collect();
         for t in tasks {
@@ -562,7 +567,7 @@ impl DownloadManager {
     pub fn clear_finished(&self) -> usize {
         let mut tasks = self.inner.tasks.lock();
         let before = tasks.len();
-        tasks.retain(|_, state| !state.status.lock().is_finished());
+        tasks.retain(|_, state| state.options.internal || !state.status.lock().is_finished());
         before - tasks.len()
     }
 

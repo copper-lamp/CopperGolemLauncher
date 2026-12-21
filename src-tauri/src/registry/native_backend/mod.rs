@@ -159,6 +159,10 @@ impl NativeBackends {
     /// stays resident, so replacing, re-enabling or removing such a module must
     /// wait for a launcher restart instead of loading a second image.
     pub(crate) fn requires_restart(&self, id: &str) -> bool {
+        Self::mapped_in_process(id)
+    }
+
+    pub(crate) fn mapped_in_process(id: &str) -> bool {
         transport::already_loaded(id)
     }
 

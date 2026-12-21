@@ -7,7 +7,7 @@
   <p>A modern, modular launcher for Minecraft Bedrock — bringing versions, accounts, and game content together in one clean, fast entry point.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.1.3--pre-4c8bf5?style=flat-square" alt="release v0.1.3 pre-release">
+    <img src="https://img.shields.io/badge/release-0.1.4--pre-4c8bf5?style=flat-square" alt="release v0.1.4 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License"></a>
   </p>
@@ -66,8 +66,8 @@ CopperGolem follows semantic versioning. Current release status:
 
 | Platform | Version | Status |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock | `0.1.3` | Pre-release (closed beta, NSIS / MSI installer) |
-| Android arm64 · Minecraft Bedrock | `0.1.3` | Pre-release (closed-beta APK attached to the release, debug-signed) |
+| Windows x64 · Minecraft Bedrock | `0.1.4` | Pre-release (closed beta, NSIS / MSI installer) |
+| Android arm64 · Minecraft Bedrock | `0.1.4` | Pre-release (closed-beta APK attached to the release, debug-signed) |
 
 > [!NOTE]
 > Android is still being adapted; this release ships a closed-beta APK attached to the release. It is signed with a debug keystore committed in the repo so later builds can overwrite it, and the first install requires allowing installs from unknown sources. The CI APK job is enabled again (see the `release` workflow).
@@ -92,7 +92,7 @@ Yes. CopperGolem ships with a built-in **content center** module for browsing, d
 
 ### Will other platforms be supported?
 
-Currently targeting Windows x64 Bedrock. The kernel is designed with platform abstraction, keeping a boundary open for more platforms.
+Pre-release installers are currently available for Windows x64 and Android arm64. There is no published Linux installer yet.
 
 ### Where is the safest place to download?
 

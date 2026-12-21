@@ -167,8 +167,8 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
       <section v-if="current" ref="panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="global-import-title" tabindex="-1" :aria-busy="busy">
         <header><PackageOpen :size="24" /><h2 id="global-import-title">{{ text('title') }}</h2><button :disabled="busy" :aria-label="text('cancel')" @click="cancel"><X :size="18" /></button></header>
         <div class="import-body">
-          <p class="import-kind">{{ current.kind === 'llomd' ? text('llomd') : text(current.kind) }}</p><h3>{{ current.name }}</h3>
-          <dl><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd><template v-if="current.version"><dt>{{ text('version') }}</dt><dd>{{ current.version }}</dd></template><template v-if="current.installedVersion"><dt>{{ text('installed') }}</dt><dd>{{ current.installedVersion }}</dd></template><template v-if="current.moduleId"><dt>ID</dt><dd>{{ current.moduleId }}</dd></template></dl>
+          <div class="import-identity"><PackageOpen :size="30" aria-hidden="true" /><div><p class="import-kind">{{ current.kind === 'llomd' ? text('llomd') : text(current.kind) }}</p><h3>{{ current.name }}</h3><p v-if="current.version" class="import-kind">{{ current.version }}</p></div></div>
+          <dl v-if="!modulePackage || current.installedVersion"><template v-if="!modulePackage"><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd></template><template v-if="current.installedVersion"><dt>{{ text('installed') }}</dt><dd>{{ current.installedVersion }}</dd></template></dl>
           <p v-if="unsupportedPackage" class="import-error" role="alert">{{ text('llomdNeedsWorkspace') }}</p>
           <template v-if="modulePackage">
             <h4>{{ text('permissions') }}</h4><ul v-if="current.permissions.length"><li v-for="permission in current.permissions" :key="permission">{{ permission }}</li></ul><p v-else>{{ text('noPermissions') }}</p>
@@ -179,7 +179,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
               <p>{{ text('nativeDisabled') }}</p>
             </template>
             <div v-if="!current.publisherVerified" class="import-warning"><strong><ShieldAlert :size="18" />{{ text('unsigned') }}</strong><p>{{ text(current.nativeBackend ? 'nativeRisk' : 'risk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
-            <details v-if="current.sha256"><summary>{{ text('hash') }}</summary><code>{{ current.sha256 }}</code></details>
+            <details><summary>{{ text('technical') }}</summary><dl><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd><template v-if="current.moduleId"><dt>ID</dt><dd>{{ current.moduleId }}</dd></template><template v-if="current.sha256"><dt>{{ text('hash') }}</dt><dd><code>{{ current.sha256 }}</code></dd></template></dl></details>
           </template>
           <template v-else-if="bepack">
             <dl>
@@ -200,7 +200,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
           <div v-if="replacementRequired" class="import-warning"><strong v-if="modulePackage">{{ versionChange }}</strong><p>{{ text(modulePackage ? 'replacement' : 'conflict') }}</p><p v-if="current.nativeBackend">{{ text('nativeReplacement') }}</p><label><input v-model="replace" type="checkbox" :disabled="busy" />{{ text('replace') }}</label></div>
           <div v-if="errorText" class="import-error" role="alert"><p>{{ text('failed') }}</p><p>{{ errorText }}</p></div>
         </div>
-        <footer><span v-if="importQueue.length > 1">{{ text('next') }}: {{ importQueue.length - 1 }}</span><button :disabled="busy" @click="cancel">{{ text('cancel') }}</button><button class="import-primary" :disabled="!allowed" @click="commit"><Upload :size="16" />{{ text(busy ? 'working' : 'commit') }}</button></footer>
+        <footer><span v-if="importQueue.length > 1">{{ text('next') }}: {{ importQueue.length - 1 }}</span><button :disabled="busy" @click="cancel">{{ text('cancel') }}</button><button class="import-primary" :disabled="!allowed" @click="commit"><Upload :size="16" />{{ text(busy ? 'working' : modulePackage ? 'installExtension' : 'commit') }}</button></footer>
       </section>
       <section v-else ref="panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="import-status-title" tabindex="-1">
         <header><PackageOpen :size="24" /><h2 id="import-status-title">{{ text('title') }}</h2><button v-if="waiting" :aria-label="text('cancel')" @click="cancelImportPicking"><X :size="18" /></button></header>
@@ -244,6 +244,21 @@ header,footer { display:flex; align-items:center; gap:12px; flex:none; } h2 { fl
 dl { display:grid; grid-template-columns:120px minmax(0,1fr); gap:10px; } dd { margin:0; overflow-wrap:anywhere; } label { display:flex; align-items:flex-start; gap:9px; line-height:1.6; } input { margin-top:5px; accent-color:var(--copper-accent); flex-shrink:0; } select { width:100%; box-sizing:border-box; margin-top:8px; background:var(--copper-bg); color:inherit; border:0; padding:11px; border-radius:8px; }
 .import-warning,.import-error { margin-top:16px; padding:14px; background:color-mix(in srgb,var(--copper-accent) 9%,var(--copper-surface)); border-radius:10px; } .import-warning strong { display:flex; gap:8px; align-items:center; } .import-error { background:color-mix(in srgb,var(--copper-danger) 9%,var(--copper-surface)); } code { display:block; overflow-wrap:anywhere; margin-top:10px; font-size:11px; } details { margin-top:16px; }
 footer { margin-top:22px; justify-content:flex-end; flex-wrap:wrap; } footer span { flex:1; color:var(--copper-text-secondary); font-size:12px; } button { display:inline-flex; align-items:center; justify-content:center; gap:8px; cursor:pointer; border:0; border-radius:var(--copper-radius-control); padding:10px 14px; color:inherit; background:color-mix(in srgb,var(--copper-text) 7%,var(--copper-surface)); } button:hover { background:color-mix(in srgb,var(--copper-accent) 16%,var(--copper-surface)); } button:disabled { opacity:.45; cursor:default; } .import-primary { background:var(--copper-accent); color:var(--copper-on-accent,#fff); } :is(button,input,select,summary):focus-visible { outline:2px solid var(--copper-accent); outline-offset:3px; }
-@media(max-width:600px) { .import-mask { padding:10px; } .import-panel { padding:18px; max-height:calc(100dvh - 20px); } dl { grid-template-columns:1fr; gap:5px; } dd { margin-bottom:8px; } header button,footer button { min-height:44px; } }
+.import-mask { box-sizing: border-box; grid-template: minmax(0,1fr) / minmax(0,1fr); padding: max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); }
+.import-panel { max-height: 100%; min-width: 0; min-height: 0; width: min(600px,100%); }
+.import-body { overscroll-behavior: contain; min-width: 0; }
+.import-identity { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 14px; align-items: center; background: var(--copper-surface-2); border-radius: var(--copper-radius-control); padding: 12px; }
+.import-identity svg { color: var(--copper-accent); }
+.import-identity :is(h3,p) { margin: 0; }
+header { margin-bottom: 12px; }
+footer { margin-top: 12px; }
+footer button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width:600px), (max-height:460px) {
+  .import-mask { place-items: end center; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .import-panel { width: min(680px,100%); padding: 12px 14px max(12px,env(safe-area-inset-bottom)); border-radius: var(--copper-radius-card,16px) var(--copper-radius-card,16px) 0 0; }
+  dl { grid-template-columns: 1fr; gap: 4px; } dd { margin-bottom: 6px; }
+  header button,footer button { min-height: 44px; }
+}
+@media (max-width:340px) { footer { gap: 6px; } footer button { flex: 1 1 auto; } }
 @media(prefers-reduced-motion:reduce) { .import-mask,.import-drop { backdrop-filter:none; } }
 </style>

@@ -32,7 +32,7 @@ use sha2::{Digest as _, Sha512};
 /// 当前填入的是 cgl-libs 在开发期用于打通端到端验签闭环的建议公钥（灰度验证用）；
 /// 发布前应按上述流程确认为正式密钥。
 pub const TRUSTED_PUBLIC_KEY: &str =
-    "RWSwyyDtRtiQH+lOaLN5vMBNPiRflxWcvommOLIbK1aX7gMN9JRYFo7i";
+    "RWSgvZlhIWkGnDyPSmVxjOl8IEXvIxXMv+S12mglAqqQT8RHW2O067F8";
 
 /// minisign 签名文件的默认后缀。
 pub const SIGNATURE_SUFFIX: &str = ".minisig";

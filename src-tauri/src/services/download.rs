@@ -94,6 +94,9 @@ impl DownloadService {
                 copper_downloader::DownloadEvent::Progress(s) => ("download.progress", s),
                 copper_downloader::DownloadEvent::StatusChanged(s) => ("download.status", s),
             };
+            if snapshot.internal {
+                return;
+            }
             if !matches!(name, "download.progress") {
                 persist_snapshot(&db_for_events, &snapshot);
             }
@@ -129,6 +132,9 @@ impl DownloadService {
         };
         options.alternate_urls = candidates;
         let id = self.manager.enqueue(&primary, dest, options.clone())?;
+        if options.internal {
+            return Ok(id);
+        }
         // 事件监听器已插入该行（Created 事件在 enqueue 内同步发出）；
         // 此处只补 options 列，不覆盖监听器写下的状态。
         self.write_options(id, &options)?;
@@ -141,6 +147,7 @@ impl DownloadService {
             .manager
             .snapshots()
             .into_iter()
+            .filter(|task| !task.internal)
             .map(DownloadTaskView::from)
             .collect::<Vec<_>>();
         let active_ids = active.iter().map(|task| task.id).collect::<std::collections::HashSet<_>>();

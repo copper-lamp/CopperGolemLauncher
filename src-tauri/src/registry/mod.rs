@@ -19,6 +19,7 @@ pub mod events;
 pub mod frontend;
 pub mod helper_backend;
 pub mod install;
+pub(crate) mod market_install_job;
 pub mod intents;
 pub(crate) mod instance_source;
 pub mod loader;

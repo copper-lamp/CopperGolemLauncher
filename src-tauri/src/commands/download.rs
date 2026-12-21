@@ -80,7 +80,7 @@ pub fn download_task(
     kernel: State<'_, KernelContext>,
     id: u64,
 ) -> CommandResult<Option<DownloadTaskView>> {
-    Ok(kernel.download().task(id).map(DownloadTaskView::from))
+    Ok(kernel.download().task(id).filter(|task| !task.internal).map(DownloadTaskView::from))
 }
 
 #[tauri::command]

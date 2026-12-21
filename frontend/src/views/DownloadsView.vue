@@ -37,6 +37,7 @@ import {
   ExternalLink,
 } from "@lucide/vue";
 
+import { MODULE_MARKET_JOB_KIND } from "../api/modules";
 import { useDownloads } from "../composables/useDownloads";
 import { useDownloadFeedback } from "../composables/useDownloadFeedback";
 import { usePlatform } from "../composables/usePlatform";
@@ -343,7 +344,7 @@ interface RowAction {
 function primaryAction(task: DownloadTask): RowAction {
   if (task.job_id != null) {
     // 安装 / 加载器任务由各自模块执行，下载中心只提供取消、重试与移除。
-    if (task.status === "installing" || task.status === "queued") {
+    if (task.status === "installing" || task.status === "queued" || task.status === "downloading") {
       return { icon: LoaderCircle, title: statusLabel(task), disabled: true };
     }
     if (task.status === "failed" || task.status === "cancelled") {
@@ -402,6 +403,7 @@ function recordOf(task: DownloadTask): ContentDownloadRecord | undefined {
  * 半成品），那条路径继续置灰，不假装能取消。
  */
 function canCancelOrRemove(task: DownloadTask): boolean {
+  if (task.job_kind === MODULE_MARKET_JOB_KIND) return task.status !== "installing";
   if (task.job_id != null) return true;
   if (task.status !== "installing") return true;
   return recordOf(task)?.source === "lip";

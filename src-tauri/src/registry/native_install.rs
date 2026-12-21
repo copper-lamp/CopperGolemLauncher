@@ -196,7 +196,7 @@ fn metadata(path: &Path) -> Result<Option<Metadata>, KernelError> {
     }
 }
 
-fn ensure_plain_dir(path: &Path, create: bool) -> Result<bool, KernelError> {
+pub(super) fn ensure_plain_dir(path: &Path, create: bool) -> Result<bool, KernelError> {
     match metadata(path)? {
         Some(value) if value.is_dir() => Ok(true),
         Some(_) => Err(failure("expected a directory")),
@@ -229,7 +229,7 @@ fn checked_file(path: &Path, limit: u64) -> Result<File, KernelError> {
     Ok(file)
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, KernelError> {
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, KernelError> {
     let mut bytes = Vec::new();
     checked_file(path, limit)?.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {

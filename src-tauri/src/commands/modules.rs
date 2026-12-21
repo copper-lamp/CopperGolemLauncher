@@ -10,6 +10,7 @@ use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
 use crate::registry::loader::{AddonLoadReport, ModuleLoader};
 use crate::registry::modules::ModuleInfo;
+use crate::registry::market_install_job::{self, Job as MarketInstallJob};
 use crate::registry::sandbox::{Grant, ModuleSandbox, Permission, ViolationRecord};
 use crate::state::KernelContext;
 
@@ -193,6 +194,42 @@ pub async fn modules_install(
     crate::registry::install::install_addon(kernel.inner(), &id)
         .await
         .map_err(into_command_error)
+}
+
+/// Submit a specific marketplace version; an update pins the previously installed version.
+#[tauri::command]
+pub fn modules_market_install_start(
+    kernel: State<'_, KernelContext>,
+    id: String,
+    version: String,
+    update_from: Option<String>,
+) -> CommandResult<MarketInstallJob> {
+    market_install_job::submit(kernel.inner(), &id, &version, update_from.as_deref()).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_jobs(kernel: State<'_, KernelContext>) -> CommandResult<Vec<MarketInstallJob>> {
+    market_install_job::list(kernel.inner()).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_cancel(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<()> {
+    market_install_job::cancel(kernel.inner(), id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_retry(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<MarketInstallJob> {
+    market_install_job::retry(kernel.inner(), id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_remove(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<()> {
+    market_install_job::remove(kernel.inner(), id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_clear(kernel: State<'_, KernelContext>) -> CommandResult<u64> {
+    market_install_job::clear(kernel.inner()).map_err(into_command_error)
 }
 
 /// 本地导入仅接受原生文件选择结果；调用方不能传入任意路径。

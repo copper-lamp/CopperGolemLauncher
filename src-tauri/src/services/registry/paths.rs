@@ -3,7 +3,7 @@
 //! 布局依据 [cgl-libs](../../../docs/cgl-libs.md) 2.9.2：
 //!
 //! ```text
-//! <cache_dir>/registry/
+//! <cache_dir>/registry-v2/
 //!   index.json                 顶层索引副本
 //!   index.meta.json            etag / last_modified / fetched_at / highest_generated_at
 //!   shards/<range>.json        分片副本
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use crate::services::paths::Paths;
 
 /// `registry` 缓存子目录名。
-pub const REGISTRY_SUBDIR: &str = "registry";
+pub const REGISTRY_SUBDIR: &str = "registry-v2";
 /// 顶层索引文件名。
 pub const INDEX_FILE: &str = "index.json";
 /// 索引元信息文件名。
@@ -39,7 +39,7 @@ pub const ASSETS_SUBDIR: &str = "assets";
 /// 图标缓存子目录名。
 pub const ICONS_SUBDIR: &str = "icons";
 
-/// 元数据缓存根目录（`<cache_dir>/registry`）。
+/// 元数据缓存根目录（`<cache_dir>/registry-v2`）。
 #[derive(Debug, Clone)]
 pub struct RegistryPaths {
     root: PathBuf,
@@ -181,44 +181,44 @@ mod tests {
     fn cache_layout_matches_spec() {
         let p = RegistryPaths::from_cache_dir("C:/cache");
         let root = p.root().to_string_lossy().replace('\\', "/");
-        assert!(root.ends_with("/cache/registry"));
+        assert!(root.ends_with("/cache/registry-v2"));
 
         // 统一分隔符再比较：Windows 下 PathBuf 用 `\`，直接 ends_with 会失败。
         assert!(p
             .index_file()
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/index.json"));
+            .ends_with("registry-v2/index.json"));
         assert!(p
             .index_meta_file()
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/index.meta.json"));
+            .ends_with("registry-v2/index.meta.json"));
         assert!(p
             .shard_file("s-u")
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/shards/s-u.json"));
+            .ends_with("registry-v2/shards/s-u.json"));
         assert!(p
             .last_known_good_dir()
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/last-known-good"));
+            .ends_with("registry-v2/last-known-good"));
         assert!(p
             .anchor_file()
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/trust/anchor.json"));
+            .ends_with("registry-v2/trust/anchor.json"));
         assert!(p
             .asset_file("copper-lamp.server-manager", "0.4.2")
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/assets/copper-lamp.server-manager-0.4.2.cglm"));
+            .ends_with("registry-v2/assets/copper-lamp.server-manager-0.4.2.cglm"));
         assert!(p
             .icon_file("copper-lamp.server-manager")
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("registry/icons/copper-lamp.server-manager.png"));
+            .ends_with("registry-v2/icons/copper-lamp.server-manager.png"));
     }
 
     #[test]

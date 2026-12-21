@@ -18,13 +18,13 @@ import {
   pickLocalized,
   registryModules,
   registryRefresh,
-  registryStatus,
   unavailableRegistryStatus,
   type RegistryModuleEntry,
   type RegistryStatus,
 } from "../api/registry";
 import { t, useLocaleRef } from "../i18n";
 import { currentPlatform } from "./usePlatform";
+import { compareImportVersions } from "../services/import-version";
 
 /** 内核 `Module` trait 契约版本，当前支持 1 与 2（2.3.2 `api_version`）。 */
 const SUPPORTED_API_VERSION = 2;
@@ -250,8 +250,8 @@ function makeRow(
 
   let hasUpdate = false;
   if (installedVersion && remoteVersion) {
-    const cmp = compareSemver(remoteVersion, installedVersion);
-    hasUpdate = cmp !== null && cmp > 0;
+    const cmp = compareImportVersions(remoteVersion, installedVersion);
+    hasUpdate = cmp !== null && cmp > 0 && !local?.is_builtin && local?.market_update_allowed === true && !!entry && entryBlockedBy(entry, launcherVersion, schemaVersion).length === 0;
   }
 
   return {
@@ -301,7 +301,7 @@ async function loadLocal(): Promise<void> {
  */
 async function loadRegistry(force: boolean): Promise<void> {
   try {
-    const next = force ? await registryRefresh(true) : await registryStatus();
+    const next = await registryRefresh(force);
     status.value = next;
     if (!next.available) {
       phase.value = "unavailable";
@@ -333,11 +333,11 @@ async function ensureLoaded(): Promise<void> {
 }
 
 /** 手动刷新：本地模块列表与远端元数据一起重取。 */
-async function refresh(): Promise<void> {
+async function refresh(force = true): Promise<void> {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
-    await Promise.allSettled([loadLocal(), loadRegistry(true)]);
+    await Promise.allSettled([loadLocal(), loadRegistry(force)]);
   } finally {
     refreshing.value = false;
   }
@@ -391,8 +391,10 @@ export function useModuleRegistry() {
     localLoading,
     refreshing,
     ensureLoaded,
+    checkOnOpen: () => phase.value === "idle" ? ensureLoaded() : refresh(false),
     refresh,
     reloadForLocale,
+    reloadLocal: loadLocal,
     setLauncherVersion,
   };
 }

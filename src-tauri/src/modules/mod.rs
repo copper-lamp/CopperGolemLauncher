@@ -22,6 +22,9 @@ pub(crate) fn register_builtins(registry: &ModuleRegistry) {
 
 /// Preserve unfinished install jobs after the kernel has been registered with the host.
 pub(crate) fn recover_jobs(kernel: &KernelContext) {
+    if let Err(error) = crate::registry::market_install_job::recover(kernel) {
+        log::warn!("[market-install] Could not recover installation jobs: {error}");
+    }
     if let Err(error) = bepack::job::recover(kernel) {
         log::warn!("[bepack] 上次未完成的安装任务标记失败: {error}");
     }

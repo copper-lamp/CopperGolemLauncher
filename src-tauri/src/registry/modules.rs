@@ -138,6 +138,8 @@ pub struct ModuleInfo {
     pub(crate) native_install: Option<super::native_install::NativeInstallView>,
     /// 是否因越权被沙箱强制停用（仅附加模块可能为真）。
     pub suspended: bool,
+    /// Whether the installed version has verified marketplace provenance.
+    pub market_update_allowed: bool,
 }
 
 /// 模块注册表。
@@ -464,6 +466,7 @@ impl ModuleRegistry {
                 error_code: retired.then_some(NODE_BACKEND_REMOVED),
                 native_install: super::native_install::install_view(kernel, name),
                 suspended: kernel.sandbox().is_suspended(name),
+                market_update_allowed: super::install::market_update_allowed(kernel, name),
             });
         }
 
@@ -578,6 +581,7 @@ impl ModuleRegistry {
                     error_code: None,
                     native_install: (!origin.is_builtin()).then(|| super::native_install::install_view(kernel, id)).flatten(),
                     suspended: kernel.sandbox().is_suspended(id),
+                    market_update_allowed: !origin.is_builtin() && super::install::market_update_allowed(kernel, id),
                 }
             })
             .collect()
