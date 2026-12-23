@@ -226,7 +226,10 @@ void (async () => {
   endStep("addons");
 })().catch(addonError).finally(() => window.clearTimeout(addonTimer));
 
-// 2) 内核能力并行装配：任何一项失败 / 超时都只影响它自己的能力。
+// 更新观察保留启动诊断，但不参与首页就绪判定。
+void withTimeout("update", "boot.error.step.update", initUpdate);
+
+// 2) 首页所需内核能力并行装配：每项独立超时和降级。
 void Promise.all([
   probeBridge(),
   probeKernel(),
@@ -240,9 +243,6 @@ void Promise.all([
   }),
   withTimeout("settings", "boot.error.step.settings", initSettings),
   withTimeout("downloads", "boot.error.step.downloads", async () => { await Promise.all([initDownloadFeedback(), initDownloads()]); }),
-  // 更新：只接状态与进度，不在此发起检查 —— 启动期的静默检查由内核在后台跑，
-  // 失败也不打扰用户（见 services::updater::spawn_background_check）。
-  withTimeout("update", "boot.error.step.update", initUpdate),
   withTimeout("account", "boot.error.step.account", initAccount),
 ]).then(() => {
   logBoot("info", "内核能力装配流程结束");
