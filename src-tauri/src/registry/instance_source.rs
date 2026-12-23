@@ -376,8 +376,10 @@ fn content_location(root: &Path, id: &str, kind: ContentLocation) -> Result<(Pat
 }
 
 fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -> Result<Value, NativeError> {
-    if !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")) {
-        return Err(err("platform_unsupported", "Absolute locations are only available on desktop"));
+    if !matches!(&request, LocationPathRequest::Instance { .. })
+        && !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"))
+    {
+        return Err(err("platform_unsupported", "Absolute launcher-wide locations are only available on desktop"));
     }
     let path = match request {
         LocationPathRequest::Data {} => kernel.paths().data_dir().clone(),

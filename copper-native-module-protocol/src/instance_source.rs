@@ -81,7 +81,7 @@ pub enum LocationPathRequest {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocationPathResponse {
-    /// Absolute desktop path only; not a file access grant.
+    /// Absolute path, not a file access grant. Instance paths also support Android.
     pub path: String,
 }
 
