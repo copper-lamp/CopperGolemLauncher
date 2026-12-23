@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createAddonGenerationSlot } from "../src/modules/addonGenerationSlot.ts";
+
+const readyPart = () => ({ ready: Promise.resolve(), dispose() {} });
+
+test("publishes only after both sides are ready, then fences the old token", async () => {
+  const slot = createAddonGenerationSlot();
+  let retired = 0;
+  const old = await slot.replace("old", () => ({ ...readyPart(), dispose() { retired++; } }), readyPart);
+  const backend = Promise.withResolvers();
+  const candidate = slot.replace("new", readyPart, () => ({ ...readyPart(), ready: backend.promise }));
+  assert.equal(slot.active.contributions, "old");
+  assert.equal(slot.accepts(old.generation), true);
+  backend.resolve();
+  const next = await candidate;
+  assert.equal(slot.active.contributions, "new");
+  assert.equal(slot.accepts(old.generation), false);
+  assert.equal(slot.accepts(next.generation), true);
+  assert.equal(retired, 1);
+});
+
+test("failed candidate is reclaimed without changing the healthy generation", async () => {
+  const slot = createAddonGenerationSlot();
+  const old = await slot.replace("old", readyPart, readyPart);
+  let disposed = 0;
+  await assert.rejects(slot.replace("bad", () => ({ ...readyPart(), dispose() { disposed++; } }), () => {
+    throw new Error("backend failed");
+  }), /backend failed/);
+  assert.equal(slot.accepts(old.generation), true);
+  assert.equal(disposed, 1);
+});
+
+test("unload withdraws immediately, cancels pending readiness and waits for reclamation", async () => {
+  const slot = createAddonGenerationSlot();
+  const old = await slot.replace("old", readyPart, readyPart);
+  const started = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const reclaimed = Promise.withResolvers();
+  const candidate = slot.replace("candidate", () => {
+    started.resolve();
+    return { ready: ready.promise, dispose: () => reclaimed.promise };
+  }, readyPart);
+  const cancelled = assert.rejects(candidate, { name: "AbortError" });
+  await started.promise;
+  const unloading = slot.unload();
+  assert.equal(slot.unload(), unloading);
+  assert.equal(slot.accepts(old.generation), false);
+  assert.throws(() => slot.replace("next", readyPart, readyPart), /busy/);
+  reclaimed.resolve();
+  await Promise.all([unloading, cancelled]);
+  ready.resolve();
+  assert.equal(slot.active, undefined);
+});
+
+test("failed retirement is reported and later unload retries it", async () => {
+  const slot = createAddonGenerationSlot();
+  let attempts = 0;
+  await slot.replace("old", () => ({ ...readyPart(), dispose() {
+    if (++attempts < 3) throw new Error("cleanup failed");
+  } }), readyPart);
+  const next = await slot.replace("new", readyPart, readyPart);
+  assert.match(String(next.cleanupErrors[0]), /cleanup failed/);
+  assert.equal(slot.active.contributions, "new");
+  await assert.rejects(slot.unload(), /unload is incomplete/);
+  assert.equal(slot.active, undefined);
+  await slot.unload();
+  assert.equal(attempts, 3);
+});
+
+test("immediate unload prevents either candidate factory from starting", async () => {
+  const slot = createAddonGenerationSlot();
+  let started = 0;
+  const start = () => { started++; return readyPart(); };
+  const failed = assert.rejects(slot.replace("candidate", start, start), { name: "AbortError" });
+  await Promise.all([slot.unload(), failed]);
+  assert.equal(started, 0);
+});
+
+test("unload waits for active resource disposal after withdrawing contributions", async () => {
+  const slot = createAddonGenerationSlot();
+  const reclaiming = Promise.withResolvers();
+  const cleanup = Promise.withResolvers();
+  await slot.replace("active", () => ({ ...readyPart(), dispose() {
+    reclaiming.resolve();
+    return cleanup.promise;
+  } }), readyPart);
+  let finished = false;
+  const unloading = slot.unload().then(() => { finished = true; });
+  await reclaiming.promise;
+  assert.equal(slot.active, undefined);
+  assert.equal(finished, false);
+  cleanup.resolve();
+  await unloading;
+  assert.equal(finished, true);
+});
