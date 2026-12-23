@@ -19,10 +19,10 @@ for (const [name, source, expected] of [
       assert.equal(options.once, true);
       receive = listener;
     };
-    globalThis.postMessage = message => messages.push(message);
+    const port = { postMessage: message => messages.push(message) };
     try {
       await import(new URL("../src/modules/addonWorkerEntry.ts?" + encodeURIComponent(name), import.meta.url));
-      await receive({ data: { entry: "data:text/javascript," + encodeURIComponent(source) } });
+      await receive({ ports: [port], data: { entry: "data:text/javascript," + encodeURIComponent(source) } });
       assert.deepEqual(messages, [{ type: expected }]);
       if (expected === "ready") {
         rejectUnhandled(new Event("unhandledrejection"));
@@ -30,7 +30,6 @@ for (const [name, source, expected] of [
       }
     } finally {
       delete globalThis.addEventListener;
-      delete globalThis.postMessage;
     }
   });
 }

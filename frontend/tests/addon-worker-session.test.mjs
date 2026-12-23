@@ -20,6 +20,27 @@ test("ready Worker stays active until explicitly disposed", async () => {
   assert.equal(worker.terminations, 1);
 });
 
+test("dedicated lifecycle port ignores ordinary Worker messages", async () => {
+  const worker = new WorkerDouble();
+  const { port1, port2 } = new MessageChannel();
+  const session = startAddonWorkerSession(() => worker, 1000, undefined, port1);
+  try {
+    worker.send("runtime-failed");
+    assert.equal(session.stopped.aborted, false);
+    worker.send("ready");
+    assert.equal(await Promise.race([session.ready.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]), false);
+    port2.postMessage({ type: "ready" });
+    await session.ready;
+    const stopped = new Promise(resolve => session.stopped.addEventListener("abort", resolve, { once: true }));
+    port2.postMessage({ type: "runtime-failed" });
+    await stopped;
+    assert.equal(worker.terminations, 1);
+  } finally {
+    session.dispose();
+    port2.close();
+  }
+});
+
 test("runtime failure terminates a Worker after readiness", async () => {
   const worker = new WorkerDouble();
   const session = startAddonWorkerSession(() => worker, 1000);

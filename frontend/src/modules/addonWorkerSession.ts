@@ -12,12 +12,14 @@ export function startAddonWorkerSession(
   createWorker: () => Worker,
   deadlineMs: number,
   signal?: AbortSignal,
+  lifecyclePort?: MessagePort,
 ): AddonWorkerSession {
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > 2_147_483_647) {
     throw new RangeError("Invalid addon Worker startup deadline");
   }
   signal?.throwIfAborted();
   const worker = createWorker();
+  const messages = lifecyclePort ?? worker;
   const stopped = new AbortController();
   let timer: ReturnType<typeof setTimeout>;
   let resolveReady!: () => void;
@@ -31,8 +33,9 @@ export function startAddonWorkerSession(
     if (stopped.signal.aborted) return;
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    worker.removeEventListener("message", onMessage);
-    worker.removeEventListener("messageerror", onFailure);
+    messages.removeEventListener("message", onMessage as EventListener);
+    messages.removeEventListener("messageerror", onFailure);
+    lifecyclePort?.close();
     worker.removeEventListener("error", onFailure);
     worker.terminate();
     rejectReady(reason);
@@ -60,8 +63,9 @@ export function startAddonWorkerSession(
   }
 
   timer = setTimeout(() => stop(new Error("Addon Worker startup timed out")), deadlineMs);
-  worker.addEventListener("message", onMessage);
-  worker.addEventListener("messageerror", onFailure);
+  messages.addEventListener("message", onMessage as EventListener);
+  messages.addEventListener("messageerror", onFailure);
+  lifecyclePort?.start();
   worker.addEventListener("error", onFailure);
   signal?.addEventListener("abort", onAbort, { once: true });
   if (signal?.aborted) onAbort();

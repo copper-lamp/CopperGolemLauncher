@@ -12,14 +12,21 @@ export function startInstalledAddonWorker(
     throw new Error("Invalid installed addon Worker origin");
   }
   if (url.username || url.password || url.hash) throw new Error("Invalid installed addon Worker URL");
-  return startAddonWorkerSession(() => {
-    const worker = new Worker(new URL("./addonWorkerEntry.ts", import.meta.url), { type: "module" });
-    try {
-      worker.postMessage({ entry: url.href });
-      return worker;
-    } catch (error) {
-      worker.terminate();
-      throw error;
-    }
-  }, deadlineMs, signal);
+  const { port1, port2 } = new MessageChannel();
+  try {
+    return startAddonWorkerSession(() => {
+      const worker = new Worker(new URL("./addonWorkerEntry.ts", import.meta.url), { type: "module" });
+      try {
+        worker.postMessage({ entry: url.href }, [port2]);
+        return worker;
+      } catch (error) {
+        worker.terminate();
+        throw error;
+      }
+    }, deadlineMs, signal, port1);
+  } catch (error) {
+    port1.close();
+    port2.close();
+    throw error;
+  }
 }
