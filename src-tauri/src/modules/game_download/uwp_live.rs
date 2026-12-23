@@ -102,11 +102,6 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         download,
         github_proxy,
         account,
-        store_http: Arc::new(
-            crate::services::http_client::client_builder(Duration::from_secs(40))
-                .build()
-                .expect("构建 HTTP 客户端"),
-        ),
         runtime: runtime.handle().clone(),
         window: Arc::new(crate::services::window::MainWindow::new()),
     };
