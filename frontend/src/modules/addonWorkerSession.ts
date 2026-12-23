@@ -45,7 +45,12 @@ export function startAddonWorkerSession(
     stop(new Error("Addon Worker failed"));
   }
   function onMessage({ data }: MessageEvent<unknown>): void {
-    if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "ready") return;
+    if (typeof data !== "object" || data === null || !("type" in data)) return;
+    if (data.type === "initialization-failed") {
+      stop(new Error("Addon Worker initialization failed"));
+      return;
+    }
+    if (data.type !== "ready") return;
     clearTimeout(timer);
     worker.removeEventListener("message", onMessage);
     resolveReady();
