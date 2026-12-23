@@ -152,6 +152,7 @@ pub fn serve_asset(
             tauri::http::StatusCode::NOT_FOUND,
             "text/plain",
             Cow::Borrowed(&b"not found"[..]),
+            true,
         )
     };
 
@@ -169,9 +170,9 @@ pub fn serve_asset(
         return not_found();
     };
     // 只允许读取模块的 frontend 目录。
-    if kernel.modules().active_addon_manifest(&kernel, id).is_none() {
+    let Some(manifest) = kernel.modules().active_addon_manifest(&kernel, id) else {
         return not_found();
-    }
+    };
     let Ok(dir) = crate::registry::modules::resolve_addon_dir(&modules_dir, id) else {
         return not_found();
     };
@@ -184,6 +185,7 @@ pub fn serve_asset(
             tauri::http::StatusCode::OK,
             mime_for(&relative),
             Cow::Owned(bytes),
+            manifest.is_native(),
         ),
         Err(_) => not_found(),
     }
@@ -219,14 +221,17 @@ fn asset_response(
     status: tauri::http::StatusCode,
     content_type: &'static str,
     body: Cow<'static, [u8]>,
+    no_store: bool,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
     let mut response = tauri::http::Response::builder()
         .status(status)
         .header(tauri::http::header::CONTENT_TYPE, content_type)
         .header(tauri::http::header::VARY, "Origin");
-    // Development deployments can reuse the same version and asset names.
-    #[cfg(debug_assertions)]
-    { response = response.header(tauri::http::header::CACHE_CONTROL, "no-store"); }
+    // Native packages can reuse resource URLs, including relative imports.
+    // A miss during a slot transition must not hide a later successful load.
+    if no_store || cfg!(debug_assertions) {
+        response = response.header(tauri::http::header::CACHE_CONTROL, "no-store");
+    }
     if let Some(origin) = origin.filter(|value| allowed_asset_origin(value)) {
         response = response.header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }
@@ -273,19 +278,31 @@ mod tests {
         ] {
             let origin = HeaderValue::from_str(origin).unwrap();
             assert!(!allowed_asset_origin(&origin));
-            let response = asset_response(Some(&origin), StatusCode::OK, "text/javascript", Cow::Borrowed(b"export {}"));
+            let response = asset_response(Some(&origin), StatusCode::OK, "text/javascript", Cow::Borrowed(b"export {}"), false);
             assert!(response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
             assert_eq!(response.headers()[VARY], "Origin");
         }
         let origin = HeaderValue::from_static("http://tauri.localhost");
         for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
-            let response = asset_response(Some(&origin), status, "text/javascript", Cow::Borrowed(b"export {}"));
+            let response = asset_response(Some(&origin), status, "text/javascript", Cow::Borrowed(b"export {}"), false);
             assert_eq!(response.status(), status);
             assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], origin);
             assert_eq!(response.headers()[VARY], "Origin");
         }
-        let response = asset_response(None, StatusCode::OK, "text/javascript", Cow::Borrowed(b"export {}"));
+        let response = asset_response(None, StatusCode::OK, "text/javascript", Cow::Borrowed(b"export {}"), false);
         assert!(response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
+
+    #[test]
+    fn explicit_no_store_applies_to_success_and_miss() {
+        use tauri::http::{header::CACHE_CONTROL, StatusCode};
+
+        for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            let response = asset_response(None, status, "text/plain", Cow::Borrowed(b""), true);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        }
+        let legacy = asset_response(None, StatusCode::OK, "text/plain", Cow::Borrowed(b""), false);
+        assert_eq!(legacy.headers().contains_key(CACHE_CONTROL), cfg!(debug_assertions));
     }
 
     #[test]
