@@ -53,6 +53,7 @@ const HISTORY_RESET_STATUSES: &str = "'done', 'failed', 'cancelled'";
 pub struct DownloadService {
     manager: DownloadManager,
     db: Arc<DatabaseService>,
+    paths: Arc<Paths>,
     /// GitHub 加速：投递时把地址展开成镜像候选链，引擎按重试次数轮换。
     github_proxy: Arc<GithubProxyService>,
 }
@@ -102,10 +103,10 @@ impl DownloadService {
             }
             events.publish(name, serde_json::to_value(&snapshot).unwrap_or(Value::Null));
         });
-        let _ = paths;
         Self {
             manager,
             db,
+            paths,
             github_proxy,
         }
     }
@@ -255,12 +256,13 @@ impl DownloadService {
     fn history_row(&self, id: u64) -> Result<Option<HistoryRow>, KernelError> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, url, dest, status, created_at, options
+                "SELECT id, url, dest, status, created_at, options, extension_owner
                  FROM core_download_task WHERE id = ?1",
             )?;
             let mut rows = stmt.query_map([id as i64], |row| {
                 let raw: Option<String> = row.get(5)?;
                 Ok(HistoryRow {
+                    extension_owner: row.get(6)?,
                     id: row.get(0)?,
                     url: row.get(1)?,
                     dest: row.get(2)?,
@@ -467,6 +469,9 @@ impl DownloadService {
     /// 「新增一行 + 旧行原地不动」的错位，而旧行的记录随后又会被删除，
     /// 用户看到的是条目闪一下换位置。复用 id 则让同一行就地转入下载态。
     fn revive(&self, row: &HistoryRow, drop_partial: bool) -> Result<(), KernelError> {
+        if let Some(owner) = &row.extension_owner {
+            self.validate_extension_restart(owner, row)?;
+        }
         if drop_partial {
             let _ = std::fs::remove_file(part_path_of(&row.dest));
         }
@@ -485,6 +490,15 @@ impl DownloadService {
         // 故此处把「强制开启续传」后的最终参数写回，保证下次复活用的是同一份。
         self.write_options(row.id, &options)?;
         Ok(())
+    }
+
+    fn validate_extension_restart(&self, owner: &str, row: &HistoryRow) -> Result<(), KernelError> {
+        let invalid = || KernelError::InvalidArgument("extension download cannot safely resume".into());
+        if !row.options.no_redirect || !row.options.alternate_urls.is_empty() || !row.options.headers.is_empty()
+            || crate::registry::download_host::network_download_url(&row.url).is_none()
+        { return Err(invalid()); }
+        let root = self.paths.data_dir().canonicalize().map_err(|_| invalid())?;
+        validate_extension_destination(&root, owner, std::path::Path::new(&row.dest)).map_err(|_| invalid())
     }
 
     /// 写入单条记录的投递参数（幂等；行不存在时静默跳过）。
@@ -507,8 +521,41 @@ impl DownloadService {
     }
 }
 
+// Preflight for persisted SDK downloads. This does not pin filesystem handles
+// across the transfer; the native extension remains trusted to use its own directory.
+fn validate_extension_destination(root: &std::path::Path, owner: &str, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::path::Component;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid extension download destination");
+    let relative = dest.strip_prefix(root).map_err(|_| invalid())?;
+    let mut parts = relative.components();
+    if parts.next() != Some(Component::Normal("module_data".as_ref()))
+        || parts.next() != Some(Component::Normal(owner.as_ref()))
+    { return Err(invalid()); }
+    let Some(Component::Normal(job)) = parts.next() else { return Err(invalid()); };
+    if !job.to_str().is_some_and(|name| name.starts_with("sdk-download-") && name.len() > "sdk-download-".len())
+        || parts.next() != Some(Component::Normal("payload".as_ref())) || parts.next().is_some()
+    { return Err(invalid()); }
+    let parent = dest.parent().ok_or_else(invalid)?;
+    if parent.canonicalize()? != parent { return Err(invalid()); }
+    for path in [dest.to_path_buf(), parent.join("payload.part")] {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+
 /// 供复活使用的历史行。
 struct HistoryRow {
+    extension_owner: Option<String>,
     id: u64,
     url: String,
     dest: String,

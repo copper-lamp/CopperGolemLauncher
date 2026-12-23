@@ -1,14 +1,22 @@
 //! Native SDK access to downloads owned by the calling extension.
-use copper_native_module_protocol::downloads::{GetRequest, SubmitRequest, SubmitResponse, READ_CAPABILITY, SUBMIT_CAPABILITY};
+use copper_native_module_protocol::downloads::{GetRequest, SubmitRequest, SubmitResponse, READ_CAPABILITY, SUBMIT_CAPABILITY, SUBMIT_NETWORK_CAPABILITY};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
 use super::{native_backend::NativeError, native_grants::require_capability};
 use crate::state::KernelContext;
 
+pub(crate) fn network_download_url(raw: &str) -> Option<reqwest::Url> {
+    if raw.len() > 8192 { return None; }
+    let mut url = reqwest::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() { return None; }
+    url.set_fragment(None);
+    Some(url)
+}
+
 fn approved_url(raw: &str) -> Option<reqwest::Url> {
-    if raw.len() > 4096 { return None; }
     let url = reqwest::Url::parse(raw).ok()?;
+    if raw.len() > 4096 { return None; }
     (url.scheme() == "https" && url.host_str() == Some("cdn.modrinth.com")
         && url.port().is_none() && url.username().is_empty() && url.password().is_none()
         && url.path().starts_with("/data/") && url.query().is_none() && url.fragment().is_none())
@@ -29,14 +37,25 @@ fn submit_accepts_only_direct_content_origin() {
     ] { assert!(approved_url(url).is_none(), "unexpected download origin: {url}"); }
 }
 
+#[cfg(test)]
+#[test]
+fn network_download_permission_supports_non_cdn_sources() {
+    for address in ["http://192.168.1.10:8080/world.zip", "https://example.org/file?token=sample", "http://localhost:8080/content"] {
+        assert!(network_download_url(address).is_some());
+        assert!(approved_url(address).is_none());
+    }
+    assert!(network_download_url("file:///world.zip").is_none());
+}
+
 pub(super) async fn submit(
     app: &AppHandle, owner: &str, caps: &[String], data: &std::path::Path, params: Value,
 ) -> Result<Value, NativeError> {
-    require_capability(caps, SUBMIT_CAPABILITY)?;
+    let network = caps.iter().any(|capability| capability == SUBMIT_NETWORK_CAPABILITY);
+    if !network { require_capability(caps, SUBMIT_CAPABILITY)?; }
     let request: SubmitRequest = serde_json::from_value(params)
         .map_err(|_| NativeError::new("invalid_arguments", "Invalid download request"))?;
-    let url = approved_url(&request.url)
-        .ok_or_else(|| NativeError::new("download_source_denied", "Only direct Modrinth CDN file URLs are supported"))?;
+    let url = if network { network_download_url(&request.url) } else { approved_url(&request.url) }
+        .ok_or_else(|| NativeError::new("download_source_denied", "Download URL is outside the granted source policy"))?;
     if request.sha256.as_ref().is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(NativeError::new("invalid_arguments", "Invalid SHA-256 digest"));
     }

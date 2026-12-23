@@ -15,7 +15,7 @@
 pub mod addon_events;
 pub mod capability;
 mod backend_artifact;
-mod download_host;
+pub(crate) mod download_host;
 pub mod events;
 pub mod frontend;
 pub mod helper_backend;

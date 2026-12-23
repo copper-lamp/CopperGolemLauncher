@@ -7,6 +7,8 @@ pub const CANCEL: &str = "downloads.cancel";
 pub const CONTROL_CAPABILITY: &str = "downloads.own.control";
 pub const SUBMIT: &str = "downloads.submit";
 pub const SUBMIT_CAPABILITY: &str = "downloads.own.submit";
+/// Explicit permission to fetch arbitrary HTTP(S) endpoints, including local services.
+pub const SUBMIT_NETWORK_CAPABILITY: &str = "downloads.own.submit.network";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

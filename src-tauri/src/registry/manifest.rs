@@ -52,6 +52,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "game:inject",
     copper_native_module_protocol::downloads::READ_CAPABILITY,
     copper_native_module_protocol::downloads::SUBMIT_CAPABILITY,
+    copper_native_module_protocol::downloads::SUBMIT_NETWORK_CAPABILITY,
     copper_native_module_protocol::downloads::CONTROL_CAPABILITY,
     copper_native_module_protocol::instance_source::CAPABILITY,
     copper_native_module_protocol::instance_source::LOCATION_PATH_CAPABILITY,
