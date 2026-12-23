@@ -194,7 +194,7 @@ pub async fn modules_install(
     // Upgrading a module whose backend already ran in-process would leave the old
     // image mapped, so the new version could not be started.
     crate::registry::native_install::reject_loaded_backend(&native, &id)?;
-    crate::registry::install::install_addon(kernel.inner(), &id)
+    crate::registry::install::install_addon(kernel.inner(), &native, &id)
         .await
         .map_err(into_command_error)
 }
@@ -203,11 +203,12 @@ pub async fn modules_install(
 #[tauri::command]
 pub fn modules_market_install_start(
     kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
     version: String,
     update_from: Option<String>,
 ) -> CommandResult<MarketInstallJob> {
-    market_install_job::submit(kernel.inner(), &id, &version, update_from.as_deref()).map_err(into_command_error)
+    market_install_job::submit(kernel.inner(), &native, &id, &version, update_from.as_deref()).map_err(into_command_error)
 }
 
 #[tauri::command]
@@ -221,8 +222,8 @@ pub fn modules_market_install_cancel(kernel: State<'_, KernelContext>, id: i64) 
 }
 
 #[tauri::command]
-pub fn modules_market_install_retry(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<MarketInstallJob> {
-    market_install_job::retry(kernel.inner(), id).map_err(into_command_error)
+pub fn modules_market_install_retry(kernel: State<'_, KernelContext>, native: State<'_, crate::registry::native_backend::NativeBackends>, id: i64) -> CommandResult<MarketInstallJob> {
+    market_install_job::retry(kernel.inner(), &native, id).map_err(into_command_error)
 }
 
 #[tauri::command]

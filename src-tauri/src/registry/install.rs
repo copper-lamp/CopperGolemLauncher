@@ -55,12 +55,13 @@ pub struct InstallOutcome {
 }
 
 /// 安装一个远端条目。返回安装结果或明确错误。
-pub async fn install_addon(kernel: &KernelContext, id: &str) -> Result<InstallOutcome, KernelError> {
-    install_remote(kernel, id, None, None).await
+pub async fn install_addon(kernel: &KernelContext, native: &super::native_backend::NativeBackends, id: &str) -> Result<InstallOutcome, KernelError> {
+    install_remote(kernel, native, id, None, None).await
 }
 
 pub(crate) async fn install_remote(
     kernel: &KernelContext,
+    native: &super::native_backend::NativeBackends,
     id: &str,
     market: Option<(&str, Option<&str>)>,
     reporter: Option<&super::market_install_job::Reporter>,
@@ -147,6 +148,7 @@ pub(crate) async fn install_remote(
     }
 
     let kernel = kernel.clone();
+    let native = (*native).clone();
     let id = id.to_owned();
     let market = market.map(|(version, previous)| (version.to_owned(), previous.map(str::to_owned)));
     tokio::task::spawn_blocking(move || {
@@ -206,7 +208,11 @@ pub(crate) async fn install_remote(
 
             check_remote_target(kernel, id, market, &entry.repo)?;
             if extracted.manifest.is_native() {
-                native_install::install(kernel, &tmp_dir, &extracted.manifest, digest.clone(), extracted.native_executable_sha256.as_deref(), native_install::Source::Registry { repository: entry.repo.clone() }, None)?;
+                native_install::install(kernel, &tmp_dir, &extracted.manifest, digest.clone(), extracted.native_executable_sha256.as_deref(), native_install::Source::Registry { repository: entry.repo.clone() }, Some(&|id| {
+                    native.retire_checked(id).map_err(|error| {
+                        KernelError::Module(error.message).with_code("module", error.code)
+                    })
+                }))?;
                 detach_replaced_registration(kernel, id);
             } else {
                 validate_legacy_replacement(kernel, id)?;

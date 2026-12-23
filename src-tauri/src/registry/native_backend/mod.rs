@@ -86,9 +86,9 @@ struct Control {
     sessions: HashMap<String, Arc<session::ModuleSlot>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct NativeBackends {
-    control: Mutex<Control>,
+    control: Arc<Mutex<Control>>,
 }
 
 impl NativeBackends {

@@ -164,6 +164,7 @@ fn ensure_idle(conn: &rusqlite::Connection, id: &str) -> Result<(), KernelError>
 
 pub(crate) fn submit(
     kernel: &KernelContext,
+    native: &super::native_backend::NativeBackends,
     id: &str,
     version: &str,
     update_from: Option<&str>,
@@ -186,14 +187,15 @@ pub(crate) fn submit(
             VALUES (?1,?1,?2,?3,'queued',?4)", params![id, version, update_from, created])?;
         find(conn, conn.last_insert_rowid())
     })?;
-    spawn(kernel, &job);
+    spawn(kernel, native, &job);
     Ok(job)
 }
 
-fn spawn(kernel: &KernelContext, job: &Job) {
+fn spawn(kernel: &KernelContext, native: &super::native_backend::NativeBackends, job: &Job) {
     emit(kernel, job);
     let job = job.clone();
     let background = kernel.clone();
+    let native = (*native).clone();
     kernel.runtime().spawn(async move {
         let reporter = Reporter {
             kernel: background.clone(),
@@ -207,6 +209,7 @@ fn spawn(kernel: &KernelContext, job: &Job) {
             reporter.check_cancelled()?;
             install::install_remote(
                 &background,
+                &native,
                 &job.module_id,
                 Some((&job.version, job.update_from.as_deref())),
                 Some(&reporter),
@@ -234,7 +237,7 @@ pub(crate) fn cancel(kernel: &KernelContext, id: i64) -> Result<(), KernelError>
     })
 }
 
-pub(crate) fn retry(kernel: &KernelContext, id: i64) -> Result<Job, KernelError> {
+pub(crate) fn retry(kernel: &KernelContext, native: &super::native_backend::NativeBackends, id: i64) -> Result<Job, KernelError> {
     let job = kernel.db().with_conn(|conn| {
         let job = find(conn, id)?;
         if !matches!(job.state.as_str(), "failed" | "cancelled") {
@@ -248,7 +251,7 @@ pub(crate) fn retry(kernel: &KernelContext, id: i64) -> Result<Job, KernelError>
         )?;
         find(conn, id)
     })?;
-    spawn(kernel, &job);
+    spawn(kernel, native, &job);
     Ok(job)
 }
 
