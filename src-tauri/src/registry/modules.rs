@@ -243,6 +243,12 @@ impl ModuleRegistry {
         self.addon_manifests.read().get(id).cloned()
     }
 
+    /// Snapshot enabled manifests without starting any native backend.
+    pub(crate) fn active_addon_manifests(&self, kernel: &KernelContext) -> Vec<Arc<crate::registry::manifest::ModuleManifest>> {
+        let ids: Vec<String> = self.addon_manifests.read().keys().cloned().collect();
+        ids.iter().filter_map(|id| self.active_addon_manifest(kernel, id)).collect()
+    }
+
     /// 某模块的来源（未登记时保守地按附加模块处理）。
     pub fn origin_of(&self, id: &str) -> ModuleOrigin {
         self.origins
