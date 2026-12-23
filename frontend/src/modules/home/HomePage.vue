@@ -374,18 +374,7 @@ async function launch() {
 
 async function stop() {
   const version = current.value;
-  if (!version || isAndroid.value) return;
-  stopping.value = true;
-  try {
-    await homeGameKill(version.name);
-    showToast(t("module.home.toast.stopped"), "success");
-  } catch (e) {
-    showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
-    // 终止失败时以真实进程状态为准：可能游戏已经自己退了。
-    void syncSessionState(version.name);
-  } finally {
-    stopping.value = false;
-  }
+  if (version) await stopNamed(version.name);
 }
 
 /** 默认模式：从磁贴直接启动 / 结束指定实例。 */
@@ -410,12 +399,13 @@ async function stopNamed(name: string) {
   if (!name || stopping.value || isAndroid.value) return;
   stopping.value = true;
   try {
-    await homeGameKill(name);
-    showToast(t("module.home.toast.stopped"), "success");
+    const stopped = await homeGameKill(name);
+    if (stopped > 0) showToast(t("module.home.toast.stopped"), "success");
   } catch (e) {
     showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
-    void syncSessionState(name);
   } finally {
+    // 返回 0 表示目标已经退出；旧会话可能没有收到退出事件。
+    await syncSessionState(name);
     stopping.value = false;
   }
 }

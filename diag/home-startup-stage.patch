@@ -1,0 +1,45 @@
+diff --git a/frontend/src/modules/home/HomePage.vue b/frontend/src/modules/home/HomePage.vue
+index 1b0ddda..3d0904a 100644
+--- a/frontend/src/modules/home/HomePage.vue
++++ b/frontend/src/modules/home/HomePage.vue
+@@ -48,6 +48,8 @@ import {
+   homeLaunch,
+   homeVersionSaveMeta,
+   homeVersionsList,
++  homeDashboardEntries,
++  type DashboardEntry,
+   type ClientView,
+   type VersionView,
+ } from "../../api/home";
+@@ -245,11 +247,22 @@ const primaryLabel = computed(() => {
+   return t("module.home.play");
+ });
+ 
++let initialDashboard: Promise<{ entries: DashboardEntry[] } | { error: unknown }> | undefined;
++function takeInitialDashboard() {
++  const snapshot = initialDashboard;
++  initialDashboard = undefined;
++  return snapshot;
++}
++
+ onMounted(async () => {
++  const initialVersions = refresh();
++  if (mode.value === "default") {
++    initialDashboard = homeDashboardEntries().then(entries => ({ entries }), error => ({ error }));
++  }
+   welcomeTimer = window.setInterval(() => {
+     nowTick.value = Date.now();
+   }, WELCOME_TICK_MS);
+-  await refresh();
++  await initialVersions;
+   await loadClients();
+   void syncSessionState(selectedName.value);
+   // 版本安装 / 删除事件直达刷新，无需重启。
+@@ -442,6 +445,7 @@ function goDownload() {
+           class="home-default home-page__content"
+           :class="{ 'home-page__content--expanded': expandedWindow }"
+           :versions="versions"
++          :take-initial-dashboard="takeInitialDashboard"
+           :selected-name="selectedName"
+           :session="session"
+           :launching="launching"

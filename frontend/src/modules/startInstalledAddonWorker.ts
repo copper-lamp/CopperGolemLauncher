@@ -1,4 +1,4 @@
-import { startAddonWorkerSession, type AddonWorkerSession } from "./addonWorkerSession";
+import { startAddonWorkerSession, type AddonWorkerSession } from "./addonWorkerSession.ts";
 
 /** Pass an entry issued by the kernel for this installed generation, not user input. */
 export function startInstalledAddonWorker(

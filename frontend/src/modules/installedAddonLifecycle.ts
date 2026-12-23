@@ -1,5 +1,7 @@
 import { createAddonGenerationSlot, type AddonGeneration, type AddonGenerationPart } from "./addonGenerationSlot.ts";
 
+import { startInstalledAddonWorker } from "./startInstalledAddonWorker.ts";
+
 export interface InstalledAddonIdentity {
   readonly id: string;
   readonly install_id: string;
@@ -57,4 +59,18 @@ export function createInstalledAddonLifecycle<T>(
   }
 
   return { activate, unload, accepts: slot.accepts };
+}
+
+/** Installed frontend entry runs in its own Worker; the backend must own its candidate resources. */
+export function createWorkerBackedAddonLifecycle<T>(
+  id: string,
+  startBackend: StartPart,
+  onActiveChanged?: (active: AddonGeneration<T> | undefined) => void,
+) {
+  return createInstalledAddonLifecycle(
+    id,
+    (descriptor, signal) => startInstalledAddonWorker(descriptor.entry_url, 15_000, signal),
+    startBackend,
+    onActiveChanged,
+  );
 }

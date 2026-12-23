@@ -324,7 +324,12 @@ impl HomeModule {
     pub fn game_running(kernel: &KernelContext, name: &str) -> Result<bool, KernelError> {
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
-        Ok(launch::is_process_running_at_path(&launch::game_exe_path(&dir)))
+        let exe = launch::game_exe_path(&dir);
+        let running = launch::is_process_running_at_path(&exe);
+        if running {
+            monitor::observe_running(kernel.events(), kernel.runtime(), name, dir, exe);
+        }
+        Ok(running)
     }
 
     /// 结束该版本运行中的游戏进程，返回结束的进程数。
