@@ -354,6 +354,11 @@ impl Session {
             self.backend.await_closed(KILL_GRACE);
         }
         self.backend.terminate();
+        match self.backend.confirm_termination(KILL_GRACE) {
+            Some(Ok(false)) => log::warn!("Native backend process-tree exit was not confirmed before the deadline"),
+            Some(Err(error)) => log::warn!("Could not confirm native backend process-tree exit: {error}"),
+            Some(Ok(true)) | None => {}
+        }
     }
 }
 

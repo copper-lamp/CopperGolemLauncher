@@ -37,6 +37,10 @@ pub(super) trait Transport: Send + Sync {
     fn terminate(&self);
     /// Bounded wait for a cooperative shutdown to finish.
     fn await_closed(&self, grace: Duration);
+    /// Confirm forced process-tree exit where the transport can observe it.
+    fn confirm_termination(&self, _grace: Duration) -> Option<io::Result<bool>> {
+        None
+    }
     /// Why the transport itself gave up, when it observed the reason.
     fn failure(&self) -> Option<NativeError> {
         None
@@ -134,6 +138,19 @@ mod process {
 
         fn terminate(&self) {
             self.child.terminate();
+        }
+
+        #[cfg(windows)]
+        fn confirm_termination(&self, grace: Duration) -> Option<io::Result<bool>> {
+            let until = std::time::Instant::now() + grace;
+            Some(loop {
+                match self.child.tree_has_exited() {
+                    Ok(false) if std::time::Instant::now() < until => {
+                        std::thread::park_timeout(Duration::from_millis(10));
+                    }
+                    result => break result,
+                }
+            })
         }
 
         fn await_closed(&self, grace: Duration) {
