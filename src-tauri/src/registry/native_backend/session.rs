@@ -95,7 +95,7 @@ impl ModuleSlot {
             let session = self.spawn(app, id, manifest, &dir, probe.path(), &receipt.executable_sha256, true)?;
             guard.session = Some(session.clone());
             session.await_ready().await?;
-            session.shutdown();
+            session.shutdown_checked()?;
             guard.session = None;
         }
         std::fs::create_dir_all(&durable_root).map_err(|_| NativeError::new("data_unavailable", "Cannot create module data directory"))?;
@@ -133,7 +133,10 @@ impl ModuleSlot {
                 state.starts.push_back(now);
             }
         }
-        if let Some(previous) = state.session.take() { previous.shutdown(); }
+        if let Some(previous) = &state.session {
+            previous.shutdown_checked()?;
+        }
+        state.session = None;
         let verified = package::verify_native_executable(dir, manifest, sha)
             .map_err(|_| NativeError::new("integrity_failed", "Native executable failed verification"))?;
         let caps = manifest.native_backend().ok_or_else(NativeError::inactive)?.capabilities.clone();
@@ -159,7 +162,12 @@ impl PendingUpgrade {
 impl Drop for PendingUpgrade {
     fn drop(&mut self) {
         if !self.pending { return; }
-        if let Some(session) = self.session.take() { session.shutdown(); }
+        if let Some(session) = self.session.take() {
+            if let Err(error) = session.shutdown_checked() {
+                log::warn!("Native module upgrade rollback deferred for {}: {error}", self.id);
+                return;
+            }
+        }
         if let Err(error) = native_install::finish_activation(&self.app.state::<KernelContext>(), &self.id, &self.digest, false) {
             log::warn!("Native module upgrade recovery failed for {}: {error}", self.id);
         }
@@ -358,12 +366,6 @@ impl Session {
             true
         });
         for (_, tx) in self.pending.lock().drain() { let _ = tx.send(Err(error.clone())); }
-    }
-
-    fn shutdown(&self) {
-        if let Err(error) = self.shutdown_checked() {
-            log::warn!("Native backend {} retirement: {:?}", self.module_id, error);
-        }
     }
 
     fn shutdown_checked(&self) -> Result<(), NativeError> {
