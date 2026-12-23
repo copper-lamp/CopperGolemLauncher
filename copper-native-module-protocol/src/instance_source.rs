@@ -15,6 +15,21 @@ pub const GAME_LAUNCH_CAPABILITY: &str = "game.launch";
 pub const GAME_STATUS: &str = "game.status";
 pub const GAME_STOP: &str = "game.stop";
 pub const WORLDS_LIST: &str = "worlds.list";
+pub const WORLDS_EXPORT: &str = "worlds.export";
+pub const CONTENT_LIST: &str = "content.list";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorldRef { pub instance_id: String, pub folder: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledContentEntry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub is_directory: bool,
+}
 pub const RECORDS_DESCRIBE: &str = "kernel.records.describe";
 pub const RECORDS_READ: &str = "kernel.records.read";
 pub const RECORDS_PATCH: &str = "kernel.records.patch";

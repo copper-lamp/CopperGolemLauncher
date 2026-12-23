@@ -93,7 +93,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -101,7 +101,7 @@ impl SessionSources {
             require_capability(caps, SELECT_CAPABILITY)?;
         } else if method == GAME_LAUNCH {
             require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
-        } else if matches!(method, GAME_STATUS | GAME_STOP) {
+        } else if matches!(method, GAME_STATUS | GAME_STOP | WORLDS_EXPORT) {
             require_capability(caps, method)?;
         } else if matches!(method, RECORDS_DESCRIBE | RECORDS_READ) {
             require_capability(caps, RECORDS_READ_CAPABILITY)?;
@@ -118,6 +118,21 @@ impl SessionSources {
             require_capability(caps, LOCATION_READ_CAPABILITY)?;
         } else {
             require_capability(caps, CAPABILITY)?;
+        }
+        if method == WORLDS_EXPORT {
+            let request: WorldRef = decode(params)?;
+            if !world_folder(&request.folder) { return Err(arguments()); }
+            let kernel = app.state::<KernelContext>().inner().clone();
+            let (name, item_id) = tokio::task::spawn_blocking(move || {
+                let (instance, name) = instance_action_target(&kernel, &request.instance_id)?;
+                let root = worlds_root(&instance).ok_or_else(world_not_found)?;
+                tree_directory(&instance.dir, &root.join(&request.folder)).map_err(|_| world_not_found())?;
+                Ok::<_, NativeError>((name, format!("worlds:{}", request.folder)))
+            }).await.map_err(|_| err("host_failure", "World lookup did not finish"))??;
+            let kernel = app.state::<KernelContext>();
+            let saved = crate::modules::home::content::export_content(&app, &kernel, &name, &item_id)
+                .await.map_err(|_| err("world_export_failed", "Could not export the selected world"))?;
+            return encode(serde_json::json!({ "saved": saved }));
         }
         if method == SNAPSHOT {
             let deadline = Instant::now() + PUBLISH_TIMEOUT;
@@ -192,6 +207,24 @@ impl SessionSources {
                     let request: InstanceRef = decode(params)?;
                     let (instance, _) = instance_action_target(&state, &request.instance_id)?;
                     encode(list_worlds(&instance)?)
+                }
+                CONTENT_LIST => {
+                    use crate::modules::home::content::{list_content, ContentKind};
+                    let request: InstanceRef = decode(params)?;
+                    let (_, name) = instance_action_target(&state, &request.instance_id)?;
+                    let mut entries = Vec::new();
+                    for item in list_content(&state, &name).map_err(|_| scan_error())? {
+                        let kind = match item.kind {
+                            ContentKind::Resources => "resourcePack",
+                            ContentKind::Behavior => "behaviorPack",
+                            ContentKind::Templates => "worldTemplate",
+                            ContentKind::Worlds | ContentKind::Screenshots => continue,
+                        };
+                        if entries.len() >= 512 { return Err(inventory_limit()); }
+                        entries.push(InstalledContentEntry { id: item.id, kind: kind.into(), name: item.name, is_directory: item.is_dir });
+                    }
+                    entries.sort_by(|a, b| a.id.cmp(&b.id));
+                    encode(entries)
                 }
                 RECORDS_DESCRIBE => {
                     let _: ListRequest = decode(params)?;
