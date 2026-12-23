@@ -226,8 +226,9 @@ void (async () => {
   endStep("addons");
 })().catch(addonError).finally(() => window.clearTimeout(addonTimer));
 
-// 更新观察保留启动诊断，但不参与首页就绪判定。
+// 更新及下载反馈保留启动诊断，但不参与首页就绪判定。
 void withTimeout("update", "boot.error.step.update", initUpdate);
+void withTimeout("download-feedback", "boot.error.step.downloads", initDownloadFeedback);
 
 // 2) 首页所需内核能力并行装配：每项独立超时和降级。
 void Promise.all([
@@ -242,7 +243,7 @@ void Promise.all([
     });
   }),
   withTimeout("settings", "boot.error.step.settings", initSettings),
-  withTimeout("downloads", "boot.error.step.downloads", async () => { await Promise.all([initDownloadFeedback(), initDownloads()]); }),
+  withTimeout("downloads", "boot.error.step.downloads", initDownloads),
   withTimeout("account", "boot.error.step.account", initAccount),
 ]).then(() => {
   logBoot("info", "内核能力装配流程结束");
