@@ -20,6 +20,18 @@ test("ready Worker stays active until explicitly disposed", async () => {
   assert.equal(worker.terminations, 1);
 });
 
+test("runtime failure terminates a Worker after readiness", async () => {
+  const worker = new WorkerDouble();
+  const session = startAddonWorkerSession(() => worker, 1000);
+  worker.send("ready");
+  await session.ready;
+  worker.send("runtime-failed");
+  assert.equal(session.stopped.aborted, true);
+  assert.match(session.stopped.reason.message, /failed at runtime/);
+  session.dispose();
+  assert.equal(worker.terminations, 1);
+});
+
 test("timeout terminates a Worker that never becomes ready", async () => {
   const worker = new WorkerDouble();
   const session = startAddonWorkerSession(() => worker, 5);

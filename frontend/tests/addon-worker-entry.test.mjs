@@ -9,7 +9,12 @@ for (const [name, source, expected] of [
   test(name, async () => {
     const messages = [];
     let receive;
+    let rejectUnhandled;
     globalThis.addEventListener = (type, listener, options) => {
+      if (type === "unhandledrejection") {
+        rejectUnhandled = listener;
+        return;
+      }
       assert.equal(type, "message");
       assert.equal(options.once, true);
       receive = listener;
@@ -19,6 +24,10 @@ for (const [name, source, expected] of [
       await import(new URL("../src/modules/addonWorkerEntry.ts?" + encodeURIComponent(name), import.meta.url));
       await receive({ data: { entry: "data:text/javascript," + encodeURIComponent(source) } });
       assert.deepEqual(messages, [{ type: expected }]);
+      if (expected === "ready") {
+        rejectUnhandled(new Event("unhandledrejection"));
+        assert.deepEqual(messages, [{ type: "ready" }, { type: "runtime-failed" }]);
+      }
     } finally {
       delete globalThis.addEventListener;
       delete globalThis.postMessage;

@@ -50,9 +50,12 @@ export function startAddonWorkerSession(
       stop(new Error("Addon Worker initialization failed"));
       return;
     }
+    if (data.type === "runtime-failed") {
+      stop(new Error("Addon Worker failed at runtime"));
+      return;
+    }
     if (data.type !== "ready") return;
     clearTimeout(timer);
-    worker.removeEventListener("message", onMessage);
     resolveReady();
   }
 

@@ -1,5 +1,9 @@
 // This entry runs in a dedicated module Worker, never in the main Vue realm.
 const scope = globalThis;
+// Unhandled promise rejections in the Worker need not reach Worker.onerror.
+scope.addEventListener("unhandledrejection", () => {
+  scope.postMessage({ type: "runtime-failed" });
+});
 scope.addEventListener("message", async (event: MessageEvent<unknown>) => {
   const request = event.data;
   if (typeof request !== "object" || request === null || !("entry" in request)
