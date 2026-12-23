@@ -91,7 +91,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -108,6 +108,11 @@ impl SessionSources {
                     let _: ListRequest = decode(params)?;
                     let instances = managed_instances(&state.versions_root())?.into_values().map(|x| x.info).collect();
                     encode(ListResponse { instances })
+                }
+                GET_SELECTED => {
+                    let _: ListRequest = decode(params)?;
+                    let selected = state.settings().get::<String>("launch.default_version").unwrap_or_default();
+                    encode(selected_instance(&state.versions_root(), &selected)?)
                 }
                 SCAN => self.scan(&state, decode(params)?),
                 READ => self.read(&state, decode(params)?),
@@ -272,6 +277,19 @@ fn page_items<T: Clone>(items: &[(usize, T)], first: usize, next: &mut usize, to
 }
 
 struct ManagedInstance { info: Instance, dir: PathBuf, meta: VersionMeta }
+
+fn selected_instance(root: &Path, selected: &str) -> Result<SelectedInstanceResponse, NativeError> {
+    let Ok(dir) = instance_metadata::resolve_version_dir(root, selected) else { return Ok(None); };
+    // Compare directory identity, not the display name. Use the same inventory as LIST
+    // so duplicate persisted IDs and paths outside the managed scope stay excluded.
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(scan_error()),
+    };
+    let expected = root.join(dir.file_name().ok_or_else(arguments)?);
+    Ok(managed_instances(&root)?.into_values().find(|instance| instance.dir == expected).map(|instance| instance.info))
+}
 
 fn managed_instances(root: &Path) -> Result<BTreeMap<String, ManagedInstance>, NativeError> {
     let _guard = INSTANCE_IDS.lock();
@@ -1774,6 +1792,27 @@ mod tests {
         assert!(third.next_cursor.is_none());
         snapshot.entries[0].0 = RESOURCE_FRAME;
         assert_eq!(snapshot.page(1).unwrap_err().code, "instance_inventory_limit");
+    }
+
+    #[test]
+    fn selected_instance_resolves_only_the_configured_managed_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("chosen");
+        fs::create_dir(&dir).unwrap();
+        let meta = VersionMeta { name: "Display name".into(), game_version: "1.26".into(), ..VersionMeta::default() };
+        VersionMeta::write(&dir, &meta).unwrap();
+        for missing in ["", "missing", "Display name", "../chosen"] {
+            assert!(selected_instance(root, missing).unwrap().is_none());
+        }
+        let selected = selected_instance(root, "chosen").unwrap().unwrap();
+        assert_eq!(selected.name, "Display name");
+        assert_eq!(selected.id, instance_id(&dir).unwrap());
+        let duplicate = root.join("copy");
+        fs::create_dir(&duplicate).unwrap();
+        VersionMeta::write(&duplicate, &meta).unwrap();
+        fs::copy(dir.join(ID_FILE), duplicate.join(ID_FILE)).unwrap();
+        assert!(selected_instance(root, "chosen").unwrap().is_none());
     }
 
     #[test]

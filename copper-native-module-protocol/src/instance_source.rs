@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "instance.source.read";
 pub const LIST: &str = "instance.source.list";
+pub const GET_SELECTED: &str = "instances.getSelected";
 pub const SCAN: &str = "instance.source.scan";
 pub const SNAPSHOT: &str = "instance.source.snapshot";
 pub const READ: &str = "instance.source.read";
@@ -21,6 +22,20 @@ pub struct ListRequest {}
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListResponse {
     pub instances: Vec<Instance>,
+}
+
+/// No selection (or a selection outside the managed inventory) serializes as null.
+pub type SelectedInstanceResponse = Option<Instance>;
+
+#[cfg(test)]
+#[test]
+fn selected_instance_wire_contract() {
+    assert!(serde_json::from_str::<ListRequest>(r#"{"instanceId":"other"}"#).is_err());
+    assert_eq!(serde_json::to_value(SelectedInstanceResponse::None).unwrap(), serde_json::Value::Null);
+    let selected: SelectedInstanceResponse = serde_json::from_str(
+        r#"{"id":"opaque","name":"World","gameVersion":"1.26","platform":"windows"}"#,
+    ).unwrap();
+    assert_eq!(selected.unwrap().id, "opaque");
 }
 
 #[derive(Debug, Deserialize, Serialize)]
