@@ -176,7 +176,6 @@ use services::database::{CORE_MIGRATIONS, DatabaseService};
 use services::download::DownloadService;
 use services::github_proxy::GithubProxyService;
 use services::i18n::I18nService;
-use services::llm::LlmConfigService;
 use services::paths::Paths;
 use services::playtime::PlaytimeService;
 use services::registry::RegistryService;
@@ -295,11 +294,6 @@ pub fn run() {
                     runtime.clone(),
                     paths.clone(),
                 ));
-            // LLM 配置：非敏感项走设置，密钥走密钥环（内核唯一的 AI 接入读取点）。
-            let llm = Arc::new(LlmConfigService::new(
-                settings.clone(),
-                platform::as_secret(&backends),
-            ));
             let translation = Arc::new(services::translation::TranslationService::new(
                 db.clone(), settings.clone(), platform::as_secret(&backends),
             ).map_err(|e| KernelError::startup("装载翻译服务", e))?);
@@ -370,7 +364,6 @@ pub fn run() {
                 download,
                 account,
                 window,
-                llm,
                 updater,
                 events,
                 intents,

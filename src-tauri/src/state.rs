@@ -4,7 +4,7 @@
 //! 命令层通过 Tauri 管理的同一个上下文向前端暴露能力。上下文不持有业务状态，
 //! 仅做聚合，因此可安全共享。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::platform::Backends;
 use crate::registry::events::EventBus;
@@ -53,8 +53,8 @@ pub struct KernelContext {
     lip_jobs: Arc<LipJobs>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
-        /// LLM 配置（内核内任何 AI 相关服务的单一访问器）。
-        llm: Arc<LlmConfigService>,
+    /// LLM 配置首次使用时装配，所有 KernelContext 副本共享。
+    llm: Arc<OnceLock<Arc<LlmConfigService>>>,
     updater: Arc<UpdaterService>,
     events: Arc<EventBus>,
     intents: Arc<IntentRegistry>,
@@ -82,7 +82,6 @@ impl KernelContext {
         download: Arc<DownloadService>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
-        llm: Arc<LlmConfigService>,
         updater: Arc<UpdaterService>,
         events: Arc<EventBus>,
         intents: Arc<IntentRegistry>,
@@ -107,7 +106,7 @@ impl KernelContext {
             lip_jobs: Arc::default(),
             account,
             window,
-            llm,
+            llm: Arc::default(),
             updater,
             events,
             intents,
@@ -191,7 +190,12 @@ impl KernelContext {
 
     /// LLM 配置（内核内任何 AI 相关服务的单一访问器）。
     pub fn llm(&self) -> &Arc<LlmConfigService> {
-        &self.llm
+        self.llm.get_or_init(|| {
+            Arc::new(LlmConfigService::new(
+                Arc::clone(&self.settings),
+                crate::platform::as_secret(&self.backends),
+            ))
+        })
     }
 
     pub fn updater(&self) -> &Arc<UpdaterService> {
