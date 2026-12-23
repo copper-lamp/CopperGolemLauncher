@@ -16,7 +16,11 @@ type PreparePart = (signal: AbortSignal) => AddonGenerationPart;
 
 export function createAddonGenerationSlot<T>(
   onActiveChanged?: (generation: AddonGeneration<T> | undefined) => void,
+  readinessDeadlineMs = 15_000,
 ) {
+  if (!Number.isInteger(readinessDeadlineMs) || readinessDeadlineMs < 1 || readinessDeadlineMs > 2_147_483_647) {
+    throw new RangeError("Invalid addon generation readiness deadline");
+  }
   type Entry = AddonGeneration<T> & { parts: AddonGenerationPart[]; detach: (() => void)[] };
   let active: Entry | undefined;
   let operation: { abort: AbortController; done: Promise<void> } | undefined;
@@ -89,9 +93,13 @@ export function createAddonGenerationSlot<T>(
           onAbort = () => reject(abort.signal.reason);
           abort.signal.addEventListener("abort", onAbort, { once: true });
         });
+        const deadline = setTimeout(() => {
+          abort.abort(new DOMException("Addon generation readiness timed out", "TimeoutError"));
+        }, readinessDeadlineMs);
         try {
           await Promise.race([Promise.all(waits), cancelled]);
         } finally {
+          clearTimeout(deadline);
           abort.signal.removeEventListener("abort", onAbort);
         }
         abort.signal.throwIfAborted();

@@ -166,6 +166,35 @@ test("a retired generation cannot revoke its replacement with a late stop signal
   await slot.unload();
 });
 
+test("readiness deadline cancels a stalled candidate and preserves the active generation", async () => {
+  const slot = createAddonGenerationSlot(undefined, 25);
+  const { generation } = await slot.replace("old", readyPart, readyPart);
+  const backendReady = Promise.withResolvers();
+  const cleanupStarted = Promise.withResolvers();
+  const cleanupFinished = Promise.withResolvers();
+  const disposed = [];
+  let backendSignal;
+  const candidate = slot.replace("new", () => ({ ...readyPart(), dispose() { disposed.push("frontend"); } }), signal => {
+    backendSignal = signal;
+    return { ready: backendReady.promise, dispose() {
+      disposed.push("backend");
+      cleanupStarted.resolve();
+      return cleanupFinished.promise;
+    } };
+  });
+  const rejected = assert.rejects(candidate, { name: "TimeoutError" });
+  await cleanupStarted.promise;
+  assert.equal(backendSignal.aborted, true);
+  assert.equal(slot.accepts(generation), true);
+  assert.deepEqual(disposed, ["frontend", "backend"]);
+  assert.throws(() => slot.replace("too soon", readyPart, readyPart), /busy/);
+  backendReady.resolve();
+  cleanupFinished.resolve();
+  await rejected;
+  assert.equal(slot.accepts(generation), true);
+  await slot.unload();
+});
+
 test("reports publication and withdrawal without exposing a failed candidate", async () => {
   const seen = [];
   const tokens = [];
