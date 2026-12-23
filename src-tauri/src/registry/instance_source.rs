@@ -92,11 +92,15 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
-        if method == LOCATION_PATH {
+        if method == SELECT {
+            require_capability(caps, SELECT_CAPABILITY)?;
+        } else if method == GAME_LAUNCH {
+            require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
+        } else if method == LOCATION_PATH {
             require_capability(caps, LOCATION_PATH_CAPABILITY)?;
         } else if method == LOCATION_RESOLVE {
             let request: ResolveLocationRequest = decode(params.clone())?;
@@ -125,6 +129,23 @@ impl SessionSources {
                     let _: ListRequest = decode(params)?;
                     let selected = state.settings().get::<String>("launch.default_version").unwrap_or_default();
                     encode(selected_instance(&state.versions_root(), &selected)?)
+                }
+                SELECT => {
+                    let request: SelectInstanceRequest = decode(params)?;
+                    let selected = request.instance_id.as_deref()
+                        .map(|id| instance_action_target(&state, id)).transpose()?;
+                    let name = selected.as_ref().map(|(_, name)| name.as_str()).unwrap_or_default();
+                    state.settings().set("launch.default_version", &name)
+                        .map_err(|_| err("host_failure", "Could not save instance selection"))?;
+                    encode(selected.map(|(instance, _)| instance.info))
+                }
+                GAME_LAUNCH => {
+                    let request: LaunchInstanceRequest = decode(params)?;
+                    let (_, name) = instance_action_target(&state, &request.instance_id)?;
+                    let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(&state);
+                    crate::modules::home::launch::launch_game(&ctx, &name, true)
+                        .map_err(|_| err("game_launch_failed", "The platform could not start the instance"))?;
+                    encode(LaunchInstanceResponse { instance_id: request.instance_id, accepted: true })
                 }
                 LOCATION_PATH => resolve_location_path(&state, decode(params)?),
                 LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
@@ -396,6 +417,14 @@ fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -
     let path = path.into_os_string().into_string()
         .map_err(|_| err("location_unavailable", "The launcher location cannot be represented as text"))?;
     encode(LocationPathResponse { path })
+}
+
+fn instance_action_target(kernel: &KernelContext, id: &str) -> Result<(ManagedInstance, String), NativeError> {
+    if !valid_id(id) { return Err(arguments()); }
+    let instance = managed_instance_for_publish(&kernel.versions_root(), id, Instant::now() + Duration::from_secs(3))?;
+    let name = instance.dir.file_name().and_then(|name| name.to_str())
+        .filter(|name| name.trim() == *name).ok_or_else(arguments)?.to_owned();
+    Ok((instance, name))
 }
 
 fn selected_instance(root: &Path, selected: &str) -> Result<SelectedInstanceResponse, NativeError> {

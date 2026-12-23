@@ -58,6 +58,8 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     copper_native_module_protocol::downloads::SUBMIT_NETWORK_CAPABILITY,
     copper_native_module_protocol::downloads::CONTROL_CAPABILITY,
     copper_native_module_protocol::instance_source::CAPABILITY,
+    copper_native_module_protocol::instance_source::SELECT_CAPABILITY,
+    copper_native_module_protocol::instance_source::GAME_LAUNCH_CAPABILITY,
     copper_native_module_protocol::instance_source::LOCATION_PATH_CAPABILITY,
     copper_native_module_protocol::instance_source::LOCATION_READ_CAPABILITY,
     copper_native_module_protocol::instance_source::INSTANCE_TREE_READ,

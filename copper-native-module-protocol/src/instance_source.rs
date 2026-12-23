@@ -8,6 +8,26 @@ use serde::{Deserialize, Serialize};
 pub const CAPABILITY: &str = "instance.source.read";
 pub const LIST: &str = "instance.source.list";
 pub const GET_SELECTED: &str = "instances.getSelected";
+pub const SELECT: &str = "instances.select";
+pub const SELECT_CAPABILITY: &str = "instances.selection.write";
+pub const GAME_LAUNCH: &str = "game.launch";
+pub const GAME_LAUNCH_CAPABILITY: &str = "game.launch";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectInstanceRequest { pub instance_id: Option<String> }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaunchInstanceRequest { pub instance_id: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInstanceResponse {
+    pub instance_id: String,
+    /// The platform accepted the request; this does not mean the game is running.
+    pub accepted: bool,
+}
 pub const LOCATION_PATH: &str = "locations.resolvePath";
 pub const LOCATION_PATH_CAPABILITY: &str = "locations.path.read";
 pub const LOCATION_RESOLVE: &str = "locations.resolve";
