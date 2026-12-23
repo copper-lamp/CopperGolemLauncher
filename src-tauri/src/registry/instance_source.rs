@@ -91,11 +91,15 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
-        require_capability(caps, CAPABILITY)?;
+        if method == LOCATION_PATH {
+            require_capability(caps, LOCATION_PATH_CAPABILITY)?;
+        } else {
+            require_capability(caps, CAPABILITY)?;
+        }
         if method == SNAPSHOT {
             let deadline = Instant::now() + PUBLISH_TIMEOUT;
             return self.publish_snapshot(app, decode(params)?, deadline).await;
@@ -114,6 +118,7 @@ impl SessionSources {
                     let selected = state.settings().get::<String>("launch.default_version").unwrap_or_default();
                     encode(selected_instance(&state.versions_root(), &selected)?)
                 }
+                LOCATION_PATH => resolve_location_path(&state, decode(params)?),
                 SCAN => self.scan(&state, decode(params)?),
                 READ => self.read(&state, decode(params)?),
                 _ => Err(err("unknown_method", "Unknown instance source method")),
@@ -277,6 +282,27 @@ fn page_items<T: Clone>(items: &[(usize, T)], first: usize, next: &mut usize, to
 }
 
 struct ManagedInstance { info: Instance, dir: PathBuf, meta: VersionMeta }
+
+fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -> Result<Value, NativeError> {
+    if !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")) {
+        return Err(err("platform_unsupported", "Absolute locations are only available on desktop"));
+    }
+    let path = match request {
+        LocationPathRequest::Data {} => kernel.paths().data_dir().clone(),
+        LocationPathRequest::Cache {} => kernel.paths().cache_dir().clone(),
+        LocationPathRequest::Logs {} => kernel.paths().logs_dir().clone(),
+        LocationPathRequest::Instance { instance_id } => {
+            if !valid_id(&instance_id) { return Err(arguments()); }
+            managed_instance_for_publish(&kernel.versions_root(), &instance_id, Instant::now() + Duration::from_secs(3))?.dir
+        }
+    };
+    if !path.is_absolute() {
+        return Err(err("location_unavailable", "The launcher location is not absolute"));
+    }
+    let path = path.into_os_string().into_string()
+        .map_err(|_| err("location_unavailable", "The launcher location cannot be represented as text"))?;
+    encode(LocationPathResponse { path })
+}
 
 fn selected_instance(root: &Path, selected: &str) -> Result<SelectedInstanceResponse, NativeError> {
     let Ok(dir) = instance_metadata::resolve_version_dir(root, selected) else { return Ok(None); };

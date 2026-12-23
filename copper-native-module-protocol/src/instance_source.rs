@@ -8,6 +8,34 @@ use serde::{Deserialize, Serialize};
 pub const CAPABILITY: &str = "instance.source.read";
 pub const LIST: &str = "instance.source.list";
 pub const GET_SELECTED: &str = "instances.getSelected";
+pub const LOCATION_PATH: &str = "locations.resolvePath";
+pub const LOCATION_PATH_CAPABILITY: &str = "locations.path.read";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LocationPathRequest {
+    Data {},
+    Cache {},
+    Logs {},
+    Instance { #[serde(rename = "instanceId")] instance_id: String },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationPathResponse {
+    /// Absolute desktop path only; not a file access grant.
+    pub path: String,
+}
+
+#[cfg(test)]
+#[test]
+fn location_path_wire_contract() {
+    let request = serde_json::from_str::<LocationPathRequest>(r#"{"kind":"instance","instanceId":"selected"}"#).unwrap();
+    assert!(matches!(request, LocationPathRequest::Instance { instance_id } if instance_id == "selected"));
+    for invalid in [r#"{"kind":"data","path":"other"}"#, r#"{"kind":"instance"}"#, r#"{"kind":"database"}"#] {
+        assert!(serde_json::from_str::<LocationPathRequest>(invalid).is_err());
+    }
+}
 pub const SCAN: &str = "instance.source.scan";
 pub const SNAPSHOT: &str = "instance.source.snapshot";
 pub const READ: &str = "instance.source.read";
