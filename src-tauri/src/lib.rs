@@ -178,7 +178,6 @@ use services::github_proxy::GithubProxyService;
 use services::i18n::I18nService;
 use services::paths::Paths;
 use services::playtime::PlaytimeService;
-use services::registry::RegistryService;
 use services::settings::{defaults as settings_defaults, SettingsService};
 use services::theme::ThemeService;
 use services::tips::TipsService;
@@ -329,12 +328,6 @@ pub fn run() {
             let sandbox = Arc::new(ModuleSandbox::new());
             // 意图注册表接入沙箱：附加模块声明 / 发起意图需持有 `intents` 权限。
             intents.bind_sandbox(sandbox.clone());
-            // 元数据客户端：cgl-libs 索引 / 分片的拉取、三级 sha256 校验与防降级。
-            let registry = Arc::new(RegistryService::new(
-                settings.clone(),
-                &paths,
-                github_proxy.clone(),
-            ));
 
             // 游玩时长：数据文件落在内核数据目录的 `playtime.json`。
             //
@@ -365,7 +358,6 @@ pub fn run() {
                 intents,
                 modules,
                 sandbox,
-                Some(registry),
             );
 
             modules::register_builtins(kernel.modules());

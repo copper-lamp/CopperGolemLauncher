@@ -8,7 +8,7 @@
 use tauri::State;
 
 use crate::commands::into_command_error;
-use crate::error::{CommandResult, KernelError};
+use crate::error::CommandResult;
 use crate::services::registry::RegistryStatusView;
 use crate::services::registry::RemoteModuleView;
 use crate::state::KernelContext;
@@ -18,10 +18,7 @@ use crate::state::KernelContext;
 /// 只读内存态，**不发起网络请求**——前端可在任意时机轮询而不会产生流量。
 #[tauri::command]
 pub fn registry_status(kernel: State<'_, KernelContext>) -> CommandResult<RegistryStatusView> {
-    let registry = kernel
-        .inner()
-        .registry()
-        .ok_or_else(|| into_command_error(KernelError::Config("元数据服务未初始化".into())))?;
+    let registry = kernel.inner().registry();
     Ok(registry.status())
 }
 
@@ -34,10 +31,7 @@ pub async fn registry_refresh(
     kernel: State<'_, KernelContext>,
     force: Option<bool>,
 ) -> CommandResult<RegistryStatusView> {
-    let registry = kernel
-        .inner()
-        .registry()
-        .ok_or_else(|| into_command_error(KernelError::Config("元数据服务未初始化".into())))?;
+    let registry = kernel.inner().registry();
     registry
         .load_index(force.unwrap_or(false))
         .await
@@ -53,10 +47,7 @@ pub async fn registry_modules(
     kernel: State<'_, KernelContext>,
     locale: Option<String>,
 ) -> CommandResult<Vec<RemoteModuleView>> {
-    let registry = kernel
-        .inner()
-        .registry()
-        .ok_or_else(|| into_command_error(KernelError::Config("元数据服务未初始化".into())))?;
+    let registry = kernel.inner().registry();
     let locale = locale
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| kernel.inner().settings().get_or("locale", "zh-CN".to_string()));

@@ -64,8 +64,8 @@ pub struct KernelContext {
     modules: Arc<ModuleRegistry>,
     sandbox: Arc<ModuleSandbox>,
     module_storage: Arc<ModuleStorage>,
-    /// 元数据客户端（`cgl-libs` 索引 / 分片）。命令层就绪前可能为 None。
-    registry: Option<Arc<RegistryService>>,
+    /// 元数据客户端首次访问时构造；内核上下文的克隆共享同一实例。
+    registry: Arc<OnceLock<RegistryService>>,
 }
 
 impl KernelContext {
@@ -90,7 +90,6 @@ impl KernelContext {
         intents: Arc<IntentRegistry>,
         modules: Arc<ModuleRegistry>,
         sandbox: Arc<ModuleSandbox>,
-        registry: Option<Arc<RegistryService>>,
     ) -> Self {
         let module_storage = Arc::new(ModuleStorage::new(paths.data_dir()));
         Self {
@@ -118,7 +117,7 @@ impl KernelContext {
             modules,
             sandbox,
             module_storage,
-            registry,
+            registry: Arc::default(),
         }
     }
 
@@ -252,7 +251,9 @@ impl KernelContext {
     }
 
     /// 元数据客户端（`cgl-libs`：索引 / 分片 / 三级校验 / 防降级锚点）。
-    pub fn registry(&self) -> Option<&Arc<RegistryService>> {
-        self.registry.as_ref()
+    pub fn registry(&self) -> &RegistryService {
+        self.registry.get_or_init(|| {
+            RegistryService::new(self.settings.clone(), &self.paths, self.github_proxy.clone())
+        })
     }
 }

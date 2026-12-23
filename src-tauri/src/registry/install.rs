@@ -73,9 +73,7 @@ pub(crate) async fn install_remote(
         )));
     }
 
-    let registry = kernel
-        .registry()
-        .ok_or_else(|| KernelError::Config("元数据服务未初始化".into()))?;
+    let registry = kernel.registry();
 
     // 确保索引已装载：首次安装前用户可能从未刷新过元数据。
     registry.load_index(false).await?;
