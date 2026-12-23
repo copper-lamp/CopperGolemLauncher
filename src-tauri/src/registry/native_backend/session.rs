@@ -16,6 +16,7 @@ const MAX_STARTS: usize = 3;
 #[derive(Default)]
 pub(super) struct ModuleSlot {
     state: Mutex<SlotState>,
+    retirement: Mutex<()>,
 }
 #[derive(Default)]
 struct SlotState {
@@ -27,6 +28,8 @@ struct SlotState {
 
 impl ModuleSlot {
     pub(super) fn retire(&self) -> Result<(), NativeError> {
+        // Launcher shutdown may race a module-specific retirement.
+        let _retirement = self.retirement.lock();
         let session = {
             let mut state = self.state.lock();
             state.retired = true;

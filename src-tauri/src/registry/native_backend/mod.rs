@@ -77,6 +77,7 @@ struct Activation {
 #[derive(Default)]
 struct Control {
     stopped: bool,
+    retiring: HashSet<String>,
     activations: HashMap<String, Activation>,
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -96,7 +97,7 @@ impl NativeBackends {
         if window != "main" { return Err(NativeError::inactive()); }
         Self::manifest(kernel, id)?;
         let mut ctrl = self.control.lock();
-        if ctrl.stopped { return Err(NativeError::inactive()); }
+        if ctrl.stopped || ctrl.retiring.contains(id) { return Err(NativeError::inactive()); }
         // One current activation per module in the main WebView; old HMR callbacks get revoked.
         ctrl.activations.retain(|_, entry| {
             if entry.module_id != id { return true; }
@@ -172,7 +173,7 @@ impl NativeBackends {
         let manifest = Self::manifest(kernel.inner(), id)?;
         let slot = {
             let mut control = self.control.lock();
-            if control.stopped { return Err(NativeError::inactive()); }
+            if control.stopped || control.retiring.contains(id) { return Err(NativeError::inactive()); }
             control.sessions.entry(id.to_owned()).or_default().clone()
         };
         slot.ready(app, id, &manifest).await.map(drop)
@@ -243,6 +244,9 @@ impl NativeBackends {
     // Keep an unconfirmed slot sealed and available for another retirement attempt.
     pub(crate) fn retire_checked(&self, id: &str) -> Result<(), NativeError> {
         let mut ctrl = self.control.lock();
+        if ctrl.stopped || !ctrl.retiring.insert(id.to_owned()) {
+            return Err(NativeError::inactive());
+        }
         ctrl.activations.retain(|_, entry| {
             if entry.module_id != id { return true; }
             Self::cancel_requests(entry);
@@ -253,10 +257,15 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        if let Some(slot) = ctrl.sessions.get(id) {
-            slot.retire()?;
-            ctrl.sessions.remove(id);
+        if let Some(slot) = ctrl.sessions.get(id).cloned() {
+            drop(ctrl);
+            let result = slot.retire();
+            let mut ctrl = self.control.lock();
+            if result.is_ok() { ctrl.sessions.remove(id); }
+            ctrl.retiring.remove(id);
+            return result;
         }
+        ctrl.retiring.remove(id);
         Ok(())
     }
 
@@ -270,7 +279,14 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        for (id, slot) in ctrl.sessions.drain() {
+        let sessions = std::mem::take(&mut ctrl.sessions);
+        drop(ctrl);
+        #[cfg(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
+        for (id, slot) in sessions {
             if let Err(error) = slot.retire() {
                 log::warn!("Native backend {id} retirement: {error:?}");
             }
