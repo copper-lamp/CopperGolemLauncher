@@ -141,6 +141,28 @@ impl DownloadService {
         Ok(id)
     }
 
+    /// Admit a host-validated extension download. The owner must come from the
+    /// native session, never from the extension's request body.
+    pub(crate) fn enqueue_extension(
+        &self,
+        owner: &str,
+        url: &str,
+        dest: &std::path::Path,
+        mut options: DownloadOptions,
+    ) -> Result<u64, KernelError> {
+        if owner.is_empty() || options.internal {
+            return Err(KernelError::InvalidArgument("invalid extension download ownership".into()));
+        }
+        let mut candidates = self.github_proxy.candidates_for(url).into_iter();
+        let primary = candidates.next().unwrap_or_else(|| url.to_owned());
+        options.alternate_urls = candidates.collect();
+        let encoded = serde_json::to_string(&options)
+            .map_err(|error| KernelError::InvalidArgument(error.to_string()))?;
+        self.manager.enqueue_after_persist(primary, dest, options, |snapshot| {
+            persist_extension_admission(&self.db, snapshot, owner, &encoded)
+        })
+    }
+
     /// 全部任务快照 = 引擎内存任务 ∪ 持久化历史（以内存为准，同 id 去重）。
     pub fn tasks(&self) -> Vec<DownloadTaskView> {
         let active = self
@@ -638,6 +660,27 @@ fn persist_snapshot(db: &DatabaseService, snapshot: &TaskSnapshot) {
         prune_history(conn)?;
         Ok(())
     });
+}
+
+/// Insert rather than upsert so an ID collision cannot transfer ownership.
+fn persist_extension_admission(
+    db: &DatabaseService, snapshot: &TaskSnapshot, owner: &str, options: &str,
+) -> Result<(), KernelError> {
+    let dest = snapshot.dest.to_str().ok_or_else(|| {
+        KernelError::InvalidArgument("extension download destination is not UTF-8".into())
+    })?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO core_download_task
+             (id, url, dest, filename, status, total_bytes, downloaded_bytes,
+              retry_count, error, created_at, options, extension_owner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            rusqlite::params![snapshot.id, snapshot.url, dest, snapshot.filename,
+                status_str(snapshot.status), snapshot.total_bytes, snapshot.downloaded_bytes,
+                snapshot.retry_count, snapshot.error, snapshot.created_at_ms, options, owner],
+        )?;
+        Ok(())
+    })
 }
 
 /// 超出 [`HISTORY_KEEP`] 的最旧终态记录淘汰（只删终态，运行中记录永不淘汰）。
