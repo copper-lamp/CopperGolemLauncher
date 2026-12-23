@@ -16,7 +16,37 @@ pub const LOCATION_READ_CAPABILITY: &str = "locations.content.read";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ContentLocation { ResourcePacks, BehaviorPacks }
+pub enum ContentLocation { ResourcePacks, BehaviorPacks, InstanceRoot }
+
+pub const INSTANCE_TREE_READ: &str = "instances.files.read";
+pub const LOCATION_BROWSE: &str = "locations.browse";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseLocationRequest {
+    pub handle: String,
+    #[serde(default)]
+    pub directory: String,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseLocationResponse {
+    pub entries: Vec<LocationEntry>,
+    pub next_after: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn instance_root_browse_wire_contract() {
+    let resolve: ResolveLocationRequest = serde_json::from_str(r#"{"instanceId":"id","kind":"instanceRoot"}"#).unwrap();
+    assert_eq!(resolve.kind, ContentLocation::InstanceRoot);
+    let browse: BrowseLocationRequest = serde_json::from_str(r#"{"handle":"id","directory":"custom/config","after":"first"}"#).unwrap();
+    assert_eq!(browse.directory, "custom/config");
+    assert_eq!(browse.after.as_deref(), Some("first"));
+    assert!(serde_json::from_str::<BrowseLocationRequest>(r#"{"handle":"id","instanceId":"other"}"#).is_err());
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -92,13 +92,18 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
         if method == LOCATION_PATH {
             require_capability(caps, LOCATION_PATH_CAPABILITY)?;
-        } else if matches!(method, LOCATION_RESOLVE | LOCATION_LIST) {
+        } else if method == LOCATION_RESOLVE {
+            let request: ResolveLocationRequest = decode(params.clone())?;
+            require_capability(caps, if request.kind == ContentLocation::InstanceRoot { INSTANCE_TREE_READ } else { LOCATION_READ_CAPABILITY })?;
+        } else if method == LOCATION_BROWSE {
+            require_capability(caps, INSTANCE_TREE_READ)?;
+        } else if method == LOCATION_LIST {
             require_capability(caps, LOCATION_READ_CAPABILITY)?;
         } else {
             require_capability(caps, CAPABILITY)?;
@@ -124,6 +129,7 @@ impl SessionSources {
                 LOCATION_PATH => resolve_location_path(&state, decode(params)?),
                 LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
                 LOCATION_LIST => self.list_location(&state.versions_root(), decode(params)?),
+                LOCATION_BROWSE => self.browse_location(&state.versions_root(), decode(params)?),
                 SCAN => self.scan(&state, decode(params)?),
                 READ => self.read(&state, decode(params)?),
                 _ => Err(err("unknown_method", "Unknown instance source method")),
@@ -150,6 +156,7 @@ impl SessionSources {
         if !valid_id(&request.handle) { return Err(arguments()); }
         let (id, kind) = self.locations.lock().get(&request.handle).cloned()
             .ok_or_else(|| err("location_handle_invalid", "Unknown location handle for this session"))?;
+        if kind == ContentLocation::InstanceRoot { return Err(arguments()); }
         let (boundary, path) = content_location(root, &id, kind)?;
         let mut entries = Vec::new();
         for (index, item) in tree_directory(&boundary, &path).map_err(|_| location_unavailable())?.enumerate() {
@@ -162,6 +169,38 @@ impl SessionSources {
         }
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         encode(entries)
+    }
+
+    fn browse_location(&self, root: &Path, request: BrowseLocationRequest) -> Result<Value, NativeError> {
+        const PAGE: usize = 128;
+        const SCAN_LIMIT: usize = 16_384;
+        if !valid_id(&request.handle)
+            || (!request.directory.is_empty() && !portable_tree_path(&request.directory))
+            || request.after.as_deref().is_some_and(|name| !portable_segment(name))
+        { return Err(arguments()); }
+        let (id, kind) = self.locations.lock().get(&request.handle).cloned()
+            .filter(|(_, kind)| *kind == ContentLocation::InstanceRoot)
+            .ok_or_else(|| err("location_handle_invalid", "Unknown instance root handle for this session"))?;
+        let (boundary, root) = content_location(root, &id, kind)?;
+        let directory = if request.directory.is_empty() { root } else { publish_path(&root, &request.directory) };
+        let mut page = BTreeMap::new();
+        for (index, item) in tree_directory(&boundary, &directory).map_err(|_| location_unavailable())?.enumerate() {
+            if index >= SCAN_LIMIT { return Err(inventory_limit()); }
+            let item = item.map_err(|_| location_unavailable())?;
+            let Ok(name) = item.file_name().into_string() else { continue; };
+            if !portable_segment(&name) || name == ID_FILE || request.after.as_ref().is_some_and(|after| &name <= after) { continue; }
+            let ty = item.file_type().map_err(|_| location_unavailable())?;
+            if !ty.is_file() && !ty.is_dir() { continue; }
+            let Ok(meta) = checked_metadata(&boundary, &item.path()) else { continue; };
+            if !meta.is_file() && !meta.is_dir() { continue; }
+            page.insert(name, meta.is_dir());
+            if page.len() > PAGE + 1 { page.pop_last(); }
+        }
+        let more = page.len() > PAGE;
+        if more { page.pop_last(); }
+        let next_after = if more { page.last_key_value().map(|(name, _)| name.clone()) } else { None };
+        let entries = page.into_iter().map(|(name, directory)| LocationEntry { name, directory }).collect();
+        encode(BrowseLocationResponse { entries, next_after })
     }
 
     fn scan(&self, kernel: &KernelContext, request: ScanRequest) -> Result<Value, NativeError> {
@@ -331,6 +370,7 @@ fn content_location(root: &Path, id: &str, kind: ContentLocation) -> Result<(Pat
     let segment = match kind {
         ContentLocation::ResourcePacks => isolate::RESOURCE_PACKS_DIR,
         ContentLocation::BehaviorPacks => isolate::BEHAVIOR_PACKS_DIR,
+        ContentLocation::InstanceRoot => return Ok((instance.dir.clone(), instance.dir)),
     };
     Ok((instance.dir, roots.com_mojang.join(segment)))
 }
@@ -1870,6 +1910,33 @@ mod tests {
         assert!(third.next_cursor.is_none());
         snapshot.entries[0].0 = RESOURCE_FRAME;
         assert_eq!(snapshot.page(1).unwrap_err().code, "instance_inventory_limit");
+    }
+
+    #[test]
+    fn instance_root_browse_pages_custom_directories_and_keeps_handles_session_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("chosen");
+        let custom = dir.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let meta = VersionMeta { name: "Chosen".into(), game_version: "1.26".into(), ..VersionMeta::default() };
+        VersionMeta::write(&dir, &meta).unwrap();
+        for i in 0..129 { fs::write(custom.join(format!("config-{i:03}.txt")), b"").unwrap(); }
+        let session = SessionSources::default();
+        let handle: LocationHandle = decode(session.resolve_location(root, ResolveLocationRequest {
+            instance_id: instance_id(&dir).unwrap(), kind: ContentLocation::InstanceRoot,
+        }).unwrap()).unwrap();
+        let request = |directory: &str, after| BrowseLocationRequest {
+            handle: handle.handle.clone(), directory: directory.into(), after,
+        };
+        let first: BrowseLocationResponse = decode(session.browse_location(root, request("custom", None)).unwrap()).unwrap();
+        assert_eq!(first.entries.len(), 128);
+        let next: BrowseLocationResponse = decode(session.browse_location(root, request("custom", first.next_after)).unwrap()).unwrap();
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.entries[0].name, "config-128.txt");
+        assert!(next.next_after.is_none());
+        assert_eq!(session.browse_location(root, request("../outside", None)).unwrap_err().code, "invalid_arguments");
+        assert_eq!(SessionSources::default().browse_location(root, request("custom", None)).unwrap_err().code, "location_handle_invalid");
     }
 
     #[test]
