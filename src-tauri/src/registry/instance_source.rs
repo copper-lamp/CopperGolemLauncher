@@ -42,6 +42,7 @@ static PUBLISH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 pub(crate) struct SessionSources {
     state: Mutex<VecDeque<Snapshot>>,
     publish: Mutex<VecDeque<Snapshot>>,
+    locations: Mutex<HashMap<String, (String, ContentLocation)>>,
 }
 
 struct Snapshot {
@@ -91,12 +92,14 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
         if method == LOCATION_PATH {
             require_capability(caps, LOCATION_PATH_CAPABILITY)?;
+        } else if matches!(method, LOCATION_RESOLVE | LOCATION_LIST) {
+            require_capability(caps, LOCATION_READ_CAPABILITY)?;
         } else {
             require_capability(caps, CAPABILITY)?;
         }
@@ -119,11 +122,46 @@ impl SessionSources {
                     encode(selected_instance(&state.versions_root(), &selected)?)
                 }
                 LOCATION_PATH => resolve_location_path(&state, decode(params)?),
+                LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
+                LOCATION_LIST => self.list_location(&state.versions_root(), decode(params)?),
                 SCAN => self.scan(&state, decode(params)?),
                 READ => self.read(&state, decode(params)?),
                 _ => Err(err("unknown_method", "Unknown instance source method")),
             }
         }).await.map_err(|_| err("host_failure", "Instance source worker could not finish"))?
+    }
+
+    fn resolve_location(&self, root: &Path, request: ResolveLocationRequest) -> Result<Value, NativeError> {
+        if !valid_id(&request.instance_id) { return Err(arguments()); }
+        let key = (request.instance_id, request.kind);
+        let (boundary, path) = content_location(root, &key.0, key.1)?;
+        tree_directory(&boundary, &path).map_err(|_| location_unavailable())?;
+        let mut locations = self.locations.lock();
+        if let Some((handle, _)) = locations.iter().find(|(_, value)| **value == key) {
+            return encode(LocationHandle { handle: handle.clone() });
+        }
+        if locations.len() >= 64 { return Err(inventory_limit()); }
+        let handle = Uuid::new_v4().to_string();
+        locations.insert(handle.clone(), key);
+        encode(LocationHandle { handle })
+    }
+
+    fn list_location(&self, root: &Path, request: LocationHandle) -> Result<Value, NativeError> {
+        if !valid_id(&request.handle) { return Err(arguments()); }
+        let (id, kind) = self.locations.lock().get(&request.handle).cloned()
+            .ok_or_else(|| err("location_handle_invalid", "Unknown location handle for this session"))?;
+        let (boundary, path) = content_location(root, &id, kind)?;
+        let mut entries = Vec::new();
+        for (index, item) in tree_directory(&boundary, &path).map_err(|_| location_unavailable())?.enumerate() {
+            if index >= 1024 { return Err(inventory_limit()); }
+            let item = item.map_err(|_| location_unavailable())?;
+            let Ok(name) = item.file_name().into_string() else { continue; };
+            if !portable_segment(&name) { continue; }
+            let ty = checked_metadata(&boundary, &item.path()).map_err(|_| location_unavailable())?;
+            if ty.is_file() || ty.is_dir() { entries.push(LocationEntry { name, directory: ty.is_dir() }); }
+        }
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        encode(entries)
     }
 
     fn scan(&self, kernel: &KernelContext, request: ScanRequest) -> Result<Value, NativeError> {
@@ -282,6 +320,20 @@ fn page_items<T: Clone>(items: &[(usize, T)], first: usize, next: &mut usize, to
 }
 
 struct ManagedInstance { info: Instance, dir: PathBuf, meta: VersionMeta }
+
+fn location_unavailable() -> NativeError {
+    err("location_unavailable", "The managed content directory is unavailable")
+}
+
+fn content_location(root: &Path, id: &str, kind: ContentLocation) -> Result<(PathBuf, PathBuf), NativeError> {
+    let instance = managed_instance_for_publish(root, id, Instant::now() + Duration::from_secs(3))?;
+    let roots = isolate::content_roots_existing(&instance.dir, &instance.meta);
+    let segment = match kind {
+        ContentLocation::ResourcePacks => isolate::RESOURCE_PACKS_DIR,
+        ContentLocation::BehaviorPacks => isolate::BEHAVIOR_PACKS_DIR,
+    };
+    Ok((instance.dir, roots.com_mojang.join(segment)))
+}
 
 fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -> Result<Value, NativeError> {
     if !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")) {

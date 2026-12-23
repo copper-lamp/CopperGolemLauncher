@@ -10,6 +10,34 @@ pub const LIST: &str = "instance.source.list";
 pub const GET_SELECTED: &str = "instances.getSelected";
 pub const LOCATION_PATH: &str = "locations.resolvePath";
 pub const LOCATION_PATH_CAPABILITY: &str = "locations.path.read";
+pub const LOCATION_RESOLVE: &str = "locations.resolve";
+pub const LOCATION_LIST: &str = "locations.list";
+pub const LOCATION_READ_CAPABILITY: &str = "locations.content.read";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentLocation { ResourcePacks, BehaviorPacks }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveLocationRequest { pub instance_id: String, pub kind: ContentLocation }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationHandle { pub handle: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationEntry { pub name: String, pub directory: bool }
+
+#[cfg(test)]
+#[test]
+fn managed_location_wire_contract() {
+    let request: ResolveLocationRequest = serde_json::from_str(r#"{"instanceId":"id","kind":"resourcePacks"}"#).unwrap();
+    assert_eq!(request.kind, ContentLocation::ResourcePacks);
+    assert!(serde_json::from_str::<ResolveLocationRequest>(r#"{"instanceId":"id","kind":"data"}"#).is_err());
+    assert!(serde_json::from_str::<LocationHandle>(r#"{"handle":"id","path":"outside"}"#).is_err());
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
