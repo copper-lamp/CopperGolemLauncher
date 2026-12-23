@@ -158,6 +158,28 @@ impl DownloadService {
         history
     }
 
+    /// SDK 查询仅返回宿主已标记为此扩展所有的任务，不披露 URL 或路径。
+    pub(crate) fn extension_task_status(
+        &self, owner: &str, id: u64,
+    ) -> Result<Option<copper_native_module_protocol::downloads::TaskStatus>, KernelError> {
+        use copper_native_module_protocol::downloads::TaskStatus;
+        let active = self.task(id).filter(|task| !task.internal);
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT status, downloaded_bytes, total_bytes, created_at
+                 FROM core_download_task WHERE id = ?1 AND extension_owner = ?2",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![id, owner])?;
+            let Some(row) = rows.next()? else { return Ok(None); };
+            let created_at: u64 = row.get(3)?;
+            let (status, downloaded_bytes, total_bytes) = match active.filter(|task| task.created_at_ms == created_at) {
+                Some(task) => (status_str(task.status).to_owned(), task.downloaded_bytes, task.total_bytes),
+                None => (row.get(0)?, row.get(1)?, row.get(2)?),
+            };
+            Ok(Some(TaskStatus { task_id: id.to_string(), status, downloaded_bytes, total_bytes }))
+        })
+    }
+
     /// 持久化历史行（按创建时间升序）。
     fn history_rows(&self) -> Result<Vec<DownloadTaskView>, KernelError> {
         self.db.with_conn(|conn| {

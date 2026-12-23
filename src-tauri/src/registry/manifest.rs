@@ -50,6 +50,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "browser:open",
     "credentials:manage",
     "game:inject",
+    copper_native_module_protocol::downloads::READ_CAPABILITY,
     copper_native_module_protocol::instance_source::CAPABILITY,
     copper_native_module_protocol::instance_source::LOCATION_PATH_CAPABILITY,
     copper_native_module_protocol::instance_source::LOCATION_READ_CAPABILITY,

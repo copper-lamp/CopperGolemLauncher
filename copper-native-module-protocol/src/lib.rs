@@ -1,4 +1,5 @@
 //! Wire contract for supervised native Copper modules. No launcher dependencies.
+pub mod downloads;
 pub mod inprocess;
 pub mod instance_source;
 
