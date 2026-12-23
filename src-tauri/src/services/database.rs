@@ -211,4 +211,11 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
                 ON core_account(xuid) WHERE xuid IS NOT NULL AND xuid <> '';
               CREATE INDEX IF NOT EXISTS idx_core_account_active ON core_account(active);",
     },
+    Migration {
+        version: 6,
+        name: "core_download_task_extension_owner",
+        sql: "ALTER TABLE core_download_task ADD COLUMN extension_owner TEXT;
+              CREATE INDEX idx_download_task_extension_owner
+                ON core_download_task(extension_owner, id) WHERE extension_owner IS NOT NULL;",
+    },
 ];
