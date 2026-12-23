@@ -183,6 +183,7 @@ impl SessionSources {
                     let ctx = LaunchCtx::from_kernel(&state);
                     launch_game_with_quick_play(&ctx, &name, true, target)
                         .map_err(|_| err("game_launch_failed", "The platform could not start the instance"))?;
+                    state.events().publish("sdk.game.launchAccepted", serde_json::json!({"instanceId": &request.instance_id}));
                     encode(LaunchInstanceResponse { instance_id: request.instance_id, accepted: true })
                 }
                 GAME_STATUS | GAME_STOP => {

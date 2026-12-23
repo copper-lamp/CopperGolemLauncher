@@ -245,6 +245,9 @@ impl Session {
         let mut ready = false;
         let mut tasks = tokio::task::JoinSet::new();
         let instance_source = Arc::new(crate::registry::instance_source::SessionSources::default());
+        let observations = if !probe && caps.iter().any(|cap| cap == copper_native_module_protocol::core_services::OBSERVE) {
+            Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone())))
+        } else { None };
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));
         let error = loop {
@@ -296,9 +299,15 @@ impl Session {
                             let (app, module_id, caps) = (app.clone(), module_id.clone(), caps.clone());
                             let sources = instance_source.clone();
                             let data = data.clone();
+                            let observations = observations.clone();
                             tasks.spawn(async move {
                                 let result = if crate::registry::instance_source::is_method(&method) {
                                     sources.dispatch(app, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::core_services::POLL_EVENTS {
+                                    match observations {
+                                        Some(observer) => observer.poll(params),
+                                        None => Err(NativeError::new("capability_denied", "Event observation is not granted")),
+                                    }
                                 } else if method == copper_native_module_protocol::providers::DISCOVER {
                                     super::providers::discover(&app, &caps, params)
                                 } else if method == copper_native_module_protocol::providers::CALL {

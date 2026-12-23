@@ -46,6 +46,7 @@ macro_rules! hosted_backends {
 hosted_backends! {
     mod session;
     mod providers;
+    mod observations;
 }
 
 #[derive(Debug, Clone, Serialize)]

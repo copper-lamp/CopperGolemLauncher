@@ -53,6 +53,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     copper_native_module_protocol::core_services::SETTINGS_READ,
     copper_native_module_protocol::core_services::SETTINGS_WRITE,
     copper_native_module_protocol::core_services::NETWORK,
+    copper_native_module_protocol::core_services::OBSERVE,
     copper_native_module_protocol::providers::CALL_CAPABILITY,
     copper_native_module_protocol::downloads::READ_CAPABILITY,
     copper_native_module_protocol::downloads::SUBMIT_CAPABILITY,
