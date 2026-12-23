@@ -59,12 +59,35 @@ pub(super) async fn submit(
     }).await.map_err(|_| NativeError::new("host_failure", "Download admission did not finish"))?
 }
 
-pub(super) async fn get(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
-    require_capability(caps, READ_CAPABILITY)?;
+fn parse_task_id(params: Value) -> Result<u64, NativeError> {
     let invalid = || NativeError::new("invalid_arguments", "Expected a valid download task ID");
     let request: GetRequest = serde_json::from_value(params).map_err(|_| invalid())?;
     let id = request.task_id.parse::<u64>().map_err(|_| invalid())?;
     if id == 0 || id > i64::MAX as u64 || id.to_string() != request.task_id { return Err(invalid()); }
+    Ok(id)
+}
+
+pub(super) async fn control(
+    app: &AppHandle, owner: &str, caps: &[String], cancel: bool, params: Value,
+) -> Result<Value, NativeError> {
+    require_capability(caps, copper_native_module_protocol::downloads::CONTROL_CAPABILITY)?;
+    let id = parse_task_id(params)?;
+    let kernel = app.state::<KernelContext>().inner().clone();
+    let owner = owner.to_owned();
+    tokio::task::spawn_blocking(move || {
+        match kernel.download().control_extension_task(&owner, id, cancel) {
+            Ok(()) => Ok(Value::Null),
+            Err(crate::error::KernelError::Download(copper_downloader::DownloadError::TaskNotFound(_))) => {
+                Err(NativeError::new("download_not_found", "Download task is unavailable"))
+            }
+            Err(_) => Err(NativeError::new("host_failure", "Could not control download task")),
+        }
+    }).await.map_err(|_| NativeError::new("host_failure", "Download control did not finish"))?
+}
+
+pub(super) async fn get(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+    require_capability(caps, READ_CAPABILITY)?;
+    let id = parse_task_id(params)?;
     let kernel = app.state::<KernelContext>().inner().clone();
     let owner = owner.to_owned();
     tokio::task::spawn_blocking(move || {

@@ -2,6 +2,9 @@
 use serde::{Deserialize, Serialize};
 
 pub const GET: &str = "downloads.get";
+pub const PAUSE: &str = "downloads.pause";
+pub const CANCEL: &str = "downloads.cancel";
+pub const CONTROL_CAPABILITY: &str = "downloads.own.control";
 pub const SUBMIT: &str = "downloads.submit";
 pub const SUBMIT_CAPABILITY: &str = "downloads.own.submit";
 

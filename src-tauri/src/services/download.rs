@@ -202,6 +202,21 @@ impl DownloadService {
         })
     }
 
+    /// SDK controls accept only task IDs owned by the host-bound caller.
+    pub(crate) fn control_extension_task(
+        &self, owner: &str, id: u64, cancel: bool,
+    ) -> Result<(), KernelError> {
+        let owned = self.db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM core_download_task WHERE id = ?1 AND extension_owner = ?2)",
+                rusqlite::params![id, owner],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if !owned { return Err(task_not_found(id)); }
+        if cancel { self.cancel(id) } else { self.pause(id) }
+    }
+
     /// 持久化历史行（按创建时间升序）。
     fn history_rows(&self) -> Result<Vec<DownloadTaskView>, KernelError> {
         self.db.with_conn(|conn| {
