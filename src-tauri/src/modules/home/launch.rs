@@ -165,40 +165,6 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     monitor_after_launch(ctx,name,dir.to_path_buf(),pid);Ok(())
 }
 
-/// 以松散包身份启动实例（与 LeviLauncher 一致，旧辅助函数，不在当前链路调用）。
-///
-/// 注册幂等：包已指向本目录时 `register` 只回读校验。激活由 AppModel 完成，
-/// 进程因此拿到包身份；hook DLL 由 exe 的导入表在加载阶段拉起，和激活方式无关。
-#[cfg(windows)]
-fn activate_registered(dir: &std::path::Path) -> Result<u32, KernelError> {
-    use crate::platform::uwp::deploy as uwp_deploy;
-
-    // 只有用户在设置里显式打开 registered 才走包身份；默认仍旧是自己拉起进程，
-    // 保证环境交接与 pid 都还在自己手里。
-    if !super::meta::VersionMeta::read(dir)
-        .map(|meta| meta.registered)
-        .unwrap_or(false)
-    {
-        return Err(KernelError::Config(
-            "实例未标记为已注册，跳过包身份启动".into(),
-        ));
-    }
-    let manifest = dir.join("appxmanifest.xml");
-    if !manifest.is_file() {
-        return Err(KernelError::Config(format!(
-            "实例目录缺少 appxmanifest.xml，无法注册包身份：{}",
-            dir.display()
-        )));
-    }
-    let registered = uwp_deploy::register(dir).map_err(|error| {
-        KernelError::Config(format!("松散包注册失败（需要开启开发者模式）: {error}"))
-    })?;
-    let aumid = format!("{}!Game", registered.family_name);
-    uwp_deploy::activate(&aumid)
-        .map_err(|error| KernelError::Config(format!("包激活失败（{aumid}）: {error}")))
-}
-
-
 pub use crate::services::instance_access::game_exe_path;
 
 /// 组装启动参数。

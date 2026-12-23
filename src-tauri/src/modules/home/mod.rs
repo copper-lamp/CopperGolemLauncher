@@ -271,6 +271,11 @@ impl HomeModule {
         }
         let mut meta = VersionMeta::read(&old_dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{old_name}` 不存在")))?;
+        let _package_operation = if old_dir != new_dir && meta.is_uwp() {
+            let guard = uwp_launch::package_operation()?;
+            uwp_launch::cleanup(&old_dir, &meta)?;
+            Some(guard)
+        } else { None };
         if old_dir != new_dir {
             std::fs::rename(&old_dir, &new_dir)?;
         }
@@ -295,11 +300,11 @@ impl HomeModule {
         if launch::is_process_running_at_path(&exe) {
             return Err(KernelError::InvalidArgument("游戏运行中，无法删除".into()));
         }
-        if let Some(meta) = VersionMeta::read(&dir) {
-            if meta.is_uwp() {
-                uwp_launch::cleanup(&dir, &meta);
-            }
-        }
+        let _package_operation = if let Some(meta) = VersionMeta::read(&dir).filter(|meta| meta.is_uwp()) {
+            let guard = uwp_launch::package_operation()?;
+            uwp_launch::cleanup(&dir, &meta)?;
+            Some(guard)
+        } else { None };
         if compatibility::is_bound(&dir) { compatibility::detach(&dir)?; } else { std::fs::remove_dir_all(&dir)?; }
         kernel
             .events()

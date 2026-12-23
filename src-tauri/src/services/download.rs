@@ -827,6 +827,7 @@ mod tests {
             filename: Some("pkg.msixvc".into()),
             existing_policy: copper_downloader::error::ExistingFilePolicy::SkipIfValid,
             alternate_urls: vec!["https://mirror.example/pkg.msixvc".into()],
+            internal: true,
         };
         insert_row(&db, 1, "failed", Some(&options), 100);
 
@@ -840,6 +841,7 @@ mod tests {
         assert_eq!(back.filename, options.filename);
         assert_eq!(back.existing_policy, options.existing_policy);
         assert_eq!(back.alternate_urls, options.alternate_urls);
+        assert_eq!(back.internal, options.internal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
