@@ -362,8 +362,20 @@ impl DownloadManager {
         dest: impl Into<PathBuf>,
         options: DownloadOptions,
     ) -> Result<u64, DownloadError> {
+        self.enqueue_after_persist(url, dest, options, |_| Ok(()))
+    }
+
+    /// Persist a new task before exposing it to listeners or starting its transfer.
+    /// A failed persistence callback leaves no queued task. The allocated ID is not reused.
+    pub fn enqueue_after_persist<E: From<DownloadError>>(
+        &self,
+        url: impl Into<String>,
+        dest: impl Into<PathBuf>,
+        options: DownloadOptions,
+        persist: impl FnOnce(&TaskSnapshot) -> Result<(), E>,
+    ) -> Result<u64, E> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        self.enqueue_with_id(id, url, dest, options)?;
+        self.install_task(id, url.into(), dest.into(), options, None, persist)?;
         Ok(id)
     }
 
@@ -390,21 +402,31 @@ impl DownloadManager {
         options: DownloadOptions,
         created_at_ms: Option<u64>,
     ) -> Result<(), DownloadError> {
-        let url = url.into();
-        let dest = dest.into();
+        self.install_task(id, url.into(), dest.into(), options, created_at_ms, |_| Ok(()))
+    }
+
+    fn install_task<E: From<DownloadError>>(
+        &self,
+        id: u64,
+        url: String,
+        dest: PathBuf,
+        options: DownloadOptions,
+        created_at_ms: Option<u64>,
+        persist: impl FnOnce(&TaskSnapshot) -> Result<(), E>,
+    ) -> Result<(), E> {
         if url.trim().is_empty() || reqwest::Url::parse(&url).is_err() {
-            return Err(DownloadError::InvalidArgument(format!("url: {url}")));
+            return Err(DownloadError::InvalidArgument(format!("url: {url}")).into());
         }
         if dest.as_os_str().is_empty() {
             return Err(DownloadError::InvalidArgument(
                 "empty destination path".into(),
-            ));
+            ).into());
         }
         if let Some(existing) = self.inner.tasks.lock().get(&id) {
             if existing.status.lock().is_active() {
                 return Err(DownloadError::InvalidArgument(format!(
                     "任务 {id} 正在下载，无法以同一 id 重新投递"
-                )));
+                )).into());
             }
         }
 
@@ -415,8 +437,10 @@ impl DownloadManager {
             options,
             created_at_ms.unwrap_or_else(now_millis),
         ));
+        let snapshot = state.snapshot();
+        persist(&snapshot)?;
         self.inner.tasks.lock().insert(id, state.clone());
-        self.inner.emit(DownloadEvent::Created(state.snapshot()));
+        self.inner.emit(DownloadEvent::Created(snapshot));
         self.spawn_run(state);
         Ok(())
     }
@@ -1241,6 +1265,22 @@ async fn finalize(part: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::DownloadManager;
+
+    #[tokio::test]
+    async fn failed_persist_does_not_publish_or_queue_download() {
+        use crate::{DownloadError, DownloadOptions};
+        let manager = DownloadManager::new(1, tokio::runtime::Handle::current());
+        manager.add_listener(|_| panic!("unpersisted task was published"));
+        let result = manager.enqueue_after_persist(
+            "https://example.invalid/download", "unused.zip", DownloadOptions::default(),
+            |snapshot| {
+                assert!(snapshot.id > 0);
+                Err(DownloadError::InvalidArgument("persistence failed".into()))
+            },
+        );
+        assert!(result.is_err());
+        assert!(manager.snapshots().is_empty());
+    }
 
     #[tokio::test]
     async fn http_client_is_initialized_on_first_use_and_shared() {
