@@ -43,7 +43,7 @@ pub struct KernelContext {
     settings: Arc<SettingsService>,
     i18n: Arc<I18nService>,
     theme: Arc<ThemeService>,
-    tips: Arc<TipsService>,
+    tips: Arc<OnceLock<Arc<TipsService>>>,
     /// GitHub 统一加速：更新检查 / 元数据 / 文档 / LIP / 下载队列共用。
     github_proxy: Arc<GithubProxyService>,
     /// 游玩时长采集：会话级 UTC 毫秒记录（开始页「游玩足迹 / 陪伴时间」的数据源）。
@@ -79,7 +79,6 @@ impl KernelContext {
         settings: Arc<SettingsService>,
         i18n: Arc<I18nService>,
         theme: Arc<ThemeService>,
-        tips: Arc<TipsService>,
         github_proxy: Arc<GithubProxyService>,
         playtime: Arc<PlaytimeService>,
         download: Arc<DownloadService>,
@@ -100,7 +99,7 @@ impl KernelContext {
             settings,
             i18n,
             theme,
-            tips,
+            tips: Arc::default(),
             github_proxy,
             playtime,
             download,
@@ -158,7 +157,7 @@ impl KernelContext {
 
     /// 加载提示（内核通用能力，模块经命令层取用）。
     pub fn tips(&self) -> &Arc<TipsService> {
-        &self.tips
+        self.tips.get_or_init(|| Arc::new(TipsService::new(self.i18n.clone())))
     }
 
     /// GitHub 统一加速服务（代理候选链 / 测速 / 地区默认）。

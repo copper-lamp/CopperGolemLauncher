@@ -180,7 +180,6 @@ use services::paths::Paths;
 use services::playtime::PlaytimeService;
 use services::settings::{defaults as settings_defaults, SettingsService};
 use services::theme::ThemeService;
-use services::tips::TipsService;
 use services::updater::UpdaterService;
 use state::KernelContext;
 
@@ -275,8 +274,6 @@ pub fn run() {
                     .map_err(|e| KernelError::startup("装载 i18n 服务", e))?,
             );
             let theme = Arc::new(ThemeService::new(settings.clone()));
-            // 提示依赖 i18n：文案取自内核语言包，随语言切换自动跟随。
-            let tips = Arc::new(TipsService::new(i18n.clone()));
             let download = Arc::new(DownloadService::new(
                 settings.get_or("download.concurrency", DEFAULT_CONCURRENCY),
                 runtime.clone(),
@@ -347,7 +344,6 @@ pub fn run() {
                 settings,
                 i18n,
                 theme,
-                tips,
                 github_proxy,
                 playtime,
                 download,
