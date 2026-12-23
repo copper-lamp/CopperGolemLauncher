@@ -15,6 +15,35 @@ pub const GAME_LAUNCH_CAPABILITY: &str = "game.launch";
 pub const GAME_STATUS: &str = "game.status";
 pub const GAME_STOP: &str = "game.stop";
 pub const WORLDS_LIST: &str = "worlds.list";
+pub const RECORDS_DESCRIBE: &str = "kernel.records.describe";
+pub const RECORDS_READ: &str = "kernel.records.read";
+pub const RECORDS_PATCH: &str = "kernel.records.patch";
+pub const RECORDS_READ_CAPABILITY: &str = "kernel.instances.fields.read";
+pub const RECORDS_WRITE_CAPABILITY: &str = "kernel.instances.fields.write";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceFieldsPatch {
+    pub instance_id: String,
+    pub revision: String,
+    pub fields: InstanceFieldsUpdate,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceFieldsUpdate {
+    pub enable_editor_mode: Option<bool>,
+    pub enable_console: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceFields {
+    pub instance_id: String,
+    pub revision: String,
+    pub enable_editor_mode: bool,
+    pub enable_console: bool,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]

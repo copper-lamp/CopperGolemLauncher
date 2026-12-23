@@ -35,6 +35,7 @@ const MAX_SNAPSHOTS: usize = 4;
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(180);
 const PUBLISH_WORKERS: usize = 16;
 static INSTANCE_IDS: Mutex<()> = Mutex::new(());
+static INSTANCE_RECORD_WRITES: Mutex<()> = Mutex::new(());
 // Bound blocking I/O even if multiple sessions make requests or time out at once.
 static PUBLISH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -92,7 +93,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -102,6 +103,10 @@ impl SessionSources {
             require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
         } else if matches!(method, GAME_STATUS | GAME_STOP) {
             require_capability(caps, method)?;
+        } else if matches!(method, RECORDS_DESCRIBE | RECORDS_READ) {
+            require_capability(caps, RECORDS_READ_CAPABILITY)?;
+        } else if method == RECORDS_PATCH {
+            require_capability(caps, RECORDS_WRITE_CAPABILITY)?;
         } else if method == LOCATION_PATH {
             require_capability(caps, LOCATION_PATH_CAPABILITY)?;
         } else if method == LOCATION_RESOLVE {
@@ -187,6 +192,44 @@ impl SessionSources {
                     let request: InstanceRef = decode(params)?;
                     let (instance, _) = instance_action_target(&state, &request.instance_id)?;
                     encode(list_worlds(&instance)?)
+                }
+                RECORDS_DESCRIBE => {
+                    let _: ListRequest = decode(params)?;
+                    encode(serde_json::json!({"record":"instance", "fields":[
+                        {"name":"enableEditorMode", "type":"boolean", "writable":true, "effectiveOn":["windows"]},
+                        {"name":"enableConsole", "type":"boolean", "writable":true, "effectiveOn":["windows"]}
+                    ]}))
+                }
+                RECORDS_READ => {
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, _) = instance_action_target(&state, &request.instance_id)?;
+                    encode(instance_fields(&instance))
+                }
+                RECORDS_PATCH => {
+                    use crate::modules::home::{HomeModule, VersionMetaUpdate};
+                    let request: InstanceFieldsPatch = decode(params)?;
+                    if request.fields.enable_editor_mode.is_none() && request.fields.enable_console.is_none() {
+                        return Err(arguments());
+                    }
+                    let _guard = INSTANCE_RECORD_WRITES.lock();
+                    let (mut instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    if request.revision != instance_fields(&instance).revision {
+                        return Err(err("revision_conflict", "Instance fields have changed"));
+                    }
+                    let update = VersionMetaUpdate {
+                        enable_editor_mode: request.fields.enable_editor_mode,
+                        enable_console: request.fields.enable_console,
+                        ..Default::default()
+                    };
+                    HomeModule::save_meta(&state, &name, &update)
+                        .map_err(|_| err("host_failure", "Could not save instance fields"))?;
+                    instance.meta = VersionMeta::read(&instance.dir)
+                        .ok_or_else(|| err("host_failure", "Could not read saved instance fields"))?;
+                    let fields = instance_fields(&instance);
+                    state.events().publish("instances.fields.changed", serde_json::json!({
+                        "instanceId": &fields.instance_id, "revision": &fields.revision
+                    }));
+                    encode(fields)
                 }
                 LOCATION_PATH => resolve_location_path(&state, decode(params)?),
                 LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
@@ -458,6 +501,14 @@ fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -
     let path = path.into_os_string().into_string()
         .map_err(|_| err("location_unavailable", "The launcher location cannot be represented as text"))?;
     encode(LocationPathResponse { path })
+}
+
+fn instance_fields(instance: &ManagedInstance) -> InstanceFields {
+    let instance_id = instance.info.id.clone();
+    let enable_editor_mode = instance.meta.enable_editor_mode;
+    let enable_console = instance.meta.enable_console;
+    let revision = format!("instance-flags-v1:{}:{}:{}", instance_id, u8::from(enable_editor_mode), u8::from(enable_console));
+    InstanceFields { instance_id, revision, enable_editor_mode, enable_console }
 }
 
 fn world_folder(folder: &str) -> bool {
