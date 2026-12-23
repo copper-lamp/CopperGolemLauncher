@@ -119,7 +119,7 @@ watch(panelOpen, (open) => {
   if(open) releaseModal=acquireModal('update',10);
   else {releaseFocus?.();releaseFocus=undefined;releaseModal?.();releaseModal=undefined;}
 },{immediate:true});
-watch(()=>panelOpen.value&&activeModalId.value==='update',async active=>{releaseFocus?.();releaseFocus=undefined;if(active){await nextTick();releaseFocus=guardModalFocus('update',()=>panel.value,closePanel);}});
+watch(()=>panelOpen.value&&activeModalId.value==='update',async active=>{releaseFocus?.();releaseFocus=undefined;if(active){await nextTick();if(panelOpen.value&&activeModalId.value==='update')releaseFocus=guardModalFocus('update',()=>panel.value,closePanel);}},{immediate:true});
 onUnmounted(()=>{releaseFocus?.();releaseModal?.();});
 
 async function onCheck() {
