@@ -92,7 +92,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -100,6 +100,8 @@ impl SessionSources {
             require_capability(caps, SELECT_CAPABILITY)?;
         } else if method == GAME_LAUNCH {
             require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
+        } else if matches!(method, GAME_STATUS | GAME_STOP) {
+            require_capability(caps, method)?;
         } else if method == LOCATION_PATH {
             require_capability(caps, LOCATION_PATH_CAPABILITY)?;
         } else if method == LOCATION_RESOLVE {
@@ -141,11 +143,50 @@ impl SessionSources {
                 }
                 GAME_LAUNCH => {
                     let request: LaunchInstanceRequest = decode(params)?;
-                    let (_, name) = instance_action_target(&state, &request.instance_id)?;
-                    let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(&state);
-                    crate::modules::home::launch::launch_game(&ctx, &name, true)
+                    use crate::modules::home::launch::{launch_game_with_quick_play, LaunchCtx, QuickPlayTarget};
+                    let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    let target = match request.quick_play {
+                        None => None,
+                        Some(QuickPlay::World { folder }) => {
+                            let root = worlds_root(&instance).ok_or_else(world_not_found)?;
+                            if !world_folder(&folder) || tree_directory(&instance.dir, &root.join(&folder)).is_err() {
+                                return Err(world_not_found());
+                            }
+                            Some(QuickPlayTarget::Singleplayer(folder))
+                        }
+                        Some(QuickPlay::Server { address, port }) => {
+                            let target = crate::platform::launch::quick_play::quick_play_server_target(&address, port)
+                                .map_err(|_| arguments())?;
+                            Some(QuickPlayTarget::Multiplayer(target))
+                        }
+                    };
+                    let ctx = LaunchCtx::from_kernel(&state);
+                    launch_game_with_quick_play(&ctx, &name, true, target)
                         .map_err(|_| err("game_launch_failed", "The platform could not start the instance"))?;
                     encode(LaunchInstanceResponse { instance_id: request.instance_id, accepted: true })
+                }
+                GAME_STATUS | GAME_STOP => {
+                    if !cfg!(target_os = "windows") {
+                        return Err(err("platform_unsupported", "Game process controls are not available on this platform"));
+                    }
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    if instance.meta.android.is_some() || instance.meta.is_uwp() {
+                        return Err(err("platform_unsupported", "Game process controls require a desktop GDK instance"));
+                    }
+                    use crate::modules::home::HomeModule;
+                    if method == GAME_STATUS {
+                        encode(serde_json::json!({"running": HomeModule::game_running(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not query game status"))?}))
+                    } else {
+                        encode(serde_json::json!({"stopped": HomeModule::kill_game(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not stop game"))?}))
+                    }
+                }
+                WORLDS_LIST => {
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, _) = instance_action_target(&state, &request.instance_id)?;
+                    encode(list_worlds(&instance)?)
                 }
                 LOCATION_PATH => resolve_location_path(&state, decode(params)?),
                 LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
@@ -417,6 +458,42 @@ fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -
     let path = path.into_os_string().into_string()
         .map_err(|_| err("location_unavailable", "The launcher location cannot be represented as text"))?;
     encode(LocationPathResponse { path })
+}
+
+fn world_folder(folder: &str) -> bool {
+    !folder.is_empty() && folder.len() <= 255 && folder.trim() == folder && !folder.starts_with('.')
+        && !folder.contains(['/', '\\', ':']) && !folder.chars().any(char::is_control)
+}
+
+fn world_not_found() -> NativeError { err("world_not_found", "The requested world directory is unavailable") }
+
+fn worlds_root(instance: &ManagedInstance) -> Option<PathBuf> {
+    isolate::first_player_worlds_dir(&isolate::content_roots_existing(&instance.dir, &instance.meta))
+}
+
+fn list_worlds(instance: &ManagedInstance) -> Result<Vec<WorldEntry>, NativeError> {
+    let Some(root) = worlds_root(instance) else { return Ok(Vec::new()); };
+    let entries = tree_directory(&instance.dir, &root).map_err(|_| world_not_found())?;
+    let mut worlds = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index >= INVENTORY_LIMIT { return Err(inventory_limit()); }
+        let entry = entry.map_err(|_| scan_error())?;
+        let Some(folder) = entry.file_name().into_string().ok().filter(|folder| world_folder(folder)) else { continue; };
+        if !entry.file_type().map_err(|_| scan_error())?.is_dir()
+            || tree_directory(&instance.dir, &entry.path()).is_err() { continue; }
+        let path = entry.path();
+        let name = open_scoped(&instance.dir, &path.join("levelname.txt")).ok().and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(1024).read_to_end(&mut bytes).ok()?;
+            let name = String::from_utf8_lossy(&bytes).trim().to_owned();
+            (!name.is_empty()).then_some(name)
+        });
+        if name.is_none() && open_scoped(&instance.dir, &path.join("level.dat")).is_err() { continue; }
+        worlds.push(WorldEntry { name: name.unwrap_or_else(|| folder.clone()), folder });
+        if worlds.len() > 512 { return Err(inventory_limit()); }
+    }
+    worlds.sort_by(|a, b| a.folder.cmp(&b.folder));
+    Ok(worlds)
 }
 
 fn instance_action_target(kernel: &KernelContext, id: &str) -> Result<(ManagedInstance, String), NativeError> {

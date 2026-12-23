@@ -12,6 +12,24 @@ pub const SELECT: &str = "instances.select";
 pub const SELECT_CAPABILITY: &str = "instances.selection.write";
 pub const GAME_LAUNCH: &str = "game.launch";
 pub const GAME_LAUNCH_CAPABILITY: &str = "game.launch";
+pub const GAME_STATUS: &str = "game.status";
+pub const GAME_STOP: &str = "game.stop";
+pub const WORLDS_LIST: &str = "worlds.list";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum QuickPlay {
+    World { folder: String },
+    Server { address: String, port: u16 },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceRef { pub instance_id: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldEntry { pub folder: String, pub name: String }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -19,7 +37,10 @@ pub struct SelectInstanceRequest { pub instance_id: Option<String> }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LaunchInstanceRequest { pub instance_id: String }
+pub struct LaunchInstanceRequest {
+    pub instance_id: String,
+    pub quick_play: Option<QuickPlay>,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
