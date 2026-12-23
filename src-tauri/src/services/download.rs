@@ -203,6 +203,20 @@ impl DownloadService {
         })
     }
 
+    /// Return a completed, still-available payload owned by a native session.
+    pub(crate) fn completed_extension_payload(&self, owner: &str, id: u64) -> Result<PathBuf, KernelError> {
+        let row = self.history_row(id)?.filter(|row| row.extension_owner.as_deref() == Some(owner))
+            .ok_or_else(|| task_not_found(id))?;
+        if row.status != DownloadStatus::Done {
+            return Err(KernelError::InvalidArgument("extension download has not completed".into()));
+        }
+        let root = self.paths.data_dir().canonicalize()?;
+        let path = PathBuf::from(row.dest);
+        validate_extension_destination(&root, owner, &path)?;
+        if !path.is_file() { return Err(task_not_found(id)); }
+        Ok(path)
+    }
+
     /// SDK controls accept only task IDs owned by the host-bound caller.
     pub(crate) fn control_extension_task(
         &self, owner: &str, id: u64, action: copper_native_module_protocol::downloads::Control,

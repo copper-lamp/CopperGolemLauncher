@@ -580,6 +580,10 @@ fn list_worlds(instance: &ManagedInstance) -> Result<Vec<WorldEntry>, NativeErro
     Ok(worlds)
 }
 
+pub(super) fn managed_instance_name(kernel: &KernelContext, id: &str) -> Result<String, NativeError> {
+    instance_action_target(kernel, id).map(|(_, name)| name)
+}
+
 fn instance_action_target(kernel: &KernelContext, id: &str) -> Result<(ManagedInstance, String), NativeError> {
     if !valid_id(id) { return Err(arguments()); }
     let instance = managed_instance_for_publish(&kernel.versions_root(), id, Instant::now() + Duration::from_secs(3))?;

@@ -2,6 +2,22 @@
 use serde::{Deserialize, Serialize};
 
 pub const GET: &str = "downloads.get";
+pub const INSTALL_CONTENT: &str = "content.installDownload";
+pub const INSTALL_CONTENT_CAPABILITY: &str = "content.install";
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportKind { Pack, Addon, World, WorldTemplate }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallDownloadRequest {
+    pub instance_id: String,
+    pub task_id: String,
+    pub kind: ImportKind,
+    #[serde(default)]
+    pub replace: bool,
+}
 pub const PAUSE: &str = "downloads.pause";
 pub const CANCEL: &str = "downloads.cancel";
 pub const RESUME: &str = "downloads.resume";

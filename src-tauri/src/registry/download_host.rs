@@ -81,9 +81,43 @@ pub(super) async fn submit(
 fn parse_task_id(params: Value) -> Result<u64, NativeError> {
     let invalid = || NativeError::new("invalid_arguments", "Expected a valid download task ID");
     let request: GetRequest = serde_json::from_value(params).map_err(|_| invalid())?;
-    let id = request.task_id.parse::<u64>().map_err(|_| invalid())?;
-    if id == 0 || id > i64::MAX as u64 || id.to_string() != request.task_id { return Err(invalid()); }
-    Ok(id)
+    task_id(&request.task_id).ok_or_else(invalid)
+}
+
+fn task_id(raw: &str) -> Option<u64> {
+    let id = raw.parse::<u64>().ok()?;
+    (id > 0 && id <= i64::MAX as u64 && id.to_string() == raw).then_some(id)
+}
+
+pub(super) async fn install_content(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+    use copper_native_module_protocol::downloads::{ImportKind, InstallDownloadRequest, INSTALL_CONTENT_CAPABILITY};
+    require_capability(caps, INSTALL_CONTENT_CAPABILITY)?;
+    let request: InstallDownloadRequest = serde_json::from_value(params)
+        .map_err(|_| NativeError::new("invalid_arguments", "Invalid content installation request"))?;
+    let id = task_id(&request.task_id).ok_or_else(|| NativeError::new("invalid_arguments", "Expected a valid download task ID"))?;
+    let kernel = app.state::<KernelContext>().inner().clone();
+    let owner = owner.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use crate::modules::content_download::install_target::{install_confirmed, ExtKind};
+        let archive = kernel.download().completed_extension_payload(&owner, id)
+            .map_err(|_| NativeError::new("download_unavailable", "Completed extension download is unavailable"))?;
+        let name = super::instance_source::managed_instance_name(&kernel, &request.instance_id)?;
+        let roots = crate::services::instance_access::content_roots_for_write(&kernel.versions_root(), &name)
+            .map_err(|_| NativeError::new("instance_unavailable", "Instance content storage is not writable"))?;
+        let kind = match request.kind {
+            ImportKind::Pack => ExtKind::Pack,
+            ImportKind::Addon => ExtKind::Addon,
+            ImportKind::World => ExtKind::World,
+            ImportKind::WorldTemplate => ExtKind::Template,
+        };
+        install_confirmed(&archive, kind, &roots, &format!("download-{id}"), request.replace, None)
+            .map_err(|error| match error {
+                crate::error::KernelError::Conflict(_) => NativeError::new("content_conflict", "Installed content already exists"),
+                _ => NativeError::new("content_install_failed", "Could not install downloaded content"),
+            })?;
+        kernel.events().publish("imports.completed", serde_json::json!({ "instanceId": &request.instance_id, "kind": &request.kind }));
+        Ok(serde_json::json!({ "instanceId": request.instance_id }))
+    }).await.map_err(|_| NativeError::new("host_failure", "Content installation did not finish"))?
 }
 
 pub(super) async fn control(

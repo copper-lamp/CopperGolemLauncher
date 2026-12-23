@@ -301,6 +301,8 @@ impl Session {
                                     sources.dispatch(app, &caps, &method, params).await
                                 } else if crate::registry::core_services_host::is_method(&method) {
                                     crate::registry::core_services_host::dispatch(&app, &module_id, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::downloads::INSTALL_CONTENT {
+                                    crate::registry::download_host::install_content(&app, &module_id, &caps, params).await
                                 } else if method == copper_native_module_protocol::downloads::SUBMIT {
                                     crate::registry::download_host::submit(&app, &module_id, &caps, &data, params).await
                                 } else if let Some(action) = copper_native_module_protocol::downloads::Control::from_method(&method) {
