@@ -100,7 +100,9 @@ pub fn modules_set_enabled(
         if !enabled {
             // Prevent any new activation before waiting for the existing session.
             crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-            native.retire_blocking(&id);
+            native.retire_checked(&id).map_err(|error| {
+                into_command_error(KernelError::Module(error.to_string()))
+            })?;
             kernel.modules().mark_native_stopped(&id);
         } else {
             // A backend already mapped into this process can never be replaced.
@@ -407,7 +409,9 @@ pub fn modules_uninstall(
 
     if is_native {
         crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-        native.retire_blocking(&id);
+        native.retire_checked(&id).map_err(|error| {
+            into_command_error(KernelError::Module(error.to_string()))
+        })?;
         kernel.modules().mark_native_stopped(&id);
         kernel.sandbox().revoke(&id);
         crate::registry::native_install::uninstall(kernel, &id).map_err(into_command_error)?;

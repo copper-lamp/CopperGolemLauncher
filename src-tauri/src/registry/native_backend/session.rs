@@ -26,13 +26,15 @@ struct SlotState {
 }
 
 impl ModuleSlot {
-    pub(super) fn retire(&self) {
+    pub(super) fn retire(&self) -> Result<(), NativeError> {
         let session = {
             let mut state = self.state.lock();
             state.retired = true;
-            state.session.take()
+            state.session.clone()
         };
-        if let Some(session) = session { session.shutdown(); }
+        if let Some(session) = session { session.shutdown_checked()?; }
+        self.state.lock().session = None;
+        Ok(())
     }
 
     pub(super) async fn ready(self: &Arc<Self>, app: &AppHandle, id: &str, manifest: &Arc<ModuleManifest>) -> Result<Arc<Session>, NativeError> {
@@ -348,6 +350,12 @@ impl Session {
     }
 
     fn shutdown(&self) {
+        if let Err(error) = self.shutdown_checked() {
+            log::warn!("Native backend {} retirement: {:?}", self.module_id, error);
+        }
+    }
+
+    fn shutdown_checked(&self) -> Result<(), NativeError> {
         if self.running() {
             let _ = self.send(&WireMessage::Shutdown { session: self.identity.clone() });
             self.mark_stopped(NativeError::inactive());
@@ -355,9 +363,12 @@ impl Session {
         }
         self.backend.terminate();
         match self.backend.confirm_termination(KILL_GRACE) {
-            Some(Ok(false)) => log::warn!("Native backend process-tree exit was not confirmed before the deadline"),
-            Some(Err(error)) => log::warn!("Could not confirm native backend process-tree exit: {error}"),
-            Some(Ok(true)) | None => {}
+            Some(Ok(false)) => Err(NativeError::new("retirement_unconfirmed", "Native backend process-tree exit was not confirmed before the deadline")),
+            Some(Err(error)) => {
+                log::warn!("Could not confirm native backend process-tree exit: {error}");
+                Err(NativeError::new("retirement_unconfirmed", "Could not query native backend process-tree exit"))
+            }
+            Some(Ok(true)) | None => Ok(()),
         }
     }
 }

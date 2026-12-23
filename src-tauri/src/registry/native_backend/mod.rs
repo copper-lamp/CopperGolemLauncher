@@ -234,9 +234,14 @@ impl NativeBackends {
         }
     }
 
-    // Takes the slot out under the same lock as activation/request reservation.
-    // A waiter with an old slot cannot start a process after retirement.
     pub(crate) fn retire_blocking(&self, id: &str) {
+        if let Err(error) = self.retire_checked(id) {
+            log::warn!("Native backend {id} retirement: {error:?}");
+        }
+    }
+
+    // Keep an unconfirmed slot sealed and available for another retirement attempt.
+    pub(crate) fn retire_checked(&self, id: &str) -> Result<(), NativeError> {
         let mut ctrl = self.control.lock();
         ctrl.activations.retain(|_, entry| {
             if entry.module_id != id { return true; }
@@ -248,7 +253,11 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        if let Some(slot) = ctrl.sessions.remove(id) { slot.retire(); }
+        if let Some(slot) = ctrl.sessions.get(id) {
+            slot.retire()?;
+            ctrl.sessions.remove(id);
+        }
+        Ok(())
     }
 
     pub(crate) fn shutdown(&self) {
@@ -261,7 +270,11 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        for (_, slot) in ctrl.sessions.drain() { slot.retire(); }
+        for (id, slot) in ctrl.sessions.drain() {
+            if let Err(error) = slot.retire() {
+                log::warn!("Native backend {id} retirement: {error:?}");
+            }
+        }
     }
 }
 
