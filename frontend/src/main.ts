@@ -226,14 +226,16 @@ void (async () => {
   endStep("addons");
 })().catch(addonError).finally(() => window.clearTimeout(addonTimer));
 
-// 更新及下载反馈保留启动诊断，但不参与首页就绪判定。
+const bridgeReady = probeBridge();
+
+// 内核探活、更新及下载反馈保留启动诊断，但不参与首页就绪判定。
+void probeKernel();
 void withTimeout("update", "boot.error.step.update", initUpdate);
 void withTimeout("download-feedback", "boot.error.step.downloads", initDownloadFeedback);
 
 // 2) 首页所需内核能力并行装配：每项独立超时和降级。
 void Promise.all([
-  probeBridge(),
-  probeKernel(),
+  bridgeReady,
   withTimeout("theme", "boot.error.step.theme", initTheme),
   withTimeout("i18n", "boot.error.step.i18n", initI18n),
   withTimeout("platform", "boot.error.step.platform", async () => {
