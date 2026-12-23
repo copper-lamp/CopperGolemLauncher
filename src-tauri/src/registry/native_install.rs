@@ -560,7 +560,7 @@ pub(crate) fn set_enabled(kernel: &KernelContext, id: &str, enabled: bool, diges
 
 /// Stage and publish a verified native package, retaining the previous version
 /// until the supervisor confirms a successful activation of this exact digest.
-pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleManifest, digest: String, executable_pin: Option<&str>, source: Source, retire: Option<&dyn Fn(&str)>) -> Result<(), KernelError> {
+pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleManifest, digest: String, executable_pin: Option<&str>, source: Source, retire: Option<&dyn Fn(&str) -> Result<(), KernelError>>) -> Result<(), KernelError> {
     let guard = JOURNAL.lock();
     let id = &manifest.id;
     let slot = pin_staging(staging, manifest, digest, executable_pin.ok_or_else(|| failure("archive validation did not pin the executable"))?, source)?;
@@ -600,8 +600,14 @@ pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleM
     // Transition receipts are not loadable; release the journal while the
     // supervisor reaps so an in-flight handshake can observe that transition.
     drop(guard);
-    if let Some(retire) = retire { retire(id); }
+    let retirement = retire.map_or(Ok(()), |retire| retire(id));
     let _guard = JOURNAL.lock();
+    if let Err(error) = retirement {
+        if let Err(restore_error) = recover_one(kernel, &paths, id, false) {
+            return Err(failure(format!("could not retire previous backend: {error}; recovery is pending: {restore_error}")));
+        }
+        return Err(error);
+    }
     let publish = (|| {
         if previous.is_some() { paths.move_slot(&paths.target, &paths.previous())?; }
         paths.move_slot(&paths.staged(), &paths.target)?;

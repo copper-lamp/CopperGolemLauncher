@@ -376,7 +376,7 @@ pub(crate) fn install_confirmed_package(
     archive: &Path,
     digest: &str,
     replace: bool,
-    retire: &dyn Fn(&str),
+    retire: &dyn Fn(&str) -> Result<(), KernelError>,
 ) -> Result<InstallOutcome, KernelError> {
     let modules_dir = kernel.paths().modules_dir();
     install_local(archive, modules_dir, Some(digest), |staging, manifest, digest, pin| {
@@ -418,7 +418,9 @@ pub(crate) fn install_development_package(
         }
         if manifest.is_native() {
             validate_replacement(kernel, id, true)?;
-            native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(&|id| native.retire_blocking(id)))?;
+            native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(&|id| {
+                native.retire_checked(id).map_err(|error| KernelError::Module(error.to_string()))
+            }))?;
             detach_replaced_registration(kernel, id);
         } else {
             validate_legacy_replacement(kernel, id)?;
