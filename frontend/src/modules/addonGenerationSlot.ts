@@ -14,7 +14,9 @@ export interface AddonGeneration<T> {
 
 type PreparePart = (signal: AbortSignal) => AddonGenerationPart;
 
-export function createAddonGenerationSlot<T>() {
+export function createAddonGenerationSlot<T>(
+  onActiveChanged?: (generation: AddonGeneration<T> | undefined) => void,
+) {
   type Entry = AddonGeneration<T> & { parts: AddonGenerationPart[]; detach: (() => void)[] };
   let active: Entry | undefined;
   let operation: { abort: AbortController; done: Promise<void> } | undefined;
@@ -22,6 +24,15 @@ export function createAddonGenerationSlot<T>() {
   const pendingCleanup = new Set<AddonGenerationPart>();
 
   const cleanupFlights = new Map<AddonGenerationPart, Promise<void>>();
+
+  function notifyActiveChanged(): void {
+    try {
+      onActiveChanged?.(active && { token: active.token, contributions: active.contributions });
+    } catch (error) {
+      // A consumer cannot interrupt fencing or prevent resource cleanup.
+      console.error("[addons] active generation notification failed", error);
+    }
+  }
 
   function detach(entry: Entry): void {
     for (const remove of entry.detach.splice(0)) remove();
@@ -64,6 +75,7 @@ export function createAddonGenerationSlot<T>() {
               void reclaim(candidate.parts).then(errors => {
                 if (errors.length) console.warn("[addons] crashed generation cleanup incomplete", errors);
               });
+              notifyActiveChanged();
             };
             stopped.addEventListener("abort", fail, { once: true });
             candidate.detach.push(() => stopped.removeEventListener("abort", fail));
@@ -94,7 +106,9 @@ export function createAddonGenerationSlot<T>() {
       const previous = active;
       active = candidate;
       if (previous) detach(previous);
-      return { generation: candidate.token, cleanupErrors: await reclaim(previous?.parts ?? []) };
+      const cleanup = reclaim(previous?.parts ?? []);
+      notifyActiveChanged();
+      return { generation: candidate.token, cleanupErrors: await cleanup };
     }).finally(() => { operation = undefined; });
     operation = { abort, done: result.then(() => {}, () => {}) };
     return result;
@@ -113,6 +127,7 @@ export function createAddonGenerationSlot<T>() {
       if (errors.length) throw new AggregateError(errors, "Addon unload is incomplete");
     }).finally(() => { unloading = undefined; });
     current?.abort.abort();
+    if (previous) notifyActiveChanged();
     return unloading;
   }
 

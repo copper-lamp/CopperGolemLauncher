@@ -165,3 +165,22 @@ test("a retired generation cannot revoke its replacement with a late stop signal
   assert.equal(slot.accepts(generation), true);
   await slot.unload();
 });
+
+test("reports publication and withdrawal without exposing a failed candidate", async () => {
+  const seen = [];
+  const tokens = [];
+  const slot = createAddonGenerationSlot(next => {
+    tokens.push([slot.active?.token, next?.token]);
+    seen.push(next?.contributions);
+  });
+  const stopped = new AbortController();
+  await slot.replace("old", readyPart, readyPart);
+  await assert.rejects(slot.replace("bad", readyPart, () => { throw new Error("bad candidate"); }), /bad candidate/);
+  await slot.replace("new", () => ({ ...readyPart(), stopped: stopped.signal }), readyPart);
+  stopped.abort();
+  await slot.unload();
+  await slot.replace("final", readyPart, readyPart);
+  await slot.unload();
+  assert.deepEqual(seen, ["old", "new", undefined, "final", undefined]);
+  for (const [active, notified] of tokens) assert.equal(active, notified);
+});
