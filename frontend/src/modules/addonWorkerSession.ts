@@ -2,6 +2,8 @@
 export interface AddonWorkerSession {
   /** The Worker sends { type: "ready" } only after its initialization completes. */
   readonly ready: Promise<void>;
+  /** Aborted when the Worker terminates, even after it has reported ready. */
+  readonly stopped: AbortSignal;
   /** Idempotent; rejects a pending handshake and terminates execution. */
   dispose(): void;
 }
@@ -16,7 +18,7 @@ export function startAddonWorkerSession(
   }
   signal?.throwIfAborted();
   const worker = createWorker();
-  let disposed = false;
+  const stopped = new AbortController();
   let timer: ReturnType<typeof setTimeout>;
   let resolveReady!: () => void;
   let rejectReady!: (reason: Error) => void;
@@ -26,8 +28,7 @@ export function startAddonWorkerSession(
   });
 
   function stop(reason: Error): void {
-    if (disposed) return;
-    disposed = true;
+    if (stopped.signal.aborted) return;
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
     worker.removeEventListener("message", onMessage);
@@ -35,6 +36,7 @@ export function startAddonWorkerSession(
     worker.removeEventListener("error", onFailure);
     worker.terminate();
     rejectReady(reason);
+    stopped.abort(reason);
   }
   function onAbort(): void {
     stop(new DOMException("Addon Worker cancelled", "AbortError"));
@@ -55,5 +57,5 @@ export function startAddonWorkerSession(
   worker.addEventListener("error", onFailure);
   signal?.addEventListener("abort", onAbort, { once: true });
   if (signal?.aborted) onAbort();
-  return { ready, dispose: onAbort };
+  return { ready, stopped: stopped.signal, dispose: onAbort };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAddonGenerationSlot } from "../src/modules/addonGenerationSlot.ts";
+import { startAddonWorkerSession } from "../src/modules/addonWorkerSession.ts";
 
 const readyPart = () => ({ ready: Promise.resolve(), dispose() {} });
 
@@ -93,4 +94,30 @@ test("unload waits for active resource disposal after withdrawing contributions"
   cleanup.resolve();
   await unloading;
   assert.equal(finished, true);
+});
+
+test("a Worker that fails after ready cannot replace the healthy generation", async () => {
+  const slot = createAddonGenerationSlot();
+  const old = await slot.replace("healthy", readyPart, readyPart);
+  const started = Promise.withResolvers();
+  const backend = Promise.withResolvers();
+  let terminated = 0;
+  let reclaimed = 0;
+  const worker = new EventTarget();
+  worker.terminate = () => { terminated++; };
+  const candidate = slot.replace("candidate", signal => {
+    const session = startAddonWorkerSession(() => worker, 1000, signal);
+    started.resolve(session);
+    return session;
+  }, () => ({ ready: backend.promise, dispose() { reclaimed++; } }));
+  const failed = assert.rejects(candidate, /Addon Worker failed/);
+  const session = await started.promise;
+  worker.dispatchEvent(new MessageEvent("message", { data: { type: "ready" } }));
+  await session.ready;
+  worker.dispatchEvent(new Event("error"));
+  await failed;
+  backend.resolve();
+  assert.equal(slot.accepts(old.generation), true);
+  assert.equal(terminated, 1);
+  assert.equal(reclaimed, 1);
 });
