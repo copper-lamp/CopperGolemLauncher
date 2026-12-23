@@ -45,6 +45,7 @@ macro_rules! hosted_backends {
 
 hosted_backends! {
     mod session;
+    mod providers;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +80,7 @@ struct Control {
     stopped: bool,
     retiring: HashSet<String>,
     activations: HashMap<String, Activation>,
+    provider_edges: HashMap<(String, String), usize>,
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(target_os = "linux", target_arch = "x86_64"),

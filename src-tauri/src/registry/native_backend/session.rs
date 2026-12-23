@@ -299,6 +299,8 @@ impl Session {
                             tasks.spawn(async move {
                                 let result = if crate::registry::instance_source::is_method(&method) {
                                     sources.dispatch(app, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::providers::CALL {
+                                    super::providers::call(&app, &module_id, &caps, params).await
                                 } else if crate::registry::core_services_host::is_method(&method) {
                                     crate::registry::core_services_host::dispatch(&app, &module_id, &caps, &method, params).await
                                 } else if method == copper_native_module_protocol::downloads::INSTALL_CONTENT {
@@ -337,7 +339,11 @@ impl Session {
         }
     }
 
-    pub(super) async fn request(&self, method: &str, params: Value, deadline: Instant, mut cancellation: watch::Receiver<bool>) -> Result<Value, NativeError> {
+    pub(super) async fn request(&self, method: &str, params: Value, deadline: Instant, cancellation: watch::Receiver<bool>) -> Result<Value, NativeError> {
+        self.request_with_timeout_policy(method, params, deadline, cancellation, true).await
+    }
+
+    pub(super) async fn request_with_timeout_policy(&self, method: &str, params: Value, deadline: Instant, mut cancellation: watch::Receiver<bool>, retire_on_timeout: bool) -> Result<Value, NativeError> {
         if *cancellation.borrow() { return Err(NativeError::cancelled()); }
         if Instant::now() >= deadline { return Err(NativeError::new("timeout", "Native module request expired before dispatch")); }
         let id = uuid::Uuid::new_v4().to_string();
@@ -358,7 +364,7 @@ impl Session {
             _ = time::sleep_until(deadline) => {
                 // Request code may have already executed. Terminate a non-responding generation so a retry can start fresh.
                 let error = NativeError::new("timeout", "Native request timed out; execution result is unknown");
-                self.fail(error.clone());
+                if retire_on_timeout { self.fail(error.clone()); }
                 Err(error)
             }
         }

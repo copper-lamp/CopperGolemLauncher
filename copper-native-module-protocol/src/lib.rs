@@ -3,6 +3,7 @@ pub mod core_services;
 pub mod downloads;
 pub mod inprocess;
 pub mod instance_source;
+pub mod providers;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
