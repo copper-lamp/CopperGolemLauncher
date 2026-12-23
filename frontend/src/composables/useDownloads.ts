@@ -225,34 +225,38 @@ export async function initDownloads(): Promise<void> {
   if (initialized.value) return;
   initialized.value = true;
   const buffered = new Map<number, DownloadTask>();
+  const pendingPacks = new Map<number, InstallJob>();
+  const pendingLoaders = new Map<number, LoaderJob>();
   let loading = true;
   const receive = (task: DownloadTask) => {
     if (loading) buffered.set(task.id, task);
     else upsert(task);
   };
-  await Promise.all([
+  const listeners = await Promise.allSettled([
     onDownload("created", receive), onDownload("progress", receive), onDownload("status", receive),
-  ]);
-  try { coreTasks.value = await downloadTasks(); } catch { /* retain event state */ }
-  try {
-    await listen<ModuleMarketJob>("module-market-install-job", ({ payload }) => {
+    listen<ModuleMarketJob>("module-market-install-job", ({ payload }) => {
       marketRevision++;
       marketJobs.value = [...marketJobs.value.filter(job => job.id !== payload.id), payload];
-    });
-  } catch { /* The next refresh can recover the snapshot. */ }
-  await refreshJobs();
-  try {
-    await listen<InstallJob>("bepack-job", (event) => upsertJob(event.payload));
-  } catch {
-    // 事件订阅失败时仍可由 refreshJobs 拉取。
-  }
-  try {
-    await listen<LoaderJob>("loader-job", (event) => upsertLoaderJob(event.payload));
-  } catch {
-    // 事件订阅失败时仍可由 refreshJobs 拉取。
-  }
+    }),
+    listen<InstallJob>("bepack-job", ({ payload }) => {
+      if (loading) pendingPacks.set(payload.id, payload);
+      upsertJob(payload);
+    }),
+    listen<LoaderJob>("loader-job", ({ payload }) => {
+      if (loading) pendingLoaders.set(payload.id, payload);
+      upsertLoaderJob(payload);
+    }),
+  ]);
+  await Promise.all([
+    downloadTasks().then(tasks => { coreTasks.value = tasks; }).catch(() => { /* retain event state */ }),
+    refreshJobs(),
+  ]);
   loading = false;
   for (const task of buffered.values()) upsert(task);
+  for (const job of pendingPacks.values()) upsertJob(job);
+  for (const job of pendingLoaders.values()) upsertLoaderJob(job);
+  const failures = listeners.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (failures.length) throw new AggregateError(failures, "Download task subscriptions incomplete");
 }
 
 /** 独立读取设置，不参与任务或首页就绪。 */

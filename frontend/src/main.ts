@@ -199,15 +199,17 @@ if (await isStorageRecoveryStartup()) {
   initLocalI18n();
   logBoot("info", "Android storage recovery owns this startup");
 } else {
-// Addons load after the core is visible; pending ESM is observed, never cancelled.
-beginStep("addons", "boot.error.step.addons");
-const addonTimer = window.setTimeout(() => logBoot("warn", "Add-on frontends are still loading"), 3000);
+// Legacy SDK contributions still register at startup, after the shell is released.
+let releaseAddons!: () => void;
+const shellReleased = new Promise<void>(resolve => { releaseAddons = resolve; });
 const addonError = (error: unknown) => {
   failStep("addons", error);
   logBoot("warn", "Addon frontend bootstrap failed: " + String(error));
   forward("addon frontend bootstrap failed: " + String(error));
 };
 void (async () => {
+  await shellReleased;
+  beginStep("addons", "boot.error.step.addons");
   let devError: unknown;
   const devModuleId = import.meta.env.DEV
     ? await import("./modules/devAddonRuntime").then(({ startDevAddon }) => startDevAddon(router, (error) => {
@@ -224,7 +226,7 @@ void (async () => {
   const failures = reports.filter((report) => !report.loaded);
   if (failures.length) throw new Error(failures.map((report) => report.id + ": " + report.error).join("; "));
   endStep("addons");
-})().catch(addonError).finally(() => window.clearTimeout(addonTimer));
+})().catch(addonError);
 
 const bridgeReady = probeBridge();
 
@@ -233,6 +235,10 @@ void probeKernel();
 void withTimeout("update", "boot.error.step.update", initUpdate);
 void withTimeout("download-feedback", "boot.error.step.downloads", initDownloadFeedback);
 void withTimeout("download-concurrency", "boot.error.step.downloads", initDownloadConcurrency);
+
+// 账号和下载状态继续订阅，但不阻塞首页。
+void withTimeout("downloads", "boot.error.step.downloads", initDownloads);
+void withTimeout("account", "boot.error.step.account", initAccount);
 
 // 2) 首页所需内核能力并行装配：每项独立超时和降级。
 void Promise.all([
@@ -246,8 +252,6 @@ void Promise.all([
     });
   }),
   withTimeout("settings", "boot.error.step.settings", initSettings),
-  withTimeout("downloads", "boot.error.step.downloads", initDownloads),
-  withTimeout("account", "boot.error.step.account", initAccount),
 ]).then(() => {
   logBoot("info", "内核能力装配流程结束");
   markKernelReady();
@@ -255,6 +259,10 @@ void Promise.all([
   // Unexpected orchestration errors still release the UI; individual steps report their own degraded state.
   logBoot("error", `内核能力装配流程异常：${String(error)}`);
   markKernelReady();
+}).finally(() => {
+  if (document.visibilityState !== "visible") { releaseAddons(); return; }
+  const fallback = window.setTimeout(releaseAddons, 100);
+  requestAnimationFrame(() => setTimeout(() => { clearTimeout(fallback); releaseAddons(); }, 0));
 });
 
 // 3) 诊断出口：引导失败 / 超时自动展开面板；`?diag=1` 供用户主动打开。
