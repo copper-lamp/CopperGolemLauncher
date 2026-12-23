@@ -1237,3 +1237,21 @@ async fn finalize(part: &Path, dest: &Path) -> std::io::Result<()> {
         .await
         .map_err(|e| local_io_error("落位下载文件到", dest, e).into_io())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DownloadManager;
+
+    #[tokio::test]
+    async fn http_client_is_initialized_on_first_use_and_shared() {
+        let manager = DownloadManager::new(2, tokio::runtime::Handle::current());
+        let other = manager.clone();
+        assert!(manager.inner.client.get().is_none());
+
+        let (first, second) = tokio::join!(manager.inner.client(), other.inner.client());
+        let first = first.expect("first access should initialize the client");
+        let second = second.expect("second access should reuse the client");
+        assert!(std::ptr::eq(first, second));
+        assert!(std::ptr::eq(first, manager.inner.client.get().unwrap()));
+    }
+}
