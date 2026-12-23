@@ -23,6 +23,8 @@ export interface AddonFrontendDescriptor {
   sdk_version: number | null;
   /** Present only for installed v4 addons with a native backend. */
   nativeBackend?: boolean;
+  /** Install receipt identity; not a runtime token. SDK v1 still uses its existing equality rules. */
+  install_id?: string;
 }
 
 /** 模块提交的登记内容（模块 id 由宿主绑定，模块无权声明）。 */

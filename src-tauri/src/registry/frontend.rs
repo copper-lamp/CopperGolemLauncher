@@ -57,6 +57,9 @@ pub struct AddonFrontendView {
     pub sdk_version: Option<u32>,
     #[serde(rename = "nativeBackend", skip_serializing_if = "Option::is_none")]
     pub native_backend: Option<bool>,
+    /// Installation identity for generation reconciliation, not an activation token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_id: Option<String>,
 }
 
 /// 列举可用的附加模块前端入口（已启用、且磁盘上确实存在入口脚本）。
@@ -98,6 +101,12 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
             .map(|rel| format!("{URL_PREFIX}/{id}/{rel}"))
             .collect();
 
+        let install_id = if manifest.is_native() {
+            super::native_install::install_view(kernel, id).map(|receipt| receipt.approval_id)
+        } else {
+            None
+        };
+
         out.push(AddonFrontendView {
             id: id.to_string(),
             namespace: manifest.i18n_namespace.clone(),
@@ -105,6 +114,7 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
             style_urls,
             sdk_version: manifest.frontend.sdk_version,
             native_backend: manifest.is_native().then_some(true),
+            install_id,
             frontend_events: manifest.events.subscribe.iter().chain(manifest.events.publish.iter()).map(|name| name.replace('.', "-")).collect(),
             extensions: manifest.extensions.clone(),
         });
