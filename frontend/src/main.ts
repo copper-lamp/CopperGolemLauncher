@@ -35,7 +35,6 @@ import { initUpdate } from "./composables/useUpdate";
 import { initAccount } from "./composables/useAccount";
 import { markKernelReady } from "./composables/useKernelReady";
 import { initGameSession } from "./composables/useGameSession";
-import { loadAddonFrontends } from "./modules/addonRuntime";
 import { invoke } from "@tauri-apps/api/core";
 import { checkAndroidStorageStatus, finishAndroidStorageCheckWithoutStatus, isAndroidStorageStartup } from "./composables/useAndroidStorageStatus";
 import {
@@ -218,7 +217,9 @@ void (async () => {
     : undefined;
   // Plain Vite can render the local addon with no kernel. Never simulate IPC.
   const reports = import.meta.env.DEV && !await waitForIpcBridge(900) && !hasTauriInternals()
-    ? [] : await loadAddonFrontends(router, devModuleId);
+    ? []
+    : await import("./modules/addonRuntime").then(({ loadAddonFrontends }) =>
+        loadAddonFrontends(router, devModuleId));
   if (devError !== undefined) throw devError;
   const failures = reports.filter((report) => !report.loaded);
   if (failures.length) throw new Error(failures.map((report) => report.id + ": " + report.error).join("; "));
