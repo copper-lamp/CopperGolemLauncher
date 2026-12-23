@@ -205,7 +205,7 @@ impl DownloadService {
 
     /// SDK controls accept only task IDs owned by the host-bound caller.
     pub(crate) fn control_extension_task(
-        &self, owner: &str, id: u64, cancel: bool,
+        &self, owner: &str, id: u64, action: copper_native_module_protocol::downloads::Control,
     ) -> Result<(), KernelError> {
         let owned = self.db.with_conn(|conn| {
             Ok(conn.query_row(
@@ -215,7 +215,13 @@ impl DownloadService {
             )?)
         })?;
         if !owned { return Err(task_not_found(id)); }
-        if cancel { self.cancel(id) } else { self.pause(id) }
+        use copper_native_module_protocol::downloads::Control;
+        match action {
+            Control::Pause => self.pause(id),
+            Control::Cancel => self.cancel(id),
+            Control::Resume => self.resume(id),
+            Control::Retry => self.retry(id),
+        }
     }
 
     /// 持久化历史行（按创建时间升序）。
@@ -313,7 +319,8 @@ impl DownloadService {
     }
 
     pub fn resume(&self, id: u64) -> Result<(), KernelError> {
-        if self.manager.snapshot(id).is_ok() {
+        if let Ok(task) = self.manager.snapshot(id) {
+            self.validate_active_extension_restart(&task)?;
             return Ok(self.manager.resume(id)?);
         }
         let row = self.history_row(id)?.ok_or_else(|| task_not_found(id))?;
@@ -344,7 +351,8 @@ impl DownloadService {
     }
 
     pub fn retry(&self, id: u64) -> Result<(), KernelError> {
-        if self.manager.snapshot(id).is_ok() {
+        if let Ok(task) = self.manager.snapshot(id) {
+            self.validate_active_extension_restart(&task)?;
             return Ok(self.manager.retry(id)?);
         }
         let row = self.history_row(id)?.ok_or_else(|| task_not_found(id))?;
@@ -489,6 +497,18 @@ impl DownloadService {
         // 复活事件（`download.created`）会 upsert 状态但刻意不碰 options 列，
         // 故此处把「强制开启续传」后的最终参数写回，保证下次复活用的是同一份。
         self.write_options(row.id, &options)?;
+        Ok(())
+    }
+
+    fn validate_active_extension_restart(&self, task: &TaskSnapshot) -> Result<(), KernelError> {
+        if let Some(row) = self.history_row(task.id)? {
+            if let Some(owner) = &row.extension_owner {
+                if task.created_at_ms != row.created_at_ms || task.dest.as_path() != std::path::Path::new(&row.dest) {
+                    return Err(KernelError::InvalidArgument("extension download record does not match active task".into()));
+                }
+                self.validate_extension_restart(owner, &row)?;
+            }
+        }
         Ok(())
     }
 

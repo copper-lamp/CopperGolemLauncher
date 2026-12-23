@@ -87,14 +87,14 @@ fn parse_task_id(params: Value) -> Result<u64, NativeError> {
 }
 
 pub(super) async fn control(
-    app: &AppHandle, owner: &str, caps: &[String], cancel: bool, params: Value,
+    app: &AppHandle, owner: &str, caps: &[String], action: copper_native_module_protocol::downloads::Control, params: Value,
 ) -> Result<Value, NativeError> {
     require_capability(caps, copper_native_module_protocol::downloads::CONTROL_CAPABILITY)?;
     let id = parse_task_id(params)?;
     let kernel = app.state::<KernelContext>().inner().clone();
     let owner = owner.to_owned();
     tokio::task::spawn_blocking(move || {
-        match kernel.download().control_extension_task(&owner, id, cancel) {
+        match kernel.download().control_extension_task(&owner, id, action) {
             Ok(()) => Ok(Value::Null),
             Err(crate::error::KernelError::Download(copper_downloader::DownloadError::TaskNotFound(_))) => {
                 Err(NativeError::new("download_not_found", "Download task is unavailable"))

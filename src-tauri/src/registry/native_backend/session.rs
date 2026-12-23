@@ -301,9 +301,8 @@ impl Session {
                                     sources.dispatch(app, &caps, &method, params).await
                                 } else if method == copper_native_module_protocol::downloads::SUBMIT {
                                     crate::registry::download_host::submit(&app, &module_id, &caps, &data, params).await
-                                } else if matches!(method.as_str(), copper_native_module_protocol::downloads::PAUSE | copper_native_module_protocol::downloads::CANCEL) {
-                                    let cancel = method == copper_native_module_protocol::downloads::CANCEL;
-                                    crate::registry::download_host::control(&app, &module_id, &caps, cancel, params).await
+                                } else if let Some(action) = copper_native_module_protocol::downloads::Control::from_method(&method) {
+                                    crate::registry::download_host::control(&app, &module_id, &caps, action, params).await
                                 } else if method == copper_native_module_protocol::downloads::GET {
                                     crate::registry::download_host::get(&app, &module_id, &caps, params).await
                                 } else if crate::registry::theme_host::is_method(&method) {

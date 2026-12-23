@@ -4,6 +4,33 @@ use serde::{Deserialize, Serialize};
 pub const GET: &str = "downloads.get";
 pub const PAUSE: &str = "downloads.pause";
 pub const CANCEL: &str = "downloads.cancel";
+pub const RESUME: &str = "downloads.resume";
+pub const RETRY: &str = "downloads.retry";
+
+#[derive(Clone, Copy)]
+pub enum Control { Pause, Cancel, Resume, Retry }
+
+impl Control {
+    pub fn from_method(method: &str) -> Option<Self> {
+        match method {
+            PAUSE => Some(Self::Pause),
+            CANCEL => Some(Self::Cancel),
+            RESUME => Some(Self::Resume),
+            RETRY => Some(Self::Retry),
+            _ => None,
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn download_control_routes_only_known_methods() {
+    assert!(matches!(Control::from_method(PAUSE), Some(Control::Pause)));
+    assert!(matches!(Control::from_method(CANCEL), Some(Control::Cancel)));
+    assert!(matches!(Control::from_method(RESUME), Some(Control::Resume)));
+    assert!(matches!(Control::from_method(RETRY), Some(Control::Retry)));
+    assert!(Control::from_method("downloads.remove").is_none());
+}
+
 pub const CONTROL_CAPABILITY: &str = "downloads.own.control";
 pub const SUBMIT: &str = "downloads.submit";
 pub const SUBMIT_CAPABILITY: &str = "downloads.own.submit";
