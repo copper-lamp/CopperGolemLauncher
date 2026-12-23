@@ -2,6 +2,32 @@
 use serde::{Deserialize, Serialize};
 
 pub const GET: &str = "downloads.get";
+pub const SUBMIT: &str = "downloads.submit";
+pub const SUBMIT_CAPABILITY: &str = "downloads.own.submit";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubmitRequest {
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitResponse {
+    pub task_id: String,
+    /// Relative to the native extension's private data directory.
+    pub relative_path: String,
+}
+
+#[cfg(test)]
+#[test]
+fn submit_rejects_caller_destination_and_owner() {
+    for request in [r#"{"url":"https://cdn.modrinth.com/data/file","dest":"elsewhere"}"#, r#"{"url":"https://cdn.modrinth.com/data/file","owner":"other"}"#] {
+        assert!(serde_json::from_str::<SubmitRequest>(request).is_err());
+    }
+    assert!(serde_json::from_str::<SubmitRequest>(r#"{"url":"https://cdn.modrinth.com/data/file"}"#).is_ok());
+}
 pub const READ_CAPABILITY: &str = "downloads.own.read";
 
 #[derive(Debug, Deserialize, Serialize)]

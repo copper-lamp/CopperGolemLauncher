@@ -153,7 +153,7 @@ impl DownloadService {
         if owner.is_empty() || options.internal {
             return Err(KernelError::InvalidArgument("invalid extension download ownership".into()));
         }
-        let mut candidates = self.github_proxy.candidates_for(url).into_iter();
+        let mut candidates = if options.no_redirect { Vec::new() } else { self.github_proxy.candidates_for(url) }.into_iter();
         let primary = candidates.next().unwrap_or_else(|| url.to_owned());
         options.alternate_urls = candidates.collect();
         let encoded = serde_json::to_string(&options)

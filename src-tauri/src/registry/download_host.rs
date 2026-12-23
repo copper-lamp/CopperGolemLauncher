@@ -1,10 +1,63 @@
 //! Native SDK access to downloads owned by the calling extension.
-use copper_native_module_protocol::downloads::{GetRequest, READ_CAPABILITY};
+use copper_native_module_protocol::downloads::{GetRequest, SubmitRequest, SubmitResponse, READ_CAPABILITY, SUBMIT_CAPABILITY};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
 use super::{native_backend::NativeError, native_grants::require_capability};
 use crate::state::KernelContext;
+
+fn approved_url(raw: &str) -> Option<reqwest::Url> {
+    if raw.len() > 4096 { return None; }
+    let url = reqwest::Url::parse(raw).ok()?;
+    (url.scheme() == "https" && url.host_str() == Some("cdn.modrinth.com")
+        && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+        && url.path().starts_with("/data/") && url.query().is_none() && url.fragment().is_none())
+        .then_some(url)
+}
+
+#[cfg(test)]
+#[test]
+fn submit_accepts_only_direct_content_origin() {
+    assert!(approved_url("https://cdn.modrinth.com/data/project/versions/version/file.jar").is_some());
+    for url in [
+        "http://cdn.modrinth.com/data/file",
+        "https://cdn.modrinth.com.example.org/data/file",
+        "https://user@cdn.modrinth.com/data/file",
+        "https://cdn.modrinth.com:8443/data/file",
+        "https://cdn.modrinth.com/data/file?url=other",
+        "https://cdn.modrinth.com/other/file",
+    ] { assert!(approved_url(url).is_none(), "unexpected download origin: {url}"); }
+}
+
+pub(super) async fn submit(
+    app: &AppHandle, owner: &str, caps: &[String], data: &std::path::Path, params: Value,
+) -> Result<Value, NativeError> {
+    require_capability(caps, SUBMIT_CAPABILITY)?;
+    let request: SubmitRequest = serde_json::from_value(params)
+        .map_err(|_| NativeError::new("invalid_arguments", "Invalid download request"))?;
+    let url = approved_url(&request.url)
+        .ok_or_else(|| NativeError::new("download_source_denied", "Only direct Modrinth CDN file URLs are supported"))?;
+    if request.sha256.as_ref().is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(NativeError::new("invalid_arguments", "Invalid SHA-256 digest"));
+    }
+    let kernel = app.state::<KernelContext>().inner().clone();
+    let (owner, data) = (owner.to_owned(), data.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let unavailable = || NativeError::new("data_unavailable", "Cannot allocate private download storage");
+        if data.canonicalize().ok().as_deref() != Some(data.as_path()) { return Err(unavailable()); }
+        let dir = tempfile::Builder::new().prefix("sdk-download-").tempdir_in(&data).map_err(|_| unavailable())?;
+        let name = dir.path().file_name().and_then(|name| name.to_str()).ok_or_else(unavailable)?;
+        let relative_path = format!("{name}/payload");
+        let id = kernel.download().enqueue_extension(&owner, url.as_str(), &dir.path().join("payload"), copper_downloader::DownloadOptions {
+            expected_sha256: request.sha256.map(|hash| hash.to_ascii_lowercase()),
+            no_redirect: true,
+            ..Default::default()
+        }).map_err(|_| NativeError::new("download_submit_failed", "Could not admit extension download"))?;
+        let _ = dir.keep();
+        serde_json::to_value(SubmitResponse { task_id: id.to_string(), relative_path })
+            .map_err(|_| NativeError::new("host_failure", "Could not encode download receipt"))
+    }).await.map_err(|_| NativeError::new("host_failure", "Download admission did not finish"))?
+}
 
 pub(super) async fn get(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
     require_capability(caps, READ_CAPABILITY)?;
