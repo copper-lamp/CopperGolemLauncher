@@ -26,7 +26,7 @@ import { initI18n, initLocalI18n } from "./i18n";
 import { initTheme } from "./theme";
 import { initPlatform } from "./composables/usePlatform";
 import { initSettings } from "./composables/useSettings";
-import { initDownloads } from "./composables/useDownloads";
+import { initDownloadConcurrency, initDownloads } from "./composables/useDownloads";
 import { initDownloadFeedback } from "./composables/useDownloadFeedback";
 import { initNavigationTrail } from "./composables/useNavigationTrail";
 
@@ -232,6 +232,7 @@ const bridgeReady = probeBridge();
 void probeKernel();
 void withTimeout("update", "boot.error.step.update", initUpdate);
 void withTimeout("download-feedback", "boot.error.step.downloads", initDownloadFeedback);
+void withTimeout("download-concurrency", "boot.error.step.downloads", initDownloadConcurrency);
 
 // 2) 首页所需内核能力并行装配：每项独立超时和降级。
 void Promise.all([

@@ -161,6 +161,7 @@ async function refreshJobs(): Promise<void> {
   if (nextLoaderJobs.status === "fulfilled") loaderJobsState.value = nextLoaderJobs.value;
 }
 const concurrency = ref(3);
+let concurrencyRevision = 0;
 const initialized = ref(false);
 
 function upsert(task: DownloadTask) {
@@ -219,7 +220,7 @@ async function refresh(): Promise<void> {
   }
 }
 
-/** 初始化：拉取一次全量快照与并发数，并订阅增量事件。 */
+/** 初始化：拉取任务快照并订阅增量事件。 */
 export async function initDownloads(): Promise<void> {
   if (initialized.value) return;
   initialized.value = true;
@@ -252,11 +253,13 @@ export async function initDownloads(): Promise<void> {
   }
   loading = false;
   for (const task of buffered.values()) upsert(task);
-  try {
-    concurrency.value = await downloadConcurrency();
-  } catch {
-    // 内核未就绪时保留默认值。
-  }
+}
+
+/** 独立读取设置，不参与任务或首页就绪。 */
+export async function initDownloadConcurrency(): Promise<void> {
+  const revision = concurrencyRevision;
+  const value = await downloadConcurrency();
+  if (revision === concurrencyRevision) concurrency.value = value;
 }
 
 /** 活跃任务数（下载中 + 排队中）。 */
@@ -319,7 +322,9 @@ export function useDownloads() {
     },
     async setConcurrency(value: number) {
       try {
-        concurrency.value = await downloadSetConcurrency(value);
+        const saved = await downloadSetConcurrency(value);
+        concurrencyRevision++;
+        concurrency.value = saved;
       } catch (e) {
         showToast(String(e), "error");
       }
