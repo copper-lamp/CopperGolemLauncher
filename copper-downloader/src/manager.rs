@@ -207,11 +207,18 @@ struct ManagerInner {
     concurrency: AtomicU64,
     next_id: AtomicU64,
     listeners: Mutex<Vec<DownloadListener>>,
-    client: reqwest::Client,
+    client: tokio::sync::OnceCell<reqwest::Client>,
+    proxy: Option<String>,
     runtime: tokio::runtime::Handle,
 }
 
 impl ManagerInner {
+    async fn client(&self) -> Result<&reqwest::Client, reqwest::Error> {
+        self.client
+            .get_or_try_init(|| async { build_client(self.proxy.as_deref()) })
+            .await
+    }
+
     fn emit(&self, event: DownloadEvent) {
         let listeners = self.listeners.lock().clone();
         for l in listeners {
@@ -269,20 +276,6 @@ impl DownloadManager {
         runtime: tokio::runtime::Handle,
         proxy: Option<String>,
     ) -> Self {
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            // 只设读空闲超时：`.timeout()` 是「整个请求（含响应体）」的总超时，
-            // 会把 GB 级安装包下载拦腰掐断，这里改用逐次读超时防止连接半开挂死。
-            .read_timeout(READ_TIMEOUT)
-            .user_agent(concat!("copper-downloader/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::limited(10));
-        if let Some(url) = proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            match reqwest::Proxy::all(url) {
-                Ok(p) => builder = builder.proxy(p),
-                Err(e) => warn!("代理地址无效，将直连：{url} ({e})"),
-            }
-        }
-        let client = builder.build().expect("failed to build reqwest client");
         Self {
             inner: Arc::new(ManagerInner {
                 tasks: Mutex::new(HashMap::new()),
@@ -293,7 +286,8 @@ impl DownloadManager {
                 concurrency: AtomicU64::new(concurrency.max(1) as u64),
                 next_id: AtomicU64::new(1),
                 listeners: Mutex::new(Vec::new()),
-                client,
+                client: tokio::sync::OnceCell::new(),
+                proxy,
                 runtime,
             }),
         }
@@ -842,7 +836,11 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
         }
         last_candidate = Some(current);
         let url = &candidates[current];
-        match download_once(&inner.client, url, &state, inner.as_ref()).await {
+        let client = match inner.client().await {
+            Ok(client) => client,
+            Err(error) => break Err(DownloadError::Http(error)),
+        };
+        match download_once(client, url, &state, inner.as_ref()).await {
             Ok(total) => {
                 state.total_bytes.store(total, Ordering::Relaxed);
                 break Ok(());
@@ -980,6 +978,23 @@ async fn wait_pause(state: &TaskState) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+fn build_client(proxy: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        // 只设读空闲超时：`.timeout()` 是「整个请求（含响应体）」的总超时，
+        // 会把 GB 级安装包下载拦腰掐断，这里改用逐次读超时防止连接半开挂死。
+        .read_timeout(READ_TIMEOUT)
+        .user_agent(concat!("copper-downloader/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::limited(10));
+    if let Some(url) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        match reqwest::Proxy::all(url) {
+            Ok(p) => builder = builder.proxy(p),
+            Err(e) => warn!("代理地址无效，将直连（{e}）"),
+        }
+    }
+    builder.build()
 }
 
 /// 单次下载尝试：断点续传、流式写入、进度与速率统计。
