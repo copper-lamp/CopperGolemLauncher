@@ -24,6 +24,15 @@ pub struct ProviderMatch {
 }
 pub const CALL_CAPABILITY: &str = "extensions.providers.call";
 pub const PUBLIC_METHOD_PREFIX: &str = "provider.";
+pub const DOWNLOAD_MIRROR_HOOK: &str = "provider.download.v1.chooseMirror";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadMirrorInput { pub url: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadMirrorOutput { pub url: Option<String> }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

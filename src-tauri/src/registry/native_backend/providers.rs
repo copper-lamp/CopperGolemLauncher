@@ -47,6 +47,37 @@ pub(super) async fn call(app: &AppHandle, caller: &str, caps: &[String], params:
     require_capability(caps, CALL_CAPABILITY)?;
     let invalid = || NativeError::new("invalid_arguments", "Expected a provider ID and published method");
     let request: CallRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+    invoke(app, caller, request, Duration::from_secs(12)).await
+}
+
+pub(super) async fn apply_download_mirror(app: &AppHandle, caller: &str, caps: &[String], mut params: Value) -> Value {
+    use copper_native_module_protocol::{downloads::{SubmitRequest, SUBMIT_NETWORK_CAPABILITY}, providers::{DownloadMirrorInput, DownloadMirrorOutput, DOWNLOAD_MIRROR_HOOK}};
+    if !caps.iter().any(|cap| cap == SUBMIT_NETWORK_CAPABILITY) { return params; }
+    let Ok(request) = serde_json::from_value::<SubmitRequest>(params.clone()) else { return params; };
+    // A host-selected mirror cannot substitute different bytes or receive URL credentials.
+    if !request.sha256.as_ref().is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())) { return params; }
+    let Some(url) = crate::registry::download_host::network_download_url(&request.url) else { return params; };
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() { return params; }
+    let kernel = app.state::<KernelContext>();
+    let setting = "sdk.hooks.downloadMirror.provider";
+    let Some(provider_id) = kernel.settings().get::<String>(setting).filter(|id| id != caller) else { return params; };
+    let request = CallRequest {
+        provider_id: provider_id.clone(), method: DOWNLOAD_MIRROR_HOOK.into(),
+        params: serde_json::to_value(DownloadMirrorInput { url: url.to_string() }).unwrap_or(Value::Null),
+    };
+    let Ok(result) = invoke(app, caller, request, Duration::from_secs(5)).await else { return params; };
+    if kernel.settings().get::<String>(setting).as_deref() != Some(provider_id.as_str()) { return params; }
+    let Ok(output) = serde_json::from_value::<DownloadMirrorOutput>(result) else { return params; };
+    if let Some(candidate) = output.url.as_deref().and_then(crate::registry::download_host::network_download_url) {
+        if candidate.username().is_empty() && candidate.password().is_none() && !(url.scheme() == "https" && candidate.scheme() != "https") {
+            params["url"] = Value::String(candidate.to_string());
+        }
+    }
+    params
+}
+
+async fn invoke(app: &AppHandle, caller: &str, request: CallRequest, timeout: Duration) -> Result<Value, NativeError> {
+    let invalid = || NativeError::new("invalid_arguments", "Expected a provider ID and published method");
     let provider = request.provider_id;
     if provider.is_empty() || provider.len() > 128 || request.method.len() > 128
         || !request.method.strip_prefix(PUBLIC_METHOD_PREFIX).is_some_and(|name| !name.is_empty())
@@ -72,13 +103,18 @@ pub(super) async fn call(app: &AppHandle, caller: &str, caps: &[String], params:
     };
     let _reservation = Reservation { backends: backends.inner(), edge };
     let input = serde_json::to_value(ProviderInput { caller_id: caller.to_owned(), params: request.params }).map_err(|_| invalid())?;
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + timeout;
     time::timeout_at(deadline, async {
         let session = slot.ready(app, &provider, &manifest).await?;
         NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
         // A caller timing out must not terminate another extension's generation.
         let (_sender, receiver) = watch::channel(false);
-        session.request_with_timeout_policy(&request.method, input, deadline, receiver, false).await
+        let output = session.request_with_timeout_policy(&request.method, input, deadline, receiver, false).await?;
+        let current = NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
+        if !std::sync::Arc::ptr_eq(&manifest, &current) || backends.control.lock().retiring.contains(&provider) {
+            return Err(unavailable());
+        }
+        Ok(output)
     }).await.map_err(|_| NativeError::new("provider_timeout", "Provider request timed out; execution result is unknown"))?
 }
 

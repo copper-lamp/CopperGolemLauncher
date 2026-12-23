@@ -308,6 +308,7 @@ impl Session {
                                 } else if method == copper_native_module_protocol::downloads::INSTALL_CONTENT {
                                     crate::registry::download_host::install_content(&app, &module_id, &caps, params).await
                                 } else if method == copper_native_module_protocol::downloads::SUBMIT {
+                                    let params = super::providers::apply_download_mirror(&app, &module_id, &caps, params).await;
                                     crate::registry::download_host::submit(&app, &module_id, &caps, &data, params).await
                                 } else if let Some(action) = copper_native_module_protocol::downloads::Control::from_method(&method) {
                                     crate::registry::download_host::control(&app, &module_id, &caps, action, params).await
