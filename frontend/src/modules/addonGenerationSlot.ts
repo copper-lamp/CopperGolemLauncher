@@ -15,17 +15,28 @@ export interface AddonGeneration<T> {
 type PreparePart = (signal: AbortSignal) => AddonGenerationPart;
 
 export function createAddonGenerationSlot<T>() {
-  type Entry = AddonGeneration<T> & { parts: AddonGenerationPart[] };
+  type Entry = AddonGeneration<T> & { parts: AddonGenerationPart[]; detach: (() => void)[] };
   let active: Entry | undefined;
   let operation: { abort: AbortController; done: Promise<void> } | undefined;
   let unloading: Promise<void> | undefined;
   const pendingCleanup = new Set<AddonGenerationPart>();
 
+  const cleanupFlights = new Map<AddonGenerationPart, Promise<void>>();
+
+  function detach(entry: Entry): void {
+    for (const remove of entry.detach.splice(0)) remove();
+  }
+
   async function reclaim(parts: AddonGenerationPart[]): Promise<unknown[]> {
     for (const part of parts) pendingCleanup.add(part);
-    const results = await Promise.allSettled(parts.map(async part => {
-      await part.dispose();
-      pendingCleanup.delete(part);
+    const results = await Promise.allSettled(parts.map(part => {
+      const existing = cleanupFlights.get(part);
+      if (existing) return existing;
+      const cleanup = Promise.resolve().then(() => part.dispose()).then(() => {
+        pendingCleanup.delete(part);
+      }).finally(() => { cleanupFlights.delete(part); });
+      cleanupFlights.set(part, cleanup);
+      return cleanup;
     }));
     return results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
   }
@@ -33,9 +44,8 @@ export function createAddonGenerationSlot<T>() {
   function replace(contributions: T, startFrontend: PreparePart, startBackend: PreparePart) {
     if (operation || unloading) throw new Error("Addon lifecycle is busy");
     const abort = new AbortController();
-    const candidate: Entry = { token: Symbol("addon generation"), contributions, parts: [] };
+    const candidate: Entry = { token: Symbol("addon generation"), contributions, parts: [], detach: [] };
     const result = Promise.resolve().then(async () => {
-      const detach: (() => void)[] = [];
       try {
         abort.signal.throwIfAborted();
         const waits = [startFrontend, startBackend].map(start => Promise.resolve().then(() => {
@@ -44,9 +54,19 @@ export function createAddonGenerationSlot<T>() {
           candidate.parts.push(part);
           const stopped = part.stopped;
           if (stopped) {
-            const fail = () => abort.abort(stopped.reason);
+            const fail = () => {
+              if (active !== candidate) {
+                abort.abort(stopped.reason);
+                return;
+              }
+              active = undefined;
+              detach(candidate);
+              void reclaim(candidate.parts).then(errors => {
+                if (errors.length) console.warn("[addons] crashed generation cleanup incomplete", errors);
+              });
+            };
             stopped.addEventListener("abort", fail, { once: true });
-            detach.push(() => stopped.removeEventListener("abort", fail));
+            candidate.detach.push(() => stopped.removeEventListener("abort", fail));
             if (stopped.aborted) fail();
           }
           return part.ready;
@@ -64,16 +84,16 @@ export function createAddonGenerationSlot<T>() {
         }
         abort.signal.throwIfAborted();
       } catch (reason) {
+        detach(candidate);
         abort.abort();
         const errors = await reclaim(candidate.parts);
         if (errors.length) throw new AggregateError([reason, ...errors], "Addon candidate failed and cleanup is incomplete");
         throw reason;
-      } finally {
-        for (const remove of detach) remove();
       }
       // Readers use this single publication point for both contributions and generation checks.
       const previous = active;
       active = candidate;
+      if (previous) detach(previous);
       return { generation: candidate.token, cleanupErrors: await reclaim(previous?.parts ?? []) };
     }).finally(() => { operation = undefined; });
     operation = { abort, done: result.then(() => {}, () => {}) };
@@ -85,6 +105,7 @@ export function createAddonGenerationSlot<T>() {
     const previous = active;
     const current = operation;
     active = undefined;
+    if (previous) detach(previous);
     unloading = Promise.resolve().then(async () => {
       await current?.done;
       const parts = new Set([...pendingCleanup, ...(previous?.parts ?? [])]);

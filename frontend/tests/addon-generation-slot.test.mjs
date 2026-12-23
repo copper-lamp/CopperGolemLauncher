@@ -121,3 +121,47 @@ test("a Worker that fails after ready cannot replace the healthy generation", as
   assert.equal(terminated, 1);
   assert.equal(reclaimed, 1);
 });
+
+test("a published Worker crash immediately fences the generation and unload joins recovery", async () => {
+  const slot = createAddonGenerationSlot();
+  const worker = new EventTarget();
+  let terminated = 0;
+  worker.terminate = () => { terminated++; };
+  const backendClosed = Promise.withResolvers();
+  const backendClosing = Promise.withResolvers();
+  let closeCalls = 0;
+  const frontend = startAddonWorkerSession(() => worker, 5000);
+  const activation = slot.replace("live", () => frontend, () => ({
+    ...readyPart(),
+    dispose() {
+      closeCalls++;
+      backendClosing.resolve();
+      return backendClosed.promise;
+    },
+  }));
+  worker.dispatchEvent(new MessageEvent("message", { data: { type: "ready" } }));
+  const { generation } = await activation;
+  worker.dispatchEvent(new Event("error"));
+  assert.equal(slot.active, undefined);
+  assert.equal(slot.accepts(generation), false);
+  await backendClosing.promise;
+  let unloaded = false;
+  const unloading = slot.unload().then(() => { unloaded = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(unloaded, false);
+  assert.equal(closeCalls, 1);
+  backendClosed.resolve();
+  await unloading;
+  assert.equal(terminated, 1);
+  assert.equal(closeCalls, 1);
+});
+
+test("a retired generation cannot revoke its replacement with a late stop signal", async () => {
+  const slot = createAddonGenerationSlot();
+  const stopped = new AbortController();
+  await slot.replace("old", () => ({ ...readyPart(), stopped: stopped.signal }), readyPart);
+  const { generation } = await slot.replace("new", readyPart, readyPart);
+  stopped.abort(new Error("late stop"));
+  assert.equal(slot.accepts(generation), true);
+  await slot.unload();
+});
