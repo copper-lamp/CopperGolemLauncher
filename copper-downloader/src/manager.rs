@@ -54,6 +54,8 @@ pub struct DownloadOptions {
     /// 备用地址（镜像候选链）。首次用任务 url，之后每次重试轮换到下一个，
     /// 用于某个镜像临时故障时自动换路。旧任务没有该字段，默认为空。
     pub alternate_urls: Vec<String>,
+    /// Keep the request on its original URL instead of following redirects.
+    pub no_redirect: bool,
     /// Internal transfer whose parent owns UI, retry and history.
     #[serde(skip)]
     pub internal: bool,
@@ -70,6 +72,7 @@ impl Default for DownloadOptions {
             filename: None,
             existing_policy: ExistingFilePolicy::Overwrite,
             alternate_urls: Vec::new(),
+            no_redirect: false,
             internal: false,
         }
     }
@@ -208,14 +211,15 @@ struct ManagerInner {
     next_id: AtomicU64,
     listeners: Mutex<Vec<DownloadListener>>,
     client: tokio::sync::OnceCell<reqwest::Client>,
+    direct_url_client: tokio::sync::OnceCell<reqwest::Client>,
     proxy: Option<String>,
     runtime: tokio::runtime::Handle,
 }
 
 impl ManagerInner {
-    async fn client(&self) -> Result<&reqwest::Client, reqwest::Error> {
-        self.client
-            .get_or_try_init(|| async { build_client(self.proxy.as_deref()) })
+    async fn client(&self, no_redirect: bool) -> Result<&reqwest::Client, reqwest::Error> {
+        let cell = if no_redirect { &self.direct_url_client } else { &self.client };
+        cell.get_or_try_init(|| async { build_client(self.proxy.as_deref(), no_redirect) })
             .await
     }
 
@@ -287,6 +291,7 @@ impl DownloadManager {
                 next_id: AtomicU64::new(1),
                 listeners: Mutex::new(Vec::new()),
                 client: tokio::sync::OnceCell::new(),
+                direct_url_client: tokio::sync::OnceCell::new(),
                 proxy,
                 runtime,
             }),
@@ -860,7 +865,7 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
         }
         last_candidate = Some(current);
         let url = &candidates[current];
-        let client = match inner.client().await {
+        let client = match inner.client(state.options.no_redirect).await {
             Ok(client) => client,
             Err(error) => break Err(DownloadError::Http(error)),
         };
@@ -1004,14 +1009,14 @@ async fn wait_pause(state: &TaskState) {
     }
 }
 
-fn build_client(proxy: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
+fn build_client(proxy: Option<&str>, no_redirect: bool) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         // 只设读空闲超时：`.timeout()` 是「整个请求（含响应体）」的总超时，
         // 会把 GB 级安装包下载拦腰掐断，这里改用逐次读超时防止连接半开挂死。
         .read_timeout(READ_TIMEOUT)
         .user_agent(concat!("copper-downloader/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::limited(10));
+        .redirect(if no_redirect { reqwest::redirect::Policy::none() } else { reqwest::redirect::Policy::limited(10) });
     if let Some(url) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
         match reqwest::Proxy::all(url) {
             Ok(p) => builder = builder.proxy(p),
@@ -1283,12 +1288,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_redirect_client_preserves_redirect_response() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let manager = DownloadManager::new_with_proxy(1, tokio::runtime::Handle::current(), None);
+        let response = manager.inner.client(true).await.unwrap()
+            .get(format!("http://{address}/file")).send().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert!(manager.inner.client.get().is_none());
+        let old: crate::DownloadOptions = serde_json::from_str("{}").unwrap();
+        assert!(!old.no_redirect);
+        let encoded = serde_json::to_string(&crate::DownloadOptions { no_redirect: true, ..old }).unwrap();
+        assert!(serde_json::from_str::<crate::DownloadOptions>(&encoded).unwrap().no_redirect);
+    }
+
+    #[tokio::test]
     async fn http_client_is_initialized_on_first_use_and_shared() {
         let manager = DownloadManager::new(2, tokio::runtime::Handle::current());
         let other = manager.clone();
         assert!(manager.inner.client.get().is_none());
 
-        let (first, second) = tokio::join!(manager.inner.client(), other.inner.client());
+        let (first, second) = tokio::join!(manager.inner.client(false), other.inner.client(false));
         let first = first.expect("first access should initialize the client");
         let second = second.expect("second access should reuse the client");
         assert!(std::ptr::eq(first, second));
