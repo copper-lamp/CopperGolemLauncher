@@ -81,7 +81,13 @@ interface EntryActionGroup {
 const { t } = useI18n();
 const router = useRouter();
 const { isAndroid, isWindows } = usePlatform();
-const { current, currentName, loading, refresh, applyView } = useVersionInstance();
+const { current, currentName, loading, refresh, applyView } = useVersionInstance(() => {
+  performance.mark("copper:home:detail-list-selection");
+});
+
+watch(current, (value, previous) => {
+  if (value && !previous) performance.mark("copper:home:detail-dom-commit");
+}, { flush: "post" });
 
 const iconDialogOpen = ref(false);
 const editDialogOpen = ref(false);

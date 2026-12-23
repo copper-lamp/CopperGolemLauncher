@@ -107,7 +107,8 @@ async function load() {
   }
 }
 
-function detailOf(name: string) {
+function detailOf(name: string, event: MouseEvent) {
+  if (name && event.isTrusted) performance.mark("copper:home:detail-input");
   emit("detail", name);
 }
 
@@ -217,7 +218,7 @@ watch(
             class="launch__detail"
             :title="t('module.home.detail')"
             :aria-label="t('module.home.detail')"
-            @click="detailOf(selectedName)"
+            @click="detailOf(selectedName, $event)"
           >
             <Settings2 :size="18" />
           </button>
