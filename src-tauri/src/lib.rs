@@ -294,10 +294,6 @@ pub fn run() {
                     runtime.clone(),
                     paths.clone(),
                 ));
-            let translation = Arc::new(services::translation::TranslationService::new(
-                db.clone(), settings.clone(), platform::as_secret(&backends),
-            ).map_err(|e| KernelError::startup("装载翻译服务", e))?);
-            app.manage(translation);
             let updater = Arc::new(UpdaterService::new(
                 settings.clone(),
                 download.clone(),

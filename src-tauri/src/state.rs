@@ -26,6 +26,7 @@ use crate::services::registry::RegistryService;
 use crate::services::settings::SettingsService;
 use crate::services::theme::ThemeService;
 use crate::services::tips::TipsService;
+use crate::services::translation::{TranslationError, TranslationService};
 use crate::services::updater::UpdaterService;
 use crate::services::window::MainWindow;
 
@@ -55,6 +56,8 @@ pub struct KernelContext {
         window: Arc<MainWindow>,
     /// LLM 配置首次使用时装配，所有 KernelContext 副本共享。
     llm: Arc<OnceLock<Arc<LlmConfigService>>>,
+    translation: Arc<OnceLock<Arc<TranslationService>>>,
+    translation_init: Arc<parking_lot::Mutex<()>>,
     updater: Arc<UpdaterService>,
     events: Arc<EventBus>,
     intents: Arc<IntentRegistry>,
@@ -107,6 +110,8 @@ impl KernelContext {
             account,
             window,
             llm: Arc::default(),
+            translation: Arc::default(),
+            translation_init: Arc::default(),
             updater,
             events,
             intents,
@@ -196,6 +201,29 @@ impl KernelContext {
                 crate::platform::as_secret(&self.backends),
             ))
         })
+    }
+
+    pub(crate) fn initialized_translation(&self) -> Option<&Arc<TranslationService>> {
+        self.translation.get()
+    }
+
+    pub(crate) fn translation(&self) -> Result<&Arc<TranslationService>, TranslationError> {
+        if let Some(service) = self.translation.get() {
+            return Ok(service);
+        }
+        let _init = self.translation_init.lock();
+        if let Some(service) = self.translation.get() {
+            return Ok(service);
+        }
+        let service = TranslationService::new(
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+            crate::platform::as_secret(&self.backends),
+        ).map_err(|error| {
+            log::warn!("[translation] Could not initialize service: {error}");
+            TranslationError::from(error)
+        })?;
+        Ok(self.translation.get_or_init(|| Arc::new(service)))
     }
 
     pub fn updater(&self) -> &Arc<UpdaterService> {
