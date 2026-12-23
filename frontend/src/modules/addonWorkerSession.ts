@@ -1,0 +1,59 @@
+/** Lifecycle primitive for the next SDK. The caller supplies a validated module Worker. */
+export interface AddonWorkerSession {
+  /** The Worker sends { type: "ready" } only after its initialization completes. */
+  readonly ready: Promise<void>;
+  /** Idempotent; rejects a pending handshake and terminates execution. */
+  dispose(): void;
+}
+
+export function startAddonWorkerSession(
+  createWorker: () => Worker,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): AddonWorkerSession {
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > 2_147_483_647) {
+    throw new RangeError("Invalid addon Worker startup deadline");
+  }
+  signal?.throwIfAborted();
+  const worker = createWorker();
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout>;
+  let resolveReady!: () => void;
+  let rejectReady!: (reason: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
+  function stop(reason: Error): void {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    worker.removeEventListener("message", onMessage);
+    worker.removeEventListener("messageerror", onFailure);
+    worker.removeEventListener("error", onFailure);
+    worker.terminate();
+    rejectReady(reason);
+  }
+  function onAbort(): void {
+    stop(new DOMException("Addon Worker cancelled", "AbortError"));
+  }
+  function onFailure(): void {
+    stop(new Error("Addon Worker failed"));
+  }
+  function onMessage({ data }: MessageEvent<unknown>): void {
+    if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "ready") return;
+    clearTimeout(timer);
+    worker.removeEventListener("message", onMessage);
+    resolveReady();
+  }
+
+  timer = setTimeout(() => stop(new Error("Addon Worker startup timed out")), deadlineMs);
+  worker.addEventListener("message", onMessage);
+  worker.addEventListener("messageerror", onFailure);
+  worker.addEventListener("error", onFailure);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+  return { ready, dispose: onAbort };
+}
