@@ -33,6 +33,14 @@ impl ModuleSlot {
         let session = {
             let mut state = self.state.lock();
             state.retired = true;
+            // Startup may still own a probe or be finalizing the install journal.
+            // Keep the slot for a retry instead of permitting the caller to move files.
+            if state.starting.is_some() {
+                return Err(NativeError::new(
+                    "retirement_unconfirmed",
+                    "Native backend startup is still settling; retry retirement",
+                ));
+            }
             state.session.clone()
         };
         if let Some(session) = session { session.shutdown_checked()?; }
@@ -382,5 +390,26 @@ impl Drop for PendingCall<'_> {
         if self.session.pending.lock().remove(self.id).is_some() && self.sent && self.session.running() {
             let _ = self.session.send(&WireMessage::Cancel { session: self.session.identity.clone(), id: self.id.to_owned() });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retirement_stays_unconfirmed_while_startup_is_settling() {
+        let slot = ModuleSlot::default();
+        let (_sender, receiver) = watch::channel(None);
+        slot.state.lock().starting = Some(receiver);
+
+        let error = slot.retire().unwrap_err();
+        assert_eq!(error.code, "retirement_unconfirmed");
+        {
+            let mut state = slot.state.lock();
+            assert!(state.retired);
+            assert!(state.starting.take().is_some());
+        }
+        assert!(slot.retire().is_ok());
     }
 }
