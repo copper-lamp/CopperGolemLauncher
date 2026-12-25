@@ -356,11 +356,8 @@ pub async fn game_download_backup_instance(
             return Err(into_command_error(KernelError::InvalidArgument("实例名或备份时间戳无效".into())));
         }
         let instance = kernel.versions_root().join(&name);
-        crate::services::native_save::save(
-            &app,
-            format!("{name}-{timestamp}.mcpe"),
-            "application/octet-stream",
-            move |destination| crate::modules::game_download::android_instance_backup::export(&instance, destination),
+        crate::modules::game_download::android_instance_backup::save_backup(
+            &app, instance, format!("{name}-{timestamp}.mcpe"),
         )
         .await
         .map_err(into_command_error)
@@ -438,6 +435,13 @@ pub async fn android_game_take_exit(
         if let Err(error) = kernel.playtime().end(&record.instance_name) {
             log::warn!("[game_download] 结算 Android 游玩时长失败：{error}");
         }
+    }
+    if let Some(record) = record.as_ref() {
+        kernel.events().publish_internal("sdk.android.gameExited", serde_json::json!({
+            "instanceName": &record.instance_name,
+            "reason": &record.reason,
+            "exitedAt": record.exited_at,
+        }));
     }
     Ok(record)
 }

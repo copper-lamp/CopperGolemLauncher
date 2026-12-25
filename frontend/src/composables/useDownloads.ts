@@ -36,6 +36,7 @@ import {
   loaderJobs as fetchLoaderJobs,
   type LoaderJob,
 } from "../api/loader";
+import { MODULE_MARKET_JOB_KIND, moduleMarketJobCancel, moduleMarketJobClear, moduleMarketJobRemove, moduleMarketJobRetry, moduleMarketJobs, type ModuleMarketJob } from "../api/modules";
 import { onDownload } from "../events";
 import { showToast } from "./useToast";
 
@@ -49,6 +50,8 @@ const coreTasks = ref<DownloadTask[]>([]);
 /** 整合包安装任务（与下载任务同列表展示）。 */
 const jobs = ref<InstallJob[]>([]);
 /** 加载器安装任务（与下载任务同列表展示）。 */
+const marketJobs = ref<ModuleMarketJob[]>([]);
+let marketRevision = 0;
 const loaderJobsState = ref<LoaderJob[]>([]);
 const installOverlays = ref<DownloadTask[]>([]);
 let overlaySeq = 1;
@@ -88,8 +91,21 @@ const tasks = computed<DownloadTask[]>(() => [
   ...coreTasks.value,
   ...jobs.value.map(jobTask),
   ...loaderJobsState.value.map(loaderJobTask),
+  ...marketJobs.value.map(marketJobTask),
   ...installOverlays.value,
 ]);
+
+function marketJobTask(job: ModuleMarketJob): DownloadTask {
+  const status = job.state === "completed" ? "done" : job.state;
+  return {
+    id: -3_000_000 - job.id, filename: job.name, url: "extensionjob://" + job.id, dest: "",
+    total_bytes: 0, downloaded_bytes: 0, speed_bytes_per_sec: 0, retry_count: 0,
+    status, error: job.error ?? null, created_at_ms: job.created_at_ms, phase_progress: job.progress ?? null,
+    stage: "download.stage.extension_" + job.state,
+    stage_detail: job.update_from ? job.update_from + " → " + job.version : job.version,
+    job_id: job.id, job_kind: MODULE_MARKET_JOB_KIND,
+  };
+}
 
 function loaderJobStatus(state: LoaderJob["state"]): DownloadStatus {
   if (state === "queued") return "queued";
@@ -134,14 +150,18 @@ function upsertJob(job: InstallJob) {
 }
 
 async function refreshJobs(): Promise<void> {
-  const [nextJobs, nextLoaderJobs] = await Promise.allSettled([
+  const revision = marketRevision;
+  const [nextJobs, nextLoaderJobs, nextMarketJobs] = await Promise.allSettled([
     packJobs(),
     fetchLoaderJobs(),
+    moduleMarketJobs(),
   ]);
+  if (nextMarketJobs.status === "fulfilled" && revision === marketRevision) marketJobs.value = nextMarketJobs.value;
   if (nextJobs.status === "fulfilled") jobs.value = nextJobs.value;
   if (nextLoaderJobs.status === "fulfilled") loaderJobsState.value = nextLoaderJobs.value;
 }
 const concurrency = ref(3);
+let concurrencyRevision = 0;
 const initialized = ref(false);
 
 function upsert(task: DownloadTask) {
@@ -200,38 +220,50 @@ async function refresh(): Promise<void> {
   }
 }
 
-/** 初始化：拉取一次全量快照与并发数，并订阅增量事件。 */
+/** 初始化：拉取任务快照并订阅增量事件。 */
 export async function initDownloads(): Promise<void> {
   if (initialized.value) return;
   initialized.value = true;
   const buffered = new Map<number, DownloadTask>();
+  const pendingPacks = new Map<number, InstallJob>();
+  const pendingLoaders = new Map<number, LoaderJob>();
   let loading = true;
   const receive = (task: DownloadTask) => {
     if (loading) buffered.set(task.id, task);
     else upsert(task);
   };
-  await Promise.all([
+  const listeners = await Promise.allSettled([
     onDownload("created", receive), onDownload("progress", receive), onDownload("status", receive),
+    listen<ModuleMarketJob>("module-market-install-job", ({ payload }) => {
+      marketRevision++;
+      marketJobs.value = [...marketJobs.value.filter(job => job.id !== payload.id), payload];
+    }),
+    listen<InstallJob>("bepack-job", ({ payload }) => {
+      if (loading) pendingPacks.set(payload.id, payload);
+      upsertJob(payload);
+    }),
+    listen<LoaderJob>("loader-job", ({ payload }) => {
+      if (loading) pendingLoaders.set(payload.id, payload);
+      upsertLoaderJob(payload);
+    }),
   ]);
-  try { coreTasks.value = await downloadTasks(); } catch { /* retain event state */ }
-  await refreshJobs();
-  try {
-    await listen<InstallJob>("bepack-job", (event) => upsertJob(event.payload));
-  } catch {
-    // 事件订阅失败时仍可由 refreshJobs 拉取。
-  }
-  try {
-    await listen<LoaderJob>("loader-job", (event) => upsertLoaderJob(event.payload));
-  } catch {
-    // 事件订阅失败时仍可由 refreshJobs 拉取。
-  }
+  await Promise.all([
+    downloadTasks().then(tasks => { coreTasks.value = tasks; }).catch(() => { /* retain event state */ }),
+    refreshJobs(),
+  ]);
   loading = false;
   for (const task of buffered.values()) upsert(task);
-  try {
-    concurrency.value = await downloadConcurrency();
-  } catch {
-    // 内核未就绪时保留默认值。
-  }
+  for (const job of pendingPacks.values()) upsertJob(job);
+  for (const job of pendingLoaders.values()) upsertLoaderJob(job);
+  const failures = listeners.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (failures.length) throw new AggregateError(failures, "Download task subscriptions incomplete");
+}
+
+/** 独立读取设置，不参与任务或首页就绪。 */
+export async function initDownloadConcurrency(): Promise<void> {
+  const revision = concurrencyRevision;
+  const value = await downloadConcurrency();
+  if (revision === concurrencyRevision) concurrency.value = value;
 }
 
 /** 活跃任务数（下载中 + 排队中）。 */
@@ -256,6 +288,7 @@ export function useDownloads() {
     async cancelJob(kind: string | undefined, id: number) {
       try {
         if (kind === LOADER_JOB_KIND) await loaderJobCancel(id);
+        else if (kind === MODULE_MARKET_JOB_KIND) await moduleMarketJobCancel(id);
         else await packJobCancel(id);
         await refreshJobs();
       } catch (e) {
@@ -265,6 +298,7 @@ export function useDownloads() {
     async retryJob(kind: string | undefined, id: number) {
       try {
         if (kind === LOADER_JOB_KIND) await loaderJobRetry(id);
+        else if (kind === MODULE_MARKET_JOB_KIND) await moduleMarketJobRetry(id);
         else await packJobRetry(id);
         await refreshJobs();
       } catch (e) {
@@ -274,6 +308,7 @@ export function useDownloads() {
     async removeJob(kind: string | undefined, id: number) {
       try {
         if (kind === LOADER_JOB_KIND) await loaderJobRemove(id);
+        else if (kind === MODULE_MARKET_JOB_KIND) await moduleMarketJobRemove(id);
         else await packJobRemove(id);
         await refreshJobs();
       } catch (e) {
@@ -283,7 +318,7 @@ export function useDownloads() {
     async clearJobs() {
       // 加载器任务由加载器模块清理；整合包任务暂不提供批量清理。
       try {
-        await loaderJobClear();
+        await Promise.all([loaderJobClear(), moduleMarketJobClear()]);
         await refreshJobs();
       } catch (e) {
         showToast(String(e), "error");
@@ -291,7 +326,9 @@ export function useDownloads() {
     },
     async setConcurrency(value: number) {
       try {
-        concurrency.value = await downloadSetConcurrency(value);
+        const saved = await downloadSetConcurrency(value);
+        concurrencyRevision++;
+        concurrency.value = saved;
       } catch (e) {
         showToast(String(e), "error");
       }

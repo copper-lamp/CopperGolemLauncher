@@ -54,6 +54,11 @@ pub struct DownloadOptions {
     /// 备用地址（镜像候选链）。首次用任务 url，之后每次重试轮换到下一个，
     /// 用于某个镜像临时故障时自动换路。旧任务没有该字段，默认为空。
     pub alternate_urls: Vec<String>,
+    /// Keep the request on its original URL instead of following redirects.
+    pub no_redirect: bool,
+    /// Internal transfer whose parent owns UI, retry and history.
+    #[serde(skip)]
+    pub internal: bool,
 }
 
 impl Default for DownloadOptions {
@@ -67,6 +72,8 @@ impl Default for DownloadOptions {
             filename: None,
             existing_policy: ExistingFilePolicy::Overwrite,
             alternate_urls: Vec::new(),
+            no_redirect: false,
+            internal: false,
         }
     }
 }
@@ -149,6 +156,7 @@ impl TaskState {
     fn snapshot(&self) -> TaskSnapshot {
         TaskSnapshot {
             id: self.id,
+            internal: self.options.internal,
             filename: self.filename.clone(),
             url: self.url.clone(),
             dest: self.dest.clone(),
@@ -202,11 +210,19 @@ struct ManagerInner {
     concurrency: AtomicU64,
     next_id: AtomicU64,
     listeners: Mutex<Vec<DownloadListener>>,
-    client: reqwest::Client,
+    client: tokio::sync::OnceCell<reqwest::Client>,
+    direct_url_client: tokio::sync::OnceCell<reqwest::Client>,
+    proxy: Option<String>,
     runtime: tokio::runtime::Handle,
 }
 
 impl ManagerInner {
+    async fn client(&self, no_redirect: bool) -> Result<&reqwest::Client, reqwest::Error> {
+        let cell = if no_redirect { &self.direct_url_client } else { &self.client };
+        cell.get_or_try_init(|| async { build_client(self.proxy.as_deref(), no_redirect) })
+            .await
+    }
+
     fn emit(&self, event: DownloadEvent) {
         let listeners = self.listeners.lock().clone();
         for l in listeners {
@@ -264,20 +280,6 @@ impl DownloadManager {
         runtime: tokio::runtime::Handle,
         proxy: Option<String>,
     ) -> Self {
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            // 只设读空闲超时：`.timeout()` 是「整个请求（含响应体）」的总超时，
-            // 会把 GB 级安装包下载拦腰掐断，这里改用逐次读超时防止连接半开挂死。
-            .read_timeout(READ_TIMEOUT)
-            .user_agent(concat!("copper-downloader/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::limited(10));
-        if let Some(url) = proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            match reqwest::Proxy::all(url) {
-                Ok(p) => builder = builder.proxy(p),
-                Err(e) => warn!("代理地址无效，将直连：{url} ({e})"),
-            }
-        }
-        let client = builder.build().expect("failed to build reqwest client");
         Self {
             inner: Arc::new(ManagerInner {
                 tasks: Mutex::new(HashMap::new()),
@@ -288,7 +290,9 @@ impl DownloadManager {
                 concurrency: AtomicU64::new(concurrency.max(1) as u64),
                 next_id: AtomicU64::new(1),
                 listeners: Mutex::new(Vec::new()),
-                client,
+                client: tokio::sync::OnceCell::new(),
+                direct_url_client: tokio::sync::OnceCell::new(),
+                proxy,
                 runtime,
             }),
         }
@@ -363,8 +367,20 @@ impl DownloadManager {
         dest: impl Into<PathBuf>,
         options: DownloadOptions,
     ) -> Result<u64, DownloadError> {
+        self.enqueue_after_persist(url, dest, options, |_| Ok(()))
+    }
+
+    /// Persist a new task before exposing it to listeners or starting its transfer.
+    /// A failed persistence callback leaves no queued task. The allocated ID is not reused.
+    pub fn enqueue_after_persist<E: From<DownloadError>>(
+        &self,
+        url: impl Into<String>,
+        dest: impl Into<PathBuf>,
+        options: DownloadOptions,
+        persist: impl FnOnce(&TaskSnapshot) -> Result<(), E>,
+    ) -> Result<u64, E> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        self.enqueue_with_id(id, url, dest, options)?;
+        self.install_task(id, url.into(), dest.into(), options, None, persist)?;
         Ok(id)
     }
 
@@ -391,21 +407,31 @@ impl DownloadManager {
         options: DownloadOptions,
         created_at_ms: Option<u64>,
     ) -> Result<(), DownloadError> {
-        let url = url.into();
-        let dest = dest.into();
+        self.install_task(id, url.into(), dest.into(), options, created_at_ms, |_| Ok(()))
+    }
+
+    fn install_task<E: From<DownloadError>>(
+        &self,
+        id: u64,
+        url: String,
+        dest: PathBuf,
+        options: DownloadOptions,
+        created_at_ms: Option<u64>,
+        persist: impl FnOnce(&TaskSnapshot) -> Result<(), E>,
+    ) -> Result<(), E> {
         if url.trim().is_empty() || reqwest::Url::parse(&url).is_err() {
-            return Err(DownloadError::InvalidArgument(format!("url: {url}")));
+            return Err(DownloadError::InvalidArgument(format!("url: {url}")).into());
         }
         if dest.as_os_str().is_empty() {
             return Err(DownloadError::InvalidArgument(
                 "empty destination path".into(),
-            ));
+            ).into());
         }
         if let Some(existing) = self.inner.tasks.lock().get(&id) {
             if existing.status.lock().is_active() {
                 return Err(DownloadError::InvalidArgument(format!(
                     "任务 {id} 正在下载，无法以同一 id 重新投递"
-                )));
+                )).into());
             }
         }
 
@@ -416,8 +442,10 @@ impl DownloadManager {
             options,
             created_at_ms.unwrap_or_else(now_millis),
         ));
+        let snapshot = state.snapshot();
+        persist(&snapshot)?;
         self.inner.tasks.lock().insert(id, state.clone());
-        self.inner.emit(DownloadEvent::Created(state.snapshot()));
+        self.inner.emit(DownloadEvent::Created(snapshot));
         self.spawn_run(state);
         Ok(())
     }
@@ -449,7 +477,7 @@ impl DownloadManager {
             .tasks
             .lock()
             .values()
-            .filter(|s| s.status.lock().is_active())
+            .filter(|s| !s.options.internal && s.status.lock().is_active())
             .cloned()
             .collect();
         for t in tasks {
@@ -476,7 +504,7 @@ impl DownloadManager {
             .tasks
             .lock()
             .values()
-            .filter(|s| *s.status.lock() == DownloadStatus::Paused)
+            .filter(|s| !s.options.internal && *s.status.lock() == DownloadStatus::Paused)
             .cloned()
             .collect();
         for t in tasks {
@@ -562,7 +590,7 @@ impl DownloadManager {
     pub fn clear_finished(&self) -> usize {
         let mut tasks = self.inner.tasks.lock();
         let before = tasks.len();
-        tasks.retain(|_, state| !state.status.lock().is_finished());
+        tasks.retain(|_, state| state.options.internal || !state.status.lock().is_finished());
         before - tasks.len()
     }
 
@@ -837,7 +865,11 @@ async fn run_task(inner: Arc<ManagerInner>, state: Arc<TaskState>) -> Result<(),
         }
         last_candidate = Some(current);
         let url = &candidates[current];
-        match download_once(&inner.client, url, &state, inner.as_ref()).await {
+        let client = match inner.client(state.options.no_redirect).await {
+            Ok(client) => client,
+            Err(error) => break Err(DownloadError::Http(error)),
+        };
+        match download_once(client, url, &state, inner.as_ref()).await {
             Ok(total) => {
                 state.total_bytes.store(total, Ordering::Relaxed);
                 break Ok(());
@@ -975,6 +1007,23 @@ async fn wait_pause(state: &TaskState) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+fn build_client(proxy: Option<&str>, no_redirect: bool) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        // 只设读空闲超时：`.timeout()` 是「整个请求（含响应体）」的总超时，
+        // 会把 GB 级安装包下载拦腰掐断，这里改用逐次读超时防止连接半开挂死。
+        .read_timeout(READ_TIMEOUT)
+        .user_agent(concat!("copper-downloader/", env!("CARGO_PKG_VERSION")))
+        .redirect(if no_redirect { reqwest::redirect::Policy::none() } else { reqwest::redirect::Policy::limited(10) });
+    if let Some(url) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        match reqwest::Proxy::all(url) {
+            Ok(p) => builder = builder.proxy(p),
+            Err(e) => warn!("代理地址无效，将直连（{e}）"),
+        }
+    }
+    builder.build()
 }
 
 /// 单次下载尝试：断点续传、流式写入、进度与速率统计。
@@ -1216,4 +1265,62 @@ async fn finalize(part: &Path, dest: &Path) -> std::io::Result<()> {
     tokio::fs::rename(part, dest)
         .await
         .map_err(|e| local_io_error("落位下载文件到", dest, e).into_io())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DownloadManager;
+
+    #[tokio::test]
+    async fn failed_persist_does_not_publish_or_queue_download() {
+        use crate::{DownloadError, DownloadOptions};
+        let manager = DownloadManager::new(1, tokio::runtime::Handle::current());
+        manager.add_listener(|_| panic!("unpersisted task was published"));
+        let result = manager.enqueue_after_persist(
+            "https://example.invalid/download", "unused.zip", DownloadOptions::default(),
+            |snapshot| {
+                assert!(snapshot.id > 0);
+                Err(DownloadError::InvalidArgument("persistence failed".into()))
+            },
+        );
+        assert!(result.is_err());
+        assert!(manager.snapshots().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_redirect_client_preserves_redirect_response() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let manager = DownloadManager::new_with_proxy(1, tokio::runtime::Handle::current(), None);
+        let response = manager.inner.client(true).await.unwrap()
+            .get(format!("http://{address}/file")).send().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert!(manager.inner.client.get().is_none());
+        let old: crate::DownloadOptions = serde_json::from_str("{}").unwrap();
+        assert!(!old.no_redirect);
+        let encoded = serde_json::to_string(&crate::DownloadOptions { no_redirect: true, ..old }).unwrap();
+        assert!(serde_json::from_str::<crate::DownloadOptions>(&encoded).unwrap().no_redirect);
+    }
+
+    #[tokio::test]
+    async fn http_client_is_initialized_on_first_use_and_shared() {
+        let manager = DownloadManager::new(2, tokio::runtime::Handle::current());
+        let other = manager.clone();
+        assert!(manager.inner.client.get().is_none());
+
+        let (first, second) = tokio::join!(manager.inner.client(false), other.inner.client(false));
+        let first = first.expect("first access should initialize the client");
+        let second = second.expect("second access should reuse the client");
+        assert!(std::ptr::eq(first, second));
+        assert!(std::ptr::eq(first, manager.inner.client.get().unwrap()));
+    }
 }

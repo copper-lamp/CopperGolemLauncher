@@ -24,6 +24,7 @@ impl LaunchBackend for WindowsLauncher {
             mut meta,
             check_running,
             quick_play,
+            extra_args,
         } = request;
         if meta.android.is_some() {
             return Err(KernelError::InvalidArgument(
@@ -31,7 +32,7 @@ impl LaunchBackend for WindowsLauncher {
             ));
         }
         if crate::services::instance_compatibility::is_bound(dir) {
-            if quick_play.is_some() {
+            if quick_play.is_some() || !extra_args.is_empty() {
                 return Err(KernelError::InvalidArgument(
                     "兼容绑定实例不支持快速进入参数".into(),
                 ));
@@ -55,7 +56,7 @@ impl LaunchBackend for WindowsLauncher {
         // 也不切控制台子系统：包必须纯 AppContainer 注册（全信任清单会让游戏启动即崩），
         // 隔离由包状态子目录的连接点承担（见 `home::uwp_launch`）。
         if meta.is_uwp() {
-            if quick_play.is_some() {
+            if quick_play.is_some() || !extra_args.is_empty() {
                 return Err(KernelError::InvalidArgument(
                     "UWP 实例没有快速进入参数通道，请切换到 GDK 实例".into(),
                 ));
@@ -72,11 +73,31 @@ impl LaunchBackend for WindowsLauncher {
                 }
             }
             let pid = home::uwp_launch::start(name, dir, &meta)?;
-            monitor_after_launch(ctx, name, dir.to_path_buf(), pid);
+            monitor_after_launch(ctx, name, dir.to_path_buf(), exe, pid);
             return Ok(());
         }
-        launch_gdk(ctx, name, dir, &exe, meta, quick_play)
+        launch_gdk(ctx, name, dir, &exe, meta, quick_play, extra_args)
     }
+}
+
+// The existing injector accepts command-line fragments. Escape only the new
+// argv values so legacy user-configured fragments retain their semantics.
+fn quote_cli_arg(arg: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        let count = if ch == '"' { backslashes * 2 + 1 } else { backslashes };
+        quoted.extend(std::iter::repeat_n('\\', count));
+        backslashes = 0;
+        quoted.push(ch);
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
 }
 
 fn launch_gdk(
@@ -86,6 +107,7 @@ fn launch_gdk(
     exe: &Path,
     mut meta: VersionMeta,
     quick_play: Option<QuickPlayTarget>,
+    extra_args: Vec<String>,
 ) -> Result<(), KernelError> {
     // 0) prepare：骨架目录 + 预加载清单。
     prepare_instance(name, dir, &mut meta)?;
@@ -177,6 +199,7 @@ fn launch_gdk(
     if let Some(target) = quick_play {
         args.push(quick_play_arg(&target)?);
     }
+    args.extend(extra_args.iter().map(|arg| quote_cli_arg(arg)));
     let mut env = user_env(&global_env);
     env = merge_env(env, user_env(&meta.env_vars));
     env = merge_env(env, hook_env(dir, &meta));
@@ -219,6 +242,6 @@ fn launch_gdk(
         });
     }
 
-    monitor_after_launch(ctx, name, dir.to_path_buf(), pid);
+    monitor_after_launch(ctx, name, dir.to_path_buf(), exe.to_path_buf(), pid);
     Ok(())
 }

@@ -65,6 +65,8 @@ impl DownloadStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskSnapshot {
     pub id: u64,
+    #[serde(skip)]
+    pub internal: bool,
     /// 展示用文件名（可为空，回退到 URL 文件名）。
     pub filename: Option<String>,
     pub url: String,

@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::{native_backend::NativeError, native_grants::require_capability};
 use crate::{services::{content_records::installed_content_preview, instance_layout as isolate, instance_metadata::{self, VersionMeta}, instance_receipts::{read_selected_source_receipts, read_source_receipts, SourceReceipt}}, state::KernelContext};
 
-const ID_FILE: &str = ".copper-instance-source-id";
+pub(crate) const ID_FILE: &str = ".copper-instance-source-id";
 const INVENTORY_LIMIT: usize = 4096;
 const FILE_LIMIT: usize = 30_000;
 const RESOURCE_FRAME: usize = MAX_FRAME_LEN - 4096;
@@ -35,6 +35,7 @@ const MAX_SNAPSHOTS: usize = 4;
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(180);
 const PUBLISH_WORKERS: usize = 16;
 static INSTANCE_IDS: Mutex<()> = Mutex::new(());
+static INSTANCE_RECORD_WRITES: Mutex<()> = Mutex::new(());
 // Bound blocking I/O even if multiple sessions make requests or time out at once.
 static PUBLISH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -42,6 +43,7 @@ static PUBLISH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 pub(crate) struct SessionSources {
     state: Mutex<VecDeque<Snapshot>>,
     publish: Mutex<VecDeque<Snapshot>>,
+    locations: Mutex<HashMap<String, (String, ContentLocation)>>,
 }
 
 struct Snapshot {
@@ -91,11 +93,70 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | BACKUP_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
-        require_capability(caps, CAPABILITY)?;
+        if method == SELECT {
+            require_capability(caps, SELECT_CAPABILITY)?;
+        } else if method == GAME_LAUNCH {
+            require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
+        } else if matches!(method, GAME_STATUS | GAME_STOP | WORLDS_EXPORT | BACKUP_EXPORT) {
+            require_capability(caps, method)?;
+        } else if matches!(method, RECORDS_DESCRIBE | RECORDS_READ) {
+            require_capability(caps, RECORDS_READ_CAPABILITY)?;
+        } else if method == RECORDS_PATCH {
+            require_capability(caps, RECORDS_WRITE_CAPABILITY)?;
+        } else if method == LOCATION_PATH {
+            require_capability(caps, LOCATION_PATH_CAPABILITY)?;
+        } else if method == LOCATION_RESOLVE {
+            let request: ResolveLocationRequest = decode(params.clone())?;
+            require_capability(caps, if request.kind == ContentLocation::InstanceRoot { INSTANCE_TREE_READ } else { LOCATION_READ_CAPABILITY })?;
+        } else if method == LOCATION_BROWSE {
+            require_capability(caps, INSTANCE_TREE_READ)?;
+        } else if method == LOCATION_LIST {
+            require_capability(caps, LOCATION_READ_CAPABILITY)?;
+        } else {
+            require_capability(caps, CAPABILITY)?;
+        }
+        if method == BACKUP_EXPORT {
+            let request: InstanceRef = decode(params)?;
+            #[cfg(target_os = "android")]
+            {
+                let kernel = app.state::<KernelContext>().inner().clone();
+                let (dir, name) = tokio::task::spawn_blocking(move || {
+                    let (instance, name) = instance_action_target(&kernel, &request.instance_id)?;
+                    if instance.meta.android.is_none() {
+                        return Err(err("platform_unsupported", "Backup export requires an Android instance"));
+                    }
+                    Ok((instance.dir, name))
+                }).await.map_err(|_| err("host_failure", "Instance lookup did not finish"))??;
+                let saved = crate::modules::game_download::android_instance_backup::save_backup(
+                    &app, dir, format!("{name}-backup.mcpe"),
+                ).await.map_err(|_| err("backup_export_failed", "Could not export instance backup"))?;
+                return encode(BackupExportResponse { saved });
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = request;
+                return Err(err("platform_unsupported", "Instance backup export is only available on Android"));
+            }
+        }
+        if method == WORLDS_EXPORT {
+            let request: WorldRef = decode(params)?;
+            if !world_folder(&request.folder) { return Err(arguments()); }
+            let kernel = app.state::<KernelContext>().inner().clone();
+            let (name, item_id) = tokio::task::spawn_blocking(move || {
+                let (instance, name) = instance_action_target(&kernel, &request.instance_id)?;
+                let root = worlds_root(&instance).ok_or_else(world_not_found)?;
+                tree_directory(&instance.dir, &root.join(&request.folder)).map_err(|_| world_not_found())?;
+                Ok::<_, NativeError>((name, format!("worlds:{}", request.folder)))
+            }).await.map_err(|_| err("host_failure", "World lookup did not finish"))??;
+            let kernel = app.state::<KernelContext>();
+            let saved = crate::modules::home::content::export_content(&app, &kernel, &name, &item_id)
+                .await.map_err(|_| err("world_export_failed", "Could not export the selected world"))?;
+            return encode(WorldExportResponse { saved });
+        }
         if method == SNAPSHOT {
             let deadline = Instant::now() + PUBLISH_TIMEOUT;
             return self.publish_snapshot(app, decode(params)?, deadline).await;
@@ -109,11 +170,227 @@ impl SessionSources {
                     let instances = managed_instances(&state.versions_root())?.into_values().map(|x| x.info).collect();
                     encode(ListResponse { instances })
                 }
+                GET => {
+                    let request: InstanceRef = decode(params)?;
+                    if !valid_id(&request.instance_id) { return Err(arguments()); }
+                    let instance = managed_instance_for_publish(&state.versions_root(), &request.instance_id, Instant::now() + Duration::from_secs(3))?;
+                    encode(instance.info)
+                }
+                GET_SELECTED => {
+                    let _: ListRequest = decode(params)?;
+                    let selected = state.settings().get::<String>("launch.default_version").unwrap_or_default();
+                    encode(selected_instance(&state.versions_root(), &selected)?)
+                }
+                SELECT => {
+                    let request: SelectInstanceRequest = decode(params)?;
+                    let selected = request.instance_id.as_deref()
+                        .map(|id| instance_action_target(&state, id)).transpose()?;
+                    let name = selected.as_ref().map(|(_, name)| name.as_str()).unwrap_or_default();
+                    state.settings().set("launch.default_version", &name)
+                        .map_err(|_| err("host_failure", "Could not save instance selection"))?;
+                    encode(selected.map(|(instance, _)| instance.info))
+                }
+                GAME_LAUNCH => {
+                    let request: LaunchInstanceRequest = decode(params)?;
+                    use crate::modules::home::launch::{launch_game_with_quick_play, LaunchCtx, QuickPlayTarget};
+                    let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    let target = match request.quick_play {
+                        None => None,
+                        Some(QuickPlay::World { folder }) => {
+                            let root = worlds_root(&instance).ok_or_else(world_not_found)?;
+                            if !world_folder(&folder) || tree_directory(&instance.dir, &root.join(&folder)).is_err() {
+                                return Err(world_not_found());
+                            }
+                            Some(QuickPlayTarget::Singleplayer(folder))
+                        }
+                        Some(QuickPlay::Server { address, port }) => {
+                            let target = crate::platform::launch::quick_play::quick_play_server_target(&address, port)
+                                .map_err(|_| arguments())?;
+                            Some(QuickPlayTarget::Multiplayer(target))
+                        }
+                    };
+                    let ctx = LaunchCtx::from_kernel(&state);
+                    launch_game_with_quick_play(&ctx, &name, true, target)
+                        .map_err(|_| err("game_launch_failed", "The platform could not start the instance"))?;
+                    state.events().publish("sdk.game.launchAccepted", serde_json::json!({"instanceId": &request.instance_id}));
+                    encode(LaunchInstanceResponse { instance_id: request.instance_id, accepted: true })
+                }
+                GAME_STATUS | GAME_STOP => {
+                    #[cfg(target_os = "android")]
+                    if method == GAME_STATUS {
+                        let request: InstanceRef = decode(params)?;
+                        let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                        if instance.meta.android.is_none() {
+                            return Err(err("platform_unsupported", "Game status requires an Android instance"));
+                        }
+                        let running = crate::platform::android::game_session_running(state.paths().android_bridge_dir(), &name)
+                            .map_err(|_| err("host_failure", "Could not query game status"))?;
+                        return encode(GameStatusResponse { running });
+                    }
+                    if !cfg!(target_os = "windows") {
+                        return Err(err("platform_unsupported", "Game process controls are not available on this platform"));
+                    }
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    if instance.meta.android.is_some() || instance.meta.is_uwp() {
+                        return Err(err("platform_unsupported", "Game process controls require a desktop GDK instance"));
+                    }
+                    use crate::modules::home::HomeModule;
+                    if method == GAME_STATUS {
+                        encode(GameStatusResponse { running: HomeModule::game_running(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not query game status"))? })
+                    } else {
+                        encode(GameStopResponse { stopped: HomeModule::kill_game(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not stop game"))? > 0 })
+                    }
+                }
+                WORLDS_LIST => {
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, _) = instance_action_target(&state, &request.instance_id)?;
+                    encode(list_worlds(&instance)?)
+                }
+                CONTENT_LIST => {
+                    use crate::modules::home::content::{list_content, ContentKind};
+                    let request: InstanceRef = decode(params)?;
+                    let (_, name) = instance_action_target(&state, &request.instance_id)?;
+                    let mut entries = Vec::new();
+                    for item in list_content(&state, &name).map_err(|_| scan_error())? {
+                        let kind = match item.kind {
+                            ContentKind::Resources => "resourcePack",
+                            ContentKind::Behavior => "behaviorPack",
+                            ContentKind::Templates => "worldTemplate",
+                            ContentKind::Worlds | ContentKind::Screenshots => continue,
+                        };
+                        if entries.len() >= 512 { return Err(inventory_limit()); }
+                        entries.push(InstalledContentEntry { id: item.id, kind: kind.into(), name: item.name, is_directory: item.is_dir });
+                    }
+                    entries.sort_by(|a, b| a.id.cmp(&b.id));
+                    encode(entries)
+                }
+                RECORDS_DESCRIBE => {
+                    let _: ListRequest = decode(params)?;
+                    encode(serde_json::json!({"record":"instance", "fields":[
+                        {"name":"enableEditorMode", "type":"boolean", "writable":true, "effectiveOn":["windows"]},
+                        {"name":"enableConsole", "type":"boolean", "writable":true, "effectiveOn":["windows"]},
+                        {"name":"notes", "type":"string", "writable":true},
+                        {"name":"tags", "type":"string[]", "writable":true},
+                        {"name":"group", "type":"string", "writable":true}
+                    ]}))
+                }
+                RECORDS_READ => {
+                    let request: InstanceRef = decode(params)?;
+                    let (instance, _) = instance_action_target(&state, &request.instance_id)?;
+                    encode(instance_fields(&instance))
+                }
+                RECORDS_PATCH => {
+                    use crate::modules::home::{HomeModule, VersionMetaUpdate};
+                    let request: InstanceFieldsPatch = decode(params)?;
+                    if request.fields.enable_editor_mode.is_none() && request.fields.enable_console.is_none()
+                        && request.fields.notes.is_none() && request.fields.tags.is_none() && request.fields.group.is_none()
+                    {
+                        return Err(arguments());
+                    }
+                    let _guard = INSTANCE_RECORD_WRITES.lock();
+                    let (mut instance, name) = instance_action_target(&state, &request.instance_id)?;
+                    if request.revision != instance_fields(&instance).revision {
+                        return Err(err("revision_conflict", "Instance fields have changed"));
+                    }
+                    let update = VersionMetaUpdate {
+                        enable_editor_mode: request.fields.enable_editor_mode,
+                        enable_console: request.fields.enable_console,
+                        notes: request.fields.notes,
+                        tags: request.fields.tags,
+                        group: request.fields.group,
+                        ..Default::default()
+                    };
+                    HomeModule::save_meta(&state, &name, &update)
+                        .map_err(|error| match error {
+                            crate::error::KernelError::InvalidArgument(_) => arguments(),
+                            _ => err("host_failure", "Could not save instance fields"),
+                        })?;
+                    instance.meta = VersionMeta::read(&instance.dir)
+                        .ok_or_else(|| err("host_failure", "Could not read saved instance fields"))?;
+                    let fields = instance_fields(&instance);
+                    state.events().publish("instances.fields.changed", serde_json::json!({
+                        "instanceId": &fields.instance_id, "revision": &fields.revision
+                    }));
+                    encode(fields)
+                }
+                LOCATION_PATH => resolve_location_path(&state, decode(params)?),
+                LOCATION_RESOLVE => self.resolve_location(&state.versions_root(), decode(params)?),
+                LOCATION_LIST => self.list_location(&state.versions_root(), decode(params)?),
+                LOCATION_BROWSE => self.browse_location(&state.versions_root(), decode(params)?),
                 SCAN => self.scan(&state, decode(params)?),
                 READ => self.read(&state, decode(params)?),
                 _ => Err(err("unknown_method", "Unknown instance source method")),
             }
         }).await.map_err(|_| err("host_failure", "Instance source worker could not finish"))?
+    }
+
+    fn resolve_location(&self, root: &Path, request: ResolveLocationRequest) -> Result<Value, NativeError> {
+        if !valid_id(&request.instance_id) { return Err(arguments()); }
+        let key = (request.instance_id, request.kind);
+        let (boundary, path) = content_location(root, &key.0, key.1)?;
+        tree_directory(&boundary, &path).map_err(|_| location_unavailable())?;
+        let mut locations = self.locations.lock();
+        if let Some((handle, _)) = locations.iter().find(|(_, value)| **value == key) {
+            return encode(LocationHandle { handle: handle.clone() });
+        }
+        if locations.len() >= 64 { return Err(inventory_limit()); }
+        let handle = Uuid::new_v4().to_string();
+        locations.insert(handle.clone(), key);
+        encode(LocationHandle { handle })
+    }
+
+    fn list_location(&self, root: &Path, request: LocationHandle) -> Result<Value, NativeError> {
+        if !valid_id(&request.handle) { return Err(arguments()); }
+        let (id, kind) = self.locations.lock().get(&request.handle).cloned()
+            .ok_or_else(|| err("location_handle_invalid", "Unknown location handle for this session"))?;
+        if kind == ContentLocation::InstanceRoot { return Err(arguments()); }
+        let (boundary, path) = content_location(root, &id, kind)?;
+        let mut entries = Vec::new();
+        for (index, item) in tree_directory(&boundary, &path).map_err(|_| location_unavailable())?.enumerate() {
+            if index >= 1024 { return Err(inventory_limit()); }
+            let item = item.map_err(|_| location_unavailable())?;
+            let Ok(name) = item.file_name().into_string() else { continue; };
+            if !portable_segment(&name) { continue; }
+            let ty = checked_metadata(&boundary, &item.path()).map_err(|_| location_unavailable())?;
+            if ty.is_file() || ty.is_dir() { entries.push(LocationEntry { name, directory: ty.is_dir() }); }
+        }
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        encode(entries)
+    }
+
+    fn browse_location(&self, root: &Path, request: BrowseLocationRequest) -> Result<Value, NativeError> {
+        const PAGE: usize = 128;
+        const SCAN_LIMIT: usize = 16_384;
+        if !valid_id(&request.handle)
+            || (!request.directory.is_empty() && !portable_tree_path(&request.directory))
+            || request.after.as_deref().is_some_and(|name| !portable_segment(name))
+        { return Err(arguments()); }
+        let (id, kind) = self.locations.lock().get(&request.handle).cloned()
+            .filter(|(_, kind)| *kind == ContentLocation::InstanceRoot)
+            .ok_or_else(|| err("location_handle_invalid", "Unknown instance root handle for this session"))?;
+        let (boundary, root) = content_location(root, &id, kind)?;
+        let directory = if request.directory.is_empty() { root } else { publish_path(&root, &request.directory) };
+        let mut page = BTreeMap::new();
+        for (index, item) in tree_directory(&boundary, &directory).map_err(|_| location_unavailable())?.enumerate() {
+            if index >= SCAN_LIMIT { return Err(inventory_limit()); }
+            let item = item.map_err(|_| location_unavailable())?;
+            let Ok(name) = item.file_name().into_string() else { continue; };
+            if !portable_segment(&name) || name == ID_FILE || request.after.as_ref().is_some_and(|after| &name <= after) { continue; }
+            let ty = item.file_type().map_err(|_| location_unavailable())?;
+            if !ty.is_file() && !ty.is_dir() { continue; }
+            let Ok(meta) = checked_metadata(&boundary, &item.path()) else { continue; };
+            if !meta.is_file() && !meta.is_dir() { continue; }
+            page.insert(name, meta.is_dir());
+            if page.len() > PAGE + 1 { page.pop_last(); }
+        }
+        let more = page.len() > PAGE;
+        if more { page.pop_last(); }
+        let next_after = if more { page.last_key_value().map(|(name, _)| name.clone()) } else { None };
+        let entries = page.into_iter().map(|(name, directory)| LocationEntry { name, directory }).collect();
+        encode(BrowseLocationResponse { entries, next_after })
     }
 
     fn scan(&self, kernel: &KernelContext, request: ScanRequest) -> Result<Value, NativeError> {
@@ -272,6 +549,122 @@ fn page_items<T: Clone>(items: &[(usize, T)], first: usize, next: &mut usize, to
 }
 
 struct ManagedInstance { info: Instance, dir: PathBuf, meta: VersionMeta }
+
+fn location_unavailable() -> NativeError {
+    err("location_unavailable", "The managed content directory is unavailable")
+}
+
+fn content_location(root: &Path, id: &str, kind: ContentLocation) -> Result<(PathBuf, PathBuf), NativeError> {
+    let instance = managed_instance_for_publish(root, id, Instant::now() + Duration::from_secs(3))?;
+    let roots = isolate::content_roots_existing(&instance.dir, &instance.meta);
+    let segment = match kind {
+        ContentLocation::ResourcePacks => isolate::RESOURCE_PACKS_DIR,
+        ContentLocation::BehaviorPacks => isolate::BEHAVIOR_PACKS_DIR,
+        ContentLocation::InstanceRoot => return Ok((instance.dir.clone(), instance.dir)),
+    };
+    Ok((instance.dir, roots.com_mojang.join(segment)))
+}
+
+fn resolve_location_path(kernel: &KernelContext, request: LocationPathRequest) -> Result<Value, NativeError> {
+    if !matches!(&request, LocationPathRequest::Instance { .. })
+        && !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"))
+    {
+        return Err(err("platform_unsupported", "Absolute launcher-wide locations are only available on desktop"));
+    }
+    let path = match request {
+        LocationPathRequest::Data {} => kernel.paths().data_dir().clone(),
+        LocationPathRequest::Cache {} => kernel.paths().cache_dir().clone(),
+        LocationPathRequest::Logs {} => kernel.paths().logs_dir().clone(),
+        LocationPathRequest::Instance { instance_id } => {
+            if !valid_id(&instance_id) { return Err(arguments()); }
+            managed_instance_for_publish(&kernel.versions_root(), &instance_id, Instant::now() + Duration::from_secs(3))?.dir
+        }
+    };
+    if !path.is_absolute() {
+        return Err(err("location_unavailable", "The launcher location is not absolute"));
+    }
+    let path = path.into_os_string().into_string()
+        .map_err(|_| err("location_unavailable", "The launcher location cannot be represented as text"))?;
+    encode(LocationPathResponse { path })
+}
+
+fn instance_fields(instance: &ManagedInstance) -> InstanceFields {
+    let instance_id = instance.info.id.clone();
+    let enable_editor_mode = instance.meta.enable_editor_mode;
+    let enable_console = instance.meta.enable_console;
+    let notes = instance.meta.notes.clone();
+    let tags = instance.meta.tags.clone();
+    let group = instance.meta.group.clone();
+    let visible = serde_json::json!([&instance_id, enable_editor_mode, enable_console, &notes, &tags, &group]);
+    let revision = format!("instance-fields-v2:{:x}", Sha256::digest(visible.to_string().as_bytes()));
+    InstanceFields { instance_id, revision, enable_editor_mode, enable_console, notes, tags, group }
+}
+
+fn world_folder(folder: &str) -> bool {
+    !folder.is_empty() && folder.len() <= 255 && folder.trim() == folder && !folder.starts_with('.')
+        && !folder.contains(['/', '\\', ':']) && !folder.chars().any(char::is_control)
+}
+
+fn world_not_found() -> NativeError { err("world_not_found", "The requested world directory is unavailable") }
+
+fn worlds_root(instance: &ManagedInstance) -> Option<PathBuf> {
+    isolate::first_player_worlds_dir(&isolate::content_roots_existing(&instance.dir, &instance.meta))
+}
+
+fn list_worlds(instance: &ManagedInstance) -> Result<Vec<WorldEntry>, NativeError> {
+    let Some(root) = worlds_root(instance) else { return Ok(Vec::new()); };
+    let entries = tree_directory(&instance.dir, &root).map_err(|_| world_not_found())?;
+    let mut worlds = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index >= INVENTORY_LIMIT { return Err(inventory_limit()); }
+        let entry = entry.map_err(|_| scan_error())?;
+        let Some(folder) = entry.file_name().into_string().ok().filter(|folder| world_folder(folder)) else { continue; };
+        if !entry.file_type().map_err(|_| scan_error())?.is_dir()
+            || tree_directory(&instance.dir, &entry.path()).is_err() { continue; }
+        let path = entry.path();
+        let name = open_scoped(&instance.dir, &path.join("levelname.txt")).ok().and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(1024).read_to_end(&mut bytes).ok()?;
+            let name = String::from_utf8_lossy(&bytes).trim().to_owned();
+            (!name.is_empty()).then_some(name)
+        });
+        if name.is_none() && open_scoped(&instance.dir, &path.join("level.dat")).is_err() { continue; }
+        worlds.push(WorldEntry { name: name.unwrap_or_else(|| folder.clone()), folder });
+        if worlds.len() > 512 { return Err(inventory_limit()); }
+    }
+    worlds.sort_by(|a, b| a.folder.cmp(&b.folder));
+    Ok(worlds)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn cli_instances(kernel: &KernelContext) -> Result<Vec<Instance>, NativeError> {
+    Ok(managed_instances(&kernel.versions_root())?.into_values().map(|instance| instance.info).collect())
+}
+
+pub(crate) fn managed_instance_name(kernel: &KernelContext, id: &str) -> Result<String, NativeError> {
+    instance_action_target(kernel, id).map(|(_, name)| name)
+}
+
+fn instance_action_target(kernel: &KernelContext, id: &str) -> Result<(ManagedInstance, String), NativeError> {
+    if !valid_id(id) { return Err(arguments()); }
+    let instance = managed_instance_for_publish(&kernel.versions_root(), id, Instant::now() + Duration::from_secs(3))?;
+    let name = instance.dir.file_name().and_then(|name| name.to_str())
+        .filter(|name| name.trim() == *name).ok_or_else(arguments)?.to_owned();
+    Ok((instance, name))
+}
+
+fn selected_instance(root: &Path, selected: &str) -> Result<SelectedInstanceResponse, NativeError> {
+    let Ok(dir) = instance_metadata::resolve_version_dir(root, selected) else { return Ok(None); };
+    // Compare directory identity, not the display name. Use the same inventory as LIST
+    // so duplicate persisted IDs and paths outside the managed scope stay excluded.
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(scan_error()),
+    };
+    let expected = root.join(dir.file_name().ok_or_else(arguments)?);
+    Ok(managed_instances(&root)?.into_values().find(|instance| instance.dir == expected).map(|instance| instance.info))
+}
 
 fn managed_instances(root: &Path) -> Result<BTreeMap<String, ManagedInstance>, NativeError> {
     let _guard = INSTANCE_IDS.lock();
@@ -1774,6 +2167,54 @@ mod tests {
         assert!(third.next_cursor.is_none());
         snapshot.entries[0].0 = RESOURCE_FRAME;
         assert_eq!(snapshot.page(1).unwrap_err().code, "instance_inventory_limit");
+    }
+
+    #[test]
+    fn instance_root_browse_pages_custom_directories_and_keeps_handles_session_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("chosen");
+        let custom = dir.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let meta = VersionMeta { name: "Chosen".into(), game_version: "1.26".into(), ..VersionMeta::default() };
+        VersionMeta::write(&dir, &meta).unwrap();
+        for i in 0..129 { fs::write(custom.join(format!("config-{i:03}.txt")), b"").unwrap(); }
+        let session = SessionSources::default();
+        let handle: LocationHandle = decode(session.resolve_location(root, ResolveLocationRequest {
+            instance_id: instance_id(&dir).unwrap(), kind: ContentLocation::InstanceRoot,
+        }).unwrap()).unwrap();
+        let request = |directory: &str, after| BrowseLocationRequest {
+            handle: handle.handle.clone(), directory: directory.into(), after,
+        };
+        let first: BrowseLocationResponse = decode(session.browse_location(root, request("custom", None)).unwrap()).unwrap();
+        assert_eq!(first.entries.len(), 128);
+        let next: BrowseLocationResponse = decode(session.browse_location(root, request("custom", first.next_after)).unwrap()).unwrap();
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.entries[0].name, "config-128.txt");
+        assert!(next.next_after.is_none());
+        assert_eq!(session.browse_location(root, request("../outside", None)).unwrap_err().code, "invalid_arguments");
+        assert_eq!(SessionSources::default().browse_location(root, request("custom", None)).unwrap_err().code, "location_handle_invalid");
+    }
+
+    #[test]
+    fn selected_instance_resolves_only_the_configured_managed_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("chosen");
+        fs::create_dir(&dir).unwrap();
+        let meta = VersionMeta { name: "Display name".into(), game_version: "1.26".into(), ..VersionMeta::default() };
+        VersionMeta::write(&dir, &meta).unwrap();
+        for missing in ["", "missing", "Display name", "../chosen"] {
+            assert!(selected_instance(root, missing).unwrap().is_none());
+        }
+        let selected = selected_instance(root, "chosen").unwrap().unwrap();
+        assert_eq!(selected.name, "Display name");
+        assert_eq!(selected.id, instance_id(&dir).unwrap());
+        let duplicate = root.join("copy");
+        fs::create_dir(&duplicate).unwrap();
+        VersionMeta::write(&duplicate, &meta).unwrap();
+        fs::copy(dir.join(ID_FILE), duplicate.join(ID_FILE)).unwrap();
+        assert!(selected_instance(root, "chosen").unwrap().is_none());
     }
 
     #[test]

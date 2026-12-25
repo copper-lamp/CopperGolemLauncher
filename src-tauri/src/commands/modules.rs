@@ -10,6 +10,7 @@ use crate::commands::into_command_error;
 use crate::error::{CommandResult, KernelError};
 use crate::registry::loader::{AddonLoadReport, ModuleLoader};
 use crate::registry::modules::ModuleInfo;
+use crate::registry::market_install_job::{self, Job as MarketInstallJob};
 use crate::registry::sandbox::{Grant, ModuleSandbox, Permission, ViolationRecord};
 use crate::state::KernelContext;
 
@@ -48,14 +49,14 @@ pub(crate) fn hot_load_development(kernel: &KernelContext, id: &str) -> AddonLoa
 }
 
 /// 热重载：先停掉运行中的会话，再按磁盘当前状态重新装载。
-pub fn hot_reload_module(
+fn hot_reload_module(
     kernel: &KernelContext,
     native: &crate::registry::native_backend::NativeBackends,
     id: &str,
-) -> AddonLoadReport {
-    native.retire_blocking(id);
+) -> Result<AddonLoadReport, KernelError> {
+    native.retire_checked(id).map_err(|error| KernelError::Module(error.to_string()))?;
     kernel.modules().mark_native_stopped(id);
-    hot_load(kernel, id)
+    Ok(hot_load(kernel, id))
 }
 
 /// 导入完成后按启用状态热装载（文件关联 / 启动参数导入使用）。
@@ -74,10 +75,11 @@ pub fn modules_runtime_reload(
     native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
 ) -> CommandResult<AddonLoadReport> {
+    let _operation = crate::registry::install::begin_mutation().map_err(into_command_error)?;
     let kernel = kernel.inner();
-    let report = hot_reload_module(kernel, &native, &id);
+    let report = hot_reload_module(kernel, &native, &id).map_err(into_command_error);
     kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
-    Ok(report)
+    report
 }
 
 /// 切换模块启用状态：附加模块即时热装载/热卸载，内置模块下次启动生效。
@@ -99,7 +101,9 @@ pub fn modules_set_enabled(
         if !enabled {
             // Prevent any new activation before waiting for the existing session.
             crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-            native.retire_blocking(&id);
+            native.retire_checked(&id).map_err(|error| {
+                into_command_error(KernelError::Module(error.to_string()))
+            })?;
             kernel.modules().mark_native_stopped(&id);
         } else {
             // A backend already mapped into this process can never be replaced.
@@ -190,9 +194,46 @@ pub async fn modules_install(
     // Upgrading a module whose backend already ran in-process would leave the old
     // image mapped, so the new version could not be started.
     crate::registry::native_install::reject_loaded_backend(&native, &id)?;
-    crate::registry::install::install_addon(kernel.inner(), &id)
+    crate::registry::install::install_addon(kernel.inner(), &native, &id)
         .await
         .map_err(into_command_error)
+}
+
+/// Submit a specific marketplace version; an update pins the previously installed version.
+#[tauri::command]
+pub fn modules_market_install_start(
+    kernel: State<'_, KernelContext>,
+    native: State<'_, crate::registry::native_backend::NativeBackends>,
+    id: String,
+    version: String,
+    update_from: Option<String>,
+) -> CommandResult<MarketInstallJob> {
+    market_install_job::submit(kernel.inner(), &native, &id, &version, update_from.as_deref()).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_jobs(kernel: State<'_, KernelContext>) -> CommandResult<Vec<MarketInstallJob>> {
+    market_install_job::list(kernel.inner()).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_cancel(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<()> {
+    market_install_job::cancel(kernel.inner(), id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_retry(kernel: State<'_, KernelContext>, native: State<'_, crate::registry::native_backend::NativeBackends>, id: i64) -> CommandResult<MarketInstallJob> {
+    market_install_job::retry(kernel.inner(), &native, id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_remove(kernel: State<'_, KernelContext>, id: i64) -> CommandResult<()> {
+    market_install_job::remove(kernel.inner(), id).map_err(into_command_error)
+}
+
+#[tauri::command]
+pub fn modules_market_install_clear(kernel: State<'_, KernelContext>) -> CommandResult<u64> {
+    market_install_job::clear(kernel.inner()).map_err(into_command_error)
 }
 
 /// 本地导入仅接受原生文件选择结果；调用方不能传入任意路径。
@@ -370,7 +411,9 @@ pub fn modules_uninstall(
 
     if is_native {
         crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-        native.retire_blocking(&id);
+        native.retire_checked(&id).map_err(|error| {
+            into_command_error(KernelError::Module(error.to_string()))
+        })?;
         kernel.modules().mark_native_stopped(&id);
         kernel.sandbox().revoke(&id);
         crate::registry::native_install::uninstall(kernel, &id).map_err(into_command_error)?;

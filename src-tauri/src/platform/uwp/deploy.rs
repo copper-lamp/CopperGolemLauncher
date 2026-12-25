@@ -100,20 +100,18 @@ mod imp {
     use std::os::windows::fs::MetadataExt;
     use std::time::{Duration, Instant};
 
-    use windows::core::{GUID, HSTRING, Interface, PCWSTR};
+    use windows::core::{Interface, GUID, HSTRING, PCWSTR};
     use windows::ApplicationModel::Package;
     use windows::Foundation::{AsyncStatus, IAsyncInfo, Uri};
     use windows::Management::Deployment::{
-        DeploymentProgress, DeploymentResult, PackageManager, RegisterPackageOptions,
+        DeploymentProgress, DeploymentResult, PackageManager, PackageTypes, RegisterPackageOptions,
         RemovalOptions,
     };
     use windows::Win32::Foundation::{CloseHandle, LocalFree, GENERIC_WRITE, HANDLE, HLOCAL};
     use windows::Win32::Security::Authorization::{
         GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
-    use windows::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    };
+    use windows::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE,
         OPEN_EXISTING,
@@ -122,16 +120,14 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-    use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, IApplicationActivationManager};
+    use windows::Win32::UI::Shell::{IApplicationActivationManager, ACTIVATEOPTIONS};
 
     /// `IApplicationActivationManager` 的 CLSID（shobjidl / twinui）。
-    const ACTIVATION_MANAGER_CLSID: GUID =
-        GUID::from_u128(0x45BA127D_10A8_46EA_8AB7_56EA9078943C);
+    const ACTIVATION_MANAGER_CLSID: GUID = GUID::from_u128(0x45BA127D_10A8_46EA_8AB7_56EA9078943C);
     /// 连接点重解析标记（`IO_REPARSE_TAG_MOUNT_POINT`）。
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-    /// `FSCTL_SET_REPARSE_POINT`（`CTL_CODE(FILE_DEVICE_FILE_SYSTEM=9, 41, METHOD_BUFFERED, FILE_WRITE_DATA=2)`）。
-    const FSCTL_SET_REPARSE_POINT: u32 = (9 << 16) | (2 << 14) | (41 << 2);
     /// 文件属性：重解析点。
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     /// 注册 / 卸载的等待上限（GB 级松散注册在本机实测约 10 s，留足余量）。
@@ -204,7 +200,9 @@ mod imp {
             .map_err(|error| UwpError::Manifest(format!("无法创建 PackageManager: {error}")))
     }
 
-    fn collect(iterable: windows::Foundation::Collections::IIterable<Package>) -> Result<Vec<Package>, UwpError> {
+    fn collect(
+        iterable: windows::Foundation::Collections::IIterable<Package>,
+    ) -> Result<Vec<Package>, UwpError> {
         let iterator = iterable
             .First()
             .map_err(|error| UwpError::Manifest(format!("枚举已安装包失败: {error}")))?;
@@ -259,25 +257,7 @@ mod imp {
     pub fn query(identity_name: &str) -> Result<Option<RegisteredPackage>, UwpError> {
         let key = identity_name.to_string();
         in_runtime(Apartment::MultiThreaded, move || {
-            let manager = package_manager()?;
-            let packages = collect(
-                manager
-                    .FindPackages()
-                    .map_err(|error| UwpError::Manifest(format!("枚举已安装包失败: {error}")))?,
-            )?;
-            for package in packages {
-                let info = describe(&package)?;
-                let name = package
-                    .Id()
-                    .map(|id| id.Name().map(|value| value.to_string_lossy()))
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or_default();
-                if name.eq_ignore_ascii_case(&key) {
-                    return Ok(Some(info));
-                }
-            }
-            Ok(None)
+            query_in_runtime(&package_manager()?, &key)
         })
     }
 
@@ -288,7 +268,10 @@ mod imp {
     /// 部署 API 会阻塞数秒（松散注册本机实测约 10 s）。这里不用 `SetCompleted` 委托：
     /// 委托回调要跨线程投递，而本函数已经跑在独立线程上，轮询状态更简单也更好读。
     fn wait_deployment(
-        operation: windows::Foundation::IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>,
+        operation: windows::Foundation::IAsyncOperationWithProgress<
+            DeploymentResult,
+            DeploymentProgress,
+        >,
         stage: &'static str,
     ) -> Result<(), UwpError> {
         let info: IAsyncInfo = operation
@@ -303,14 +286,29 @@ mod imp {
                 AsyncStatus::Completed | AsyncStatus::Error | AsyncStatus::Canceled => {
                     // `GetResults` 在失败时返回部署层的 HRESULT 与错误文本，比
                     // `IAsyncInfo::ErrorCode` 更有信息量（后者只有一个码）。
-                    return operation.GetResults().map(|_| ()).map_err(|error| {
-                        UwpError::Manifest(format!("{stage} 失败: {}", describe_deployment_error(&error)))
-                    });
+                    let result = operation.GetResults().map_err(|error| {
+                        UwpError::Platform(format!(
+                            "{stage} 失败: {}",
+                            describe_deployment_error(&error)
+                        ))
+                    })?;
+                    let code = result.ExtendedErrorCode().map_err(|error| {
+                        UwpError::Platform(format!("{stage}：无法读取部署结果：{error}"))
+                    })?;
+                    if code.is_err() || status != AsyncStatus::Completed {
+                        let text = result.ErrorText().unwrap_or_default();
+                        return Err(UwpError::Platform(format!(
+                            "{stage} 失败: {text} (HRESULT 0x{:08X})",
+                            code.0 as u32
+                        )));
+                    }
+                    return Ok(());
                 }
                 _ => {}
             }
             if Instant::now() > deadline {
-                return Err(UwpError::Manifest(format!("{stage} 超时")));
+                let _ = info.Cancel();
+                return Err(UwpError::Platform(format!("{stage} 超时，请稍后再点启动")));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -318,7 +316,11 @@ mod imp {
 
     /// 把部署错误里的细节抠出来（HRESULT 之外还有 `DeploymentResult::ErrorText`）。
     fn describe_deployment_error(error: &windows::core::Error) -> String {
-        format!("{} (HRESULT 0x{:08X})", error.message(), error.code().0 as u32)
+        format!(
+            "{} (HRESULT 0x{:08X})",
+            error.message(),
+            error.code().0 as u32
+        )
     }
 
     /// 松散注册一个实例目录。
@@ -326,28 +328,55 @@ mod imp {
     /// 会先校验目录里的清单与已注册状态，注册后再回读系统记录，确认**系统认的
     /// 就是这一份目录**——只看 API 返回成功是不够的：Windows 完全可能保留了旧版本的
     /// 注册（`0x80073CFB` 一类冲突），那时「注册成功」而实际指向另一个目录。
-    pub fn register(install_dir: &Path) -> Result<RegisteredPackage, UwpError> {
+    pub fn register(
+        install_dir: &Path,
+        managed_previous: Option<&RegisteredPackage>,
+    ) -> Result<RegisteredPackage, UwpError> {
         let dir = install_dir.to_path_buf();
         let manifest = PackageManifest::read_dir(&dir)?;
         manifest.validate()?;
+        let managed_previous = managed_previous.cloned();
         in_runtime(Apartment::MultiThreaded, move || {
             let manager = package_manager()?;
-            let manifest_path = dir.join(APPX_MANIFEST);
-            let uri = file_uri(&manifest_path)?;
-            let options = RegisterPackageOptions::new()
-                .map_err(|error| UwpError::Manifest(format!("创建注册选项失败: {error}")))?;
-            options
-                .SetForceUpdateFromAnyVersion(true)
-                .map_err(|error| UwpError::Manifest(format!("设置注册选项失败: {error}")))?;
-            let operation = manager
-                .RegisterPackageByUriAsync(&uri, &options)
-                .map_err(|error| {
-                    UwpError::Manifest(format!(
-                        "注册 UWP 包失败: {}",
-                        describe_deployment_error(&error)
-                    ))
-                })?;
-            wait_deployment(operation, "注册 UWP 包")?;
+            let previous = query_in_runtime(&manager, &manifest.identity_name)?;
+            if let Some(package) = previous.as_ref() {
+                if matches_registration(package, &dir, &manifest) {
+                    return Ok(package.clone());
+                }
+                if !package.development_mode || managed_previous.as_ref() != Some(package) {
+                    return Err(UwpError::Platform(
+                        "Windows 已注册商店版或其他位置的同款游戏。为保护原有安装和存档，铜傀儡不会自动卸载它。请在 Windows「设置 → 应用 → 已安装的应用」中确认来源；若要保留它，可改用另一包族的游戏版本。若决定移除，请先备份原版存档，处理后回到铜傀儡再次点击启动。".into(),
+                    ));
+                }
+            }
+            if let Err(error) = register_manifest(&manager, &dir) {
+                let text = error.to_string();
+                let conflict = ["0x80073CFB", "0x80073D06"]
+                    .iter()
+                    .any(|code| text.contains(code));
+                let Some(previous) = previous.filter(|_| conflict) else {
+                    return Err(error);
+                };
+                // 不因错误码猜测归属；注销前再次回读，防止覆盖外部安装。
+                if query_in_runtime(&manager, &manifest.identity_name)?.as_ref() != Some(&previous)
+                {
+                    return Err(error);
+                }
+                remove_registration(&manager, &previous)?;
+                if let Err(error) = register_manifest(&manager, &dir) {
+                    if matches!(
+                        query_in_runtime(&manager, &manifest.identity_name),
+                        Ok(None)
+                    ) {
+                        if let Err(restore) =
+                            register_manifest(&manager, &previous.install_location)
+                        {
+                            log::warn!("[uwp] 恢复旧实例注册失败: {restore}");
+                        }
+                    }
+                    return Err(error);
+                }
+            }
 
             // 回读校验：系统记录必须指向本次的实例目录与预期包族。
             let registered = query_in_runtime(&manager, &manifest.identity_name)?;
@@ -356,29 +385,73 @@ mod imp {
                     "注册后系统里查不到该包（注册未真正生效）".into(),
                 ));
             };
-            if !same_path(&package.install_location, &dir) {
-                return Err(UwpError::Manifest(format!(
-                    "注册后包目录不是该实例：系统记录 `{}`，期望 `{}`",
+            if !matches_registration(&package, &dir, &manifest) {
+                return Err(UwpError::Platform(format!(
+                    "注册后包身份、版本或目录不符：系统记录 {} ({})，期望 {} ({})",
+                    package.full_name,
                     package.install_location.display(),
+                    manifest.package_version,
                     dir.display()
                 )));
             }
-            if !package
-                .family_name
-                .eq_ignore_ascii_case(manifest.family_name())
-            {
-                return Err(UwpError::Manifest(format!(
-                    "注册后包族不匹配：`{}`",
-                    package.family_name
-                )));
-            }
-            if !package.development_mode {
-                return Err(UwpError::Manifest(
-                    "注册结果不是开发模式包（松散注册未生效）".into(),
-                ));
-            }
             Ok(package)
         })
+    }
+
+    fn matches_registration(
+        package: &RegisteredPackage,
+        dir: &Path,
+        manifest: &PackageManifest,
+    ) -> bool {
+        package.development_mode
+            && package
+                .family_name
+                .eq_ignore_ascii_case(manifest.family_name())
+            && package
+                .full_name
+                .split('_')
+                .nth(1)
+                .is_some_and(|version| version == manifest.package_version)
+            && !package.install_location.as_os_str().is_empty()
+            && same_path(&package.install_location, dir)
+    }
+
+    fn register_manifest(manager: &PackageManager, dir: &Path) -> Result<(), UwpError> {
+        let uri = file_uri(&dir.join(APPX_MANIFEST))?;
+        let options = RegisterPackageOptions::new()
+            .and_then(|options| {
+                options.SetDeveloperMode(true)?;
+                options.SetForceUpdateFromAnyVersion(true)?;
+                Ok(options)
+            })
+            .map_err(|error| UwpError::Platform(format!("配置 UWP 注册失败: {error}")))?;
+        let operation = manager
+            .RegisterPackageByUriAsync(&uri, &options)
+            .map_err(|error| {
+                UwpError::Platform(format!(
+                    "注册 UWP 包失败: {}",
+                    describe_deployment_error(&error)
+                ))
+            })?;
+        wait_deployment(operation, "注册 UWP 包")
+    }
+
+    fn remove_registration(
+        manager: &PackageManager,
+        package: &RegisteredPackage,
+    ) -> Result<(), UwpError> {
+        let operation = manager
+            .RemovePackageWithOptionsAsync(
+                &HSTRING::from(package.full_name.as_str()),
+                RemovalOptions::PreserveApplicationData,
+            )
+            .map_err(|error| {
+                UwpError::Platform(format!(
+                    "注销 UWP 包失败: {}",
+                    describe_deployment_error(&error)
+                ))
+            })?;
+        wait_deployment(operation, "注销 UWP 包")
     }
 
     fn query_in_runtime(
@@ -387,7 +460,11 @@ mod imp {
     ) -> Result<Option<RegisteredPackage>, UwpError> {
         let packages = collect(
             manager
-                .FindPackages()
+                .FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
+                    &HSTRING::new(),
+                    &HSTRING::from(format!("{identity_name}_8wekyb3d8bbwe")),
+                    PackageTypes::Main,
+                )
                 .map_err(|error| UwpError::Manifest(format!("枚举已安装包失败: {error}")))?,
         )?;
         for package in packages {
@@ -417,22 +494,10 @@ mod imp {
             let Some(package) = query_in_runtime(&manager, &manifest.identity_name)? else {
                 return Ok(false);
             };
-            if !same_path(&package.install_location, &dir) {
-                // 系统里的注册不是这个目录：不能替用户注销别人的包。
+            if !package.development_mode || !same_path(&package.install_location, &dir) {
                 return Ok(false);
             }
-            let operation = manager
-                .RemovePackageWithOptionsAsync(
-                    &HSTRING::from(package.full_name.clone()),
-                    RemovalOptions::PreserveApplicationData,
-                )
-                .map_err(|error| {
-                    UwpError::Manifest(format!(
-                        "注销 UWP 包失败: {}",
-                        describe_deployment_error(&error)
-                    ))
-                })?;
-            wait_deployment(operation, "注销 UWP 包")?;
+            remove_registration(&manager, &package)?;
             Ok(true)
         })
     }
@@ -455,24 +520,20 @@ mod imp {
     pub fn activate(app_user_model_id: &str) -> Result<u32, UwpError> {
         let aumid = app_user_model_id.to_string();
         // 激活管理器是 shell 的 STA 组件：用 STA 线程（与手工探针一致）。
-        in_runtime(Apartment::SingleThreaded, move || {
-            unsafe {
-                let manager: IApplicationActivationManager =
-                    CoCreateInstance(&ACTIVATION_MANAGER_CLSID, None, CLSCTX_INPROC_SERVER)
-                        .map_err(|error| {
-                            UwpError::Manifest(format!("创建激活管理器失败: {error}"))
-                        })?;
-                let id = HSTRING::from(aumid);
-                let arguments = HSTRING::new();
-                manager
-                    .ActivateApplication(&id, &arguments, ACTIVATEOPTIONS(0))
-                    .map_err(|error| {
-                        UwpError::Manifest(format!(
-                            "激活 UWP 应用失败: {}",
-                            describe_deployment_error(&error)
-                        ))
-                    })
-            }
+        in_runtime(Apartment::SingleThreaded, move || unsafe {
+            let manager: IApplicationActivationManager =
+                CoCreateInstance(&ACTIVATION_MANAGER_CLSID, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|error| UwpError::Manifest(format!("创建激活管理器失败: {error}")))?;
+            let id = HSTRING::from(aumid);
+            let arguments = HSTRING::new();
+            manager
+                .ActivateApplication(&id, &arguments, ACTIVATEOPTIONS(0))
+                .map_err(|error| {
+                    UwpError::Manifest(format!(
+                        "激活 UWP 应用失败: {}",
+                        describe_deployment_error(&error)
+                    ))
+                })
         })
     }
 
@@ -575,6 +636,22 @@ mod imp {
         Ok(())
     }
 
+    #[cfg(test)]
+    #[test]
+    fn junction_writes_to_target_and_unlinks_without_deleting_data() {
+        let root = tempfile::tempdir().expect("create test directory");
+        let target = root.path().join("target");
+        let link = root.path().join("link");
+        std::fs::create_dir(&target).unwrap();
+        create_junction(&link, &target).unwrap();
+        assert!(is_reparse_point(&link));
+        assert!(same_path(&std::fs::read_link(&link).unwrap(), &target));
+        std::fs::write(link.join("marker"), b"instance data").unwrap();
+        remove_junction(&link).unwrap();
+        assert!(!link.exists());
+        assert_eq!(std::fs::read(target.join("marker")).unwrap(), b"instance data");
+    }
+
     /// 摘掉连接点（只删链接，目标目录原样保留）。
     fn remove_junction(link: &Path) -> Result<(), UwpError> {
         std::fs::remove_dir(link).map_err(|error| {
@@ -655,7 +732,10 @@ mod imp {
     ///
     /// 幂等：连接点已经把目标指对时零写入；真实目录（包刚被游戏跑过一次时会出现）
     /// 整体让位到 `<名>.copper-<时间戳>` 而不删除——那是用户数据，删了就找不回来。
-    pub fn redirect_data_dirs(family_name: &str, data_dir: &Path) -> Result<RedirectReport, UwpError> {
+    pub fn redirect_data_dirs(
+        family_name: &str,
+        data_dir: &Path,
+    ) -> Result<RedirectReport, UwpError> {
         std::fs::create_dir_all(data_dir)?;
         let state_dir = package_state_dir(family_name);
         if !state_dir.is_dir() {
@@ -666,65 +746,103 @@ mod imp {
         }
         // 先给实例目录一份与包状态目录一致的 ACL，再建连接点：顺序反了的话，
         // 游戏在第一次写入时就会因为没有写权限而静默失败。
+        if is_reparse_point(data_dir) {
+            return Err(UwpError::Platform(format!(
+                "实例数据根不能是连接点：{}",
+                data_dir.display()
+            )));
+        }
         inherit_package_acl(&state_dir, data_dir)?;
 
         let mut report = RedirectReport {
             state_dir: state_dir.clone(),
             ..Default::default()
         };
-        for name in REDIRECTED_DATA_DIRS {
-            let link = state_dir.join(name);
-            let target = data_dir.join(name);
-            std::fs::create_dir_all(&target)?;
-            if is_reparse_point(&link) {
-                let current = read_junction_target(&link);
-                if current.as_deref().map(|p| same_path(p, &target)).unwrap_or(false) {
-                    inherit_package_acl(&state_dir, &target)?;
-                    report.redirected.push(target);
+        struct Change {
+            link: PathBuf,
+            staged: PathBuf,
+            backup: PathBuf,
+            old_is_link: bool,
+            moved: bool,
+            installed: bool,
+        }
+        let mut changes = Vec::new();
+        let result = (|| -> Result<(), UwpError> {
+            for name in REDIRECTED_DATA_DIRS {
+                let link = state_dir.join(name);
+                let target = data_dir.join(name);
+                std::fs::create_dir_all(&target)?;
+                if is_reparse_point(&target) {
+                    return Err(UwpError::Platform(format!(
+                        "实例数据目录不能是连接点：{}",
+                        target.display()
+                    )));
+                }
+                inherit_package_acl(&state_dir, &target)?;
+                report.redirected.push(target.clone());
+                let old_is_link = is_reparse_point(&link);
+                if old_is_link
+                    && read_junction_target(&link).is_some_and(|old| same_path(&old, &target))
+                {
                     continue;
                 }
-                remove_junction(&link)?;
-            } else if link.is_dir() {
-                // 真实目录：整体让位（不删用户数据），再建连接点。
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|value| value.as_secs())
-                    .unwrap_or(0);
-                let mut aside = state_dir.join(format!("{name}.copper-{stamp}"));
-                let mut attempt = 0;
-                while aside.exists() {
-                    attempt += 1;
-                    aside = state_dir.join(format!("{name}.copper-{stamp}-{attempt}"));
-                }
-                std::fs::rename(&link, &aside).map_err(|error| {
-                    UwpError::Io(std::io::Error::new(
-                        error.kind(),
-                        format!(
-                            "无法把已有的包数据目录让位（{} -> {}）: {error}",
-                            link.display(),
-                            aside.display()
-                        ),
-                    ))
-                })?;
-                log::warn!(
-                    "[uwp] 包数据目录 `{}` 已整体让位到 `{}`（用户数据未删除）",
-                    link.display(),
-                    aside.display()
-                );
-                report.moved_aside.push(aside);
-            } else if link.exists() {
-                // 同名文件：不是我们该处理的东西，直接让位。
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|value| value.as_secs())
-                    .unwrap_or(0);
-                let aside = state_dir.join(format!("{name}.copper-{stamp}"));
-                std::fs::rename(&link, &aside)?;
-                report.moved_aside.push(aside);
+                let token = uuid::Uuid::new_v4();
+                let staged = state_dir.join(format!("{name}.copper-new-{token}"));
+                let backup = state_dir.join(format!("{name}.copper-{token}"));
+                changes.push(Change {
+                    link,
+                    staged,
+                    backup,
+                    old_is_link,
+                    moved: false,
+                    installed: false,
+                });
+                create_junction(&changes.last().expect("just pushed").staged, &target)?;
             }
-            create_junction(&link, &target)?;
-            inherit_package_acl(&state_dir, &target)?;
-            report.redirected.push(target);
+            for change in &mut changes {
+                match std::fs::symlink_metadata(&change.link) {
+                    Ok(_) => {
+                        std::fs::rename(&change.link, &change.backup)?;
+                        change.moved = true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                std::fs::rename(&change.staged, &change.link)?;
+                change.installed = true;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for change in changes.iter().rev() {
+                if change.installed {
+                    if let Err(restore) = remove_junction(&change.link) {
+                        log::error!("[uwp] 回滚连接点 {} 失败: {restore}", change.link.display());
+                        continue;
+                    }
+                } else if std::fs::symlink_metadata(&change.staged).is_ok() {
+                    let _ = remove_junction(&change.staged);
+                }
+                if change.moved {
+                    if let Err(restore) = std::fs::rename(&change.backup, &change.link) {
+                        log::error!(
+                            "[uwp] 无法恢复 {}，原数据仍保存在 {}: {restore}",
+                            change.link.display(),
+                            change.backup.display()
+                        );
+                    }
+                }
+            }
+            return Err(error);
+        }
+        for change in changes.into_iter().filter(|change| change.moved) {
+            if change.old_is_link {
+                if let Err(error) = remove_junction(&change.backup) {
+                    log::warn!("[uwp] 清理旧连接点失败: {error}");
+                }
+            } else {
+                report.moved_aside.push(change.backup);
+            }
         }
         Ok(report)
     }
@@ -769,7 +887,10 @@ mod imp {
     pub fn query(_identity_name: &str) -> Result<Option<RegisteredPackage>, UwpError> {
         unsupported()
     }
-    pub fn register(_install_dir: &Path) -> Result<RegisteredPackage, UwpError> {
+    pub fn register(
+        _install_dir: &Path,
+        _managed_previous: Option<&RegisteredPackage>,
+    ) -> Result<RegisteredPackage, UwpError> {
         unsupported()
     }
     pub fn unregister(_install_dir: &Path) -> Result<bool, UwpError> {

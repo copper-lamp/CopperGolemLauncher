@@ -48,6 +48,8 @@ import {
   homeLaunch,
   homeVersionSaveMeta,
   homeVersionsList,
+  homeDashboardEntries,
+  type DashboardEntry,
   type ClientView,
   type VersionView,
 } from "../../api/home";
@@ -245,11 +247,22 @@ const primaryLabel = computed(() => {
   return t("module.home.play");
 });
 
+let initialDashboard: Promise<{ entries: DashboardEntry[] } | { error: unknown }> | undefined;
+function takeInitialDashboard() {
+  const snapshot = initialDashboard;
+  initialDashboard = undefined;
+  return snapshot;
+}
+
 onMounted(async () => {
+  const initialVersions = refresh();
+  if (mode.value === "default") {
+    initialDashboard = homeDashboardEntries().then(entries => ({ entries }), error => ({ error }));
+  }
   welcomeTimer = window.setInterval(() => {
     nowTick.value = Date.now();
   }, WELCOME_TICK_MS);
-  await refresh();
+  await initialVersions;
   await loadClients();
   void syncSessionState(selectedName.value);
   // 版本安装 / 删除事件直达刷新，无需重启。
@@ -361,18 +374,7 @@ async function launch() {
 
 async function stop() {
   const version = current.value;
-  if (!version || isAndroid.value) return;
-  stopping.value = true;
-  try {
-    await homeGameKill(version.name);
-    showToast(t("module.home.toast.stopped"), "success");
-  } catch (e) {
-    showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
-    // 终止失败时以真实进程状态为准：可能游戏已经自己退了。
-    void syncSessionState(version.name);
-  } finally {
-    stopping.value = false;
-  }
+  if (version) await stopNamed(version.name);
 }
 
 /** 默认模式：从磁贴直接启动 / 结束指定实例。 */
@@ -397,12 +399,13 @@ async function stopNamed(name: string) {
   if (!name || stopping.value || isAndroid.value) return;
   stopping.value = true;
   try {
-    await homeGameKill(name);
-    showToast(t("module.home.toast.stopped"), "success");
+    const stopped = await homeGameKill(name);
+    if (stopped > 0) showToast(t("module.home.toast.stopped"), "success");
   } catch (e) {
     showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
-    void syncSessionState(name);
   } finally {
+    // 返回 0 表示目标已经退出；旧会话可能没有收到退出事件。
+    await syncSessionState(name);
     stopping.value = false;
   }
 }
@@ -442,6 +445,7 @@ function goDownload() {
           class="home-default home-page__content"
           :class="{ 'home-page__content--expanded': expandedWindow }"
           :versions="versions"
+          :take-initial-dashboard="takeInitialDashboard"
           :selected-name="selectedName"
           :session="session"
           :launching="launching"

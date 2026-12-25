@@ -71,7 +71,7 @@ jobs:
       # 附加模块 helper 是独立 crate 的 bin，不在主 crate 的编译单元里，
       # externalBin 只负责「把它放进安装包」，不会替我们编译，所以打包前先产出
       # src-tauri/binaries/copper-module-helper-<triple>.exe。
-      - name: 构建附加模块 helper
+      - name: 暂存附加模块 helper 和 cglctl
         run: node scripts/stage-module-helper.mjs
 
       - name: 校验生产遥测构建配置

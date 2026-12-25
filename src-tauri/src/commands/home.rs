@@ -270,10 +270,13 @@ pub fn home_logo_remove(kernel: State<'_, KernelContext>, name: String) -> Comma
 
 /// 开始页默认模式：跨实例扫描本地世界与外部服务器。
 #[tauri::command]
-pub fn home_dashboard_entries(
+pub async fn home_dashboard_entries(
     kernel: State<'_, KernelContext>,
 ) -> CommandResult<Vec<dashboard::DashboardEntry>> {
-    Ok(dashboard::entries(kernel.inner()))
+    let kernel = kernel.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || dashboard::entries(&kernel))
+        .await
+        .map_err(|error| into_command_error(KernelError::Module(error.to_string())))
 }
 
 /// 版本已加入资源清单。
@@ -663,8 +666,7 @@ pub fn home_version_open_dir(
 
 /// 与 `[from_ms, to_ms)` 相交的已结算游玩会话，按开始时间升序。
 ///
-/// 只返回已结算会话：进行中的那一段由前端用 `game.launched` / `game.exited` 自行
-/// 叠加，避免「查询瞬间刚开一局」把半截数据写进热力图。时区切分在前端做，
+/// 只返回已结算会话；前端在收到退出通知后重新查询。时区切分在前端做，
 /// 内核只认 UTC 毫秒（契约第二节）。
 #[tauri::command]
 pub fn home_playtime_sessions(
@@ -677,6 +679,9 @@ pub fn home_playtime_sessions(
         return Err(into_command_error(KernelError::InvalidArgument(format!(
             "游玩时长查询区间无效：from_ms={from_ms} 晚于 to_ms={to_ms}"
         ))));
+    }
+    if from_ms == to_ms {
+        return Ok(Vec::new());
     }
     Ok(kernel.playtime().sessions(from_ms, to_ms))
 }

@@ -4,7 +4,7 @@
 //! 命令层通过 Tauri 管理的同一个上下文向前端暴露能力。上下文不持有业务状态，
 //! 仅做聚合，因此可安全共享。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::platform::Backends;
 use crate::registry::events::EventBus;
@@ -26,6 +26,7 @@ use crate::services::registry::RegistryService;
 use crate::services::settings::SettingsService;
 use crate::services::theme::ThemeService;
 use crate::services::tips::TipsService;
+use crate::services::translation::{TranslationError, TranslationService};
 use crate::services::updater::UpdaterService;
 use crate::services::window::MainWindow;
 
@@ -42,7 +43,7 @@ pub struct KernelContext {
     settings: Arc<SettingsService>,
     i18n: Arc<I18nService>,
     theme: Arc<ThemeService>,
-    tips: Arc<TipsService>,
+    tips: Arc<OnceLock<Arc<TipsService>>>,
     /// GitHub 统一加速：更新检查 / 元数据 / 文档 / LIP / 下载队列共用。
     github_proxy: Arc<GithubProxyService>,
     /// 游玩时长采集：会话级 UTC 毫秒记录（开始页「游玩足迹 / 陪伴时间」的数据源）。
@@ -53,16 +54,18 @@ pub struct KernelContext {
     lip_jobs: Arc<LipJobs>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
-        /// LLM 配置（内核内任何 AI 相关服务的单一访问器）。
-        llm: Arc<LlmConfigService>,
+    /// LLM 配置首次使用时装配，所有 KernelContext 副本共享。
+    llm: Arc<OnceLock<Arc<LlmConfigService>>>,
+    translation: Arc<OnceLock<Arc<TranslationService>>>,
+    translation_init: Arc<parking_lot::Mutex<()>>,
     updater: Arc<UpdaterService>,
     events: Arc<EventBus>,
     intents: Arc<IntentRegistry>,
     modules: Arc<ModuleRegistry>,
     sandbox: Arc<ModuleSandbox>,
     module_storage: Arc<ModuleStorage>,
-    /// 元数据客户端（`cgl-libs` 索引 / 分片）。命令层就绪前可能为 None。
-    registry: Option<Arc<RegistryService>>,
+    /// 元数据客户端首次访问时构造；内核上下文的克隆共享同一实例。
+    registry: Arc<OnceLock<RegistryService>>,
 }
 
 impl KernelContext {
@@ -76,19 +79,16 @@ impl KernelContext {
         settings: Arc<SettingsService>,
         i18n: Arc<I18nService>,
         theme: Arc<ThemeService>,
-        tips: Arc<TipsService>,
         github_proxy: Arc<GithubProxyService>,
         playtime: Arc<PlaytimeService>,
         download: Arc<DownloadService>,
         account: Arc<AccountService>,
         window: Arc<MainWindow>,
-        llm: Arc<LlmConfigService>,
         updater: Arc<UpdaterService>,
         events: Arc<EventBus>,
         intents: Arc<IntentRegistry>,
         modules: Arc<ModuleRegistry>,
         sandbox: Arc<ModuleSandbox>,
-        registry: Option<Arc<RegistryService>>,
     ) -> Self {
         let module_storage = Arc::new(ModuleStorage::new(paths.data_dir()));
         Self {
@@ -99,7 +99,7 @@ impl KernelContext {
             settings,
             i18n,
             theme,
-            tips,
+            tips: Arc::default(),
             github_proxy,
             playtime,
             download,
@@ -107,14 +107,16 @@ impl KernelContext {
             lip_jobs: Arc::default(),
             account,
             window,
-            llm,
+            llm: Arc::default(),
+            translation: Arc::default(),
+            translation_init: Arc::default(),
             updater,
             events,
             intents,
             modules,
             sandbox,
             module_storage,
-            registry,
+            registry: Arc::default(),
         }
     }
 
@@ -155,7 +157,7 @@ impl KernelContext {
 
     /// 加载提示（内核通用能力，模块经命令层取用）。
     pub fn tips(&self) -> &Arc<TipsService> {
-        &self.tips
+        self.tips.get_or_init(|| Arc::new(TipsService::new(self.i18n.clone())))
     }
 
     /// GitHub 统一加速服务（代理候选链 / 测速 / 地区默认）。
@@ -191,7 +193,35 @@ impl KernelContext {
 
     /// LLM 配置（内核内任何 AI 相关服务的单一访问器）。
     pub fn llm(&self) -> &Arc<LlmConfigService> {
-        &self.llm
+        self.llm.get_or_init(|| {
+            Arc::new(LlmConfigService::new(
+                Arc::clone(&self.settings),
+                crate::platform::as_secret(&self.backends),
+            ))
+        })
+    }
+
+    pub(crate) fn initialized_translation(&self) -> Option<&Arc<TranslationService>> {
+        self.translation.get()
+    }
+
+    pub(crate) fn translation(&self) -> Result<&Arc<TranslationService>, TranslationError> {
+        if let Some(service) = self.translation.get() {
+            return Ok(service);
+        }
+        let _init = self.translation_init.lock();
+        if let Some(service) = self.translation.get() {
+            return Ok(service);
+        }
+        let service = TranslationService::new(
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+            crate::platform::as_secret(&self.backends),
+        ).map_err(|error| {
+            log::warn!("[translation] Could not initialize service: {error}");
+            TranslationError::from(error)
+        })?;
+        Ok(self.translation.get_or_init(|| Arc::new(service)))
     }
 
     pub fn updater(&self) -> &Arc<UpdaterService> {
@@ -220,7 +250,9 @@ impl KernelContext {
     }
 
     /// 元数据客户端（`cgl-libs`：索引 / 分片 / 三级校验 / 防降级锚点）。
-    pub fn registry(&self) -> Option<&Arc<RegistryService>> {
-        self.registry.as_ref()
+    pub fn registry(&self) -> &RegistryService {
+        self.registry.get_or_init(|| {
+            RegistryService::new(self.settings.clone(), &self.paths, self.github_proxy.clone())
+        })
     }
 }

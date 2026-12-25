@@ -43,6 +43,7 @@ import type { GameSessionState } from "../../composables/useGameSession";
 
 const props = defineProps<{
   versions: VersionView[];
+  takeInitialDashboard?: () => Promise<{ entries: DashboardEntry[] } | { error: unknown }> | undefined;
   selectedName: string;
   session: GameSessionState;
   launching: boolean;
@@ -95,19 +96,25 @@ const entries = ref<DashboardEntry[]>([]);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 
-async function load() {
+let loadRevision = 0;
+async function load(initial = false) {
+  const revision = ++loadRevision;
   loading.value = true;
   loadError.value = null;
   try {
-    entries.value = await homeDashboardEntries();
+    const prefetched = initial ? props.takeInitialDashboard?.() : undefined;
+    const result = prefetched ? await prefetched : { entries: await homeDashboardEntries() };
+    if ("error" in result) throw result.error;
+    if (revision === loadRevision) entries.value = result.entries;
   } catch (e) {
-    loadError.value = String(e).replace(/^Error:\s*/, "");
+    if (revision === loadRevision) loadError.value = String(e).replace(/^Error:\s*/, "");
   } finally {
-    loading.value = false;
+    if (revision === loadRevision) loading.value = false;
   }
 }
 
-function detailOf(name: string) {
+function detailOf(name: string, event: MouseEvent) {
+  if (name && event.isTrusted) performance.mark("copper:home:detail-input");
   emit("detail", name);
 }
 
@@ -142,7 +149,7 @@ async function launchEntry(entry: DashboardEntry) {
 }
 
 const currentVersion = computed(() => props.versions.find((version) => version.name === props.selectedName) ?? null);
-onMounted(() => void load());
+onMounted(() => void load(true));
 
 watch(
   () => props.versions.length,
@@ -217,7 +224,7 @@ watch(
             class="launch__detail"
             :title="t('module.home.detail')"
             :aria-label="t('module.home.detail')"
-            @click="detailOf(selectedName)"
+            @click="detailOf(selectedName, $event)"
           >
             <Settings2 :size="18" />
           </button>
@@ -233,7 +240,7 @@ watch(
             class="list__rescan"
             :title="t('module.home.default.rescan')"
             :aria-label="t('module.home.default.rescan')"
-            @click="load"
+            @click="load()"
           >
             <RefreshCw :size="16" :class="{ spin: loading }" />
           </button>

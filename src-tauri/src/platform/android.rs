@@ -326,6 +326,31 @@ pub fn request_prepare_with_activation(
     Ok(())
 }
 
+/// Probe the game Activity's POSIX record lock without taking or deleting it.
+#[cfg(target_os = "android")]
+pub(crate) fn game_session_running(bridge: &std::path::Path, instance: &str) -> std::io::Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::{fs::File, io, os::fd::AsRawFd};
+    let key = format!("{:x}", Sha256::digest(instance.as_bytes()));
+    let file = match File::open(bridge.join("game-sessions").join(key)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // FileChannel.tryLock uses POSIX record locking; flock is a separate lock namespace.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    loop {
+        // SAFETY: fd is live and F_GETLK writes a flock into the provided buffer.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } != -1 {
+            return Ok(lock.l_type != libc::F_UNLCK as libc::c_short);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+    }
+}
+
 /// Exit record written by the Java host, relative to the data root.
 pub const EXIT_RECORD_FILE: &str = "game_exit.json";
 

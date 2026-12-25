@@ -138,6 +138,8 @@ pub struct ModuleInfo {
     pub(crate) native_install: Option<super::native_install::NativeInstallView>,
     /// 是否因越权被沙箱强制停用（仅附加模块可能为真）。
     pub suspended: bool,
+    /// Whether the installed version has verified marketplace provenance.
+    pub market_update_allowed: bool,
 }
 
 /// 模块注册表。
@@ -239,6 +241,12 @@ impl ModuleRegistry {
             return None;
         }
         self.addon_manifests.read().get(id).cloned()
+    }
+
+    /// Snapshot enabled manifests without starting any native backend.
+    pub(crate) fn active_addon_manifests(&self, kernel: &KernelContext) -> Vec<Arc<crate::registry::manifest::ModuleManifest>> {
+        let ids: Vec<String> = self.addon_manifests.read().keys().cloned().collect();
+        ids.iter().filter_map(|id| self.active_addon_manifest(kernel, id)).collect()
     }
 
     /// 某模块的来源（未登记时保守地按附加模块处理）。
@@ -464,6 +472,7 @@ impl ModuleRegistry {
                 error_code: retired.then_some(NODE_BACKEND_REMOVED),
                 native_install: super::native_install::install_view(kernel, name),
                 suspended: kernel.sandbox().is_suspended(name),
+                market_update_allowed: super::install::market_update_allowed(kernel, name),
             });
         }
 
@@ -578,6 +587,7 @@ impl ModuleRegistry {
                     error_code: None,
                     native_install: (!origin.is_builtin()).then(|| super::native_install::install_view(kernel, id)).flatten(),
                     suspended: kernel.sandbox().is_suspended(id),
+                    market_update_allowed: !origin.is_builtin() && super::install::market_update_allowed(kernel, id),
                 }
             })
             .collect()

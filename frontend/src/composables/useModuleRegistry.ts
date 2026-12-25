@@ -15,16 +15,15 @@ import {
   type ModuleInfo,
 } from "../api/modules";
 import {
-  pickLocalized,
   registryModules,
   registryRefresh,
-  registryStatus,
   unavailableRegistryStatus,
   type RegistryModuleEntry,
   type RegistryStatus,
 } from "../api/registry";
 import { t, useLocaleRef } from "../i18n";
 import { currentPlatform } from "./usePlatform";
+import { compareImportVersions } from "../services/import-version";
 
 /** 内核 `Module` trait 契约版本，当前支持 1 与 2（2.3.2 `api_version`）。 */
 const SUPPORTED_API_VERSION = 2;
@@ -163,9 +162,8 @@ function entryBlockedBy(
 ): BlockReason[] {
   const reasons: BlockReason[] = [];
 
-  if (entry.status !== "approved") reasons.push("approval");
-  const asset = entry.assets?.find((a) => a.platform === currentPlatform());
-  if (!asset || !/^[a-f0-9]{64}$/i.test(asset.sha256 ?? "")) reasons.push("asset");
+  if (entry.installable === true) return reasons;
+  if (entry.blocked_reason_key?.endsWith("not_approved")) reasons.push("approval");
   if (entry.yanked === true) reasons.push("yanked");
 
   if (typeof schemaVersion === "number" && schemaVersion > SUPPORTED_SCHEMA_VERSION) {
@@ -193,6 +191,7 @@ function entryBlockedBy(
     reasons.push("api_version");
   }
 
+  if (reasons.length === 0) reasons.push("asset");
   return reasons;
 }
 
@@ -250,8 +249,8 @@ function makeRow(
 
   let hasUpdate = false;
   if (installedVersion && remoteVersion) {
-    const cmp = compareSemver(remoteVersion, installedVersion);
-    hasUpdate = cmp !== null && cmp > 0;
+    const cmp = compareImportVersions(remoteVersion, installedVersion);
+    hasUpdate = cmp !== null && cmp > 0 && !local?.is_builtin && local?.market_update_allowed === true && !!entry && entryBlockedBy(entry, launcherVersion, schemaVersion).length === 0;
   }
 
   return {
@@ -259,7 +258,7 @@ function makeRow(
     local,
     entry,
     displayName: resolveDisplayName(local, entry),
-    summary: pickLocalized(entry?.summary, locale.value),
+    summary: entry?.summary ?? "",
     installedVersion,
     remoteVersion,
     hasUpdate,
@@ -301,9 +300,9 @@ async function loadLocal(): Promise<void> {
  */
 async function loadRegistry(force: boolean): Promise<void> {
   try {
-    const next = force ? await registryRefresh(true) : await registryStatus();
+    const next = await registryRefresh(force);
     status.value = next;
-    if (!next.available) {
+    if (next.availability === "unavailable") {
       phase.value = "unavailable";
       entries.value = [];
       return;
@@ -333,11 +332,11 @@ async function ensureLoaded(): Promise<void> {
 }
 
 /** 手动刷新：本地模块列表与远端元数据一起重取。 */
-async function refresh(): Promise<void> {
+async function refresh(force = true): Promise<void> {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
-    await Promise.allSettled([loadLocal(), loadRegistry(true)]);
+    await Promise.allSettled([loadLocal(), loadRegistry(force)]);
   } finally {
     refreshing.value = false;
   }
@@ -374,7 +373,7 @@ export function useModuleRegistry() {
   const degraded = computed(() => {
     const s = status.value;
     if (!s) return false;
-    return !s.available || s.stale || s.using_last_known_good;
+    return s.availability !== "ready" || s.degraded || s.using_last_known_good;
   });
   /** 索引契约版本是否高于客户端支持值（需提示升级启动器）。 */
   const schemaTooNew = computed(() => computeSchemaTooNew(status.value));
@@ -391,8 +390,10 @@ export function useModuleRegistry() {
     localLoading,
     refreshing,
     ensureLoaded,
+    checkOnOpen: () => phase.value === "idle" ? ensureLoaded() : refresh(false),
     refresh,
     reloadForLocale,
+    reloadLocal: loadLocal,
     setLauncherVersion,
   };
 }

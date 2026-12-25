@@ -475,11 +475,7 @@ impl RegistryService {
 
                 // 2c) minisign 验签。公钥未配置时如实返回 NotConfigured，绝不冒充"已验证"；
                 //     验签失败则拒绝该数据并使用 last-known-good（文档 2.9.6）。
-                let sig_text = self.fetch_signature_file(&index.repo_commit).await;
-                let outcome = match sig_text {
-                    Some(text) => self.signer.verify_index(&bytes, &text),
-                    None => self.signer.verify_index(&bytes, ""),
-                };
+                let outcome = self.fetch_verified_signature(&index.repo_commit, &bytes).await;
                 // 索引可经第三方代理传输后，"缺签名"不能再放行：代理有能力剥离
                 // 或替换签名文件。只有真正 Verified 才接受，NotConfigured /
                 // SignatureMissing / Failed 一律拒绝（宁可不可用，不可无签名信任）。
@@ -730,20 +726,30 @@ impl RegistryService {
     }
 
     /// 拉取 `index.json.minisig`（尽力而为；缺失时返回 `None`，由验签器如实归类）。
-    async fn fetch_signature_file(&self, commit: &str) -> Option<String> {
-        let client = self.build_client().ok()?;
-        for url in self.github_proxy.registry_candidates("index.json.minisig", commit) {
+    async fn fetch_verified_signature(&self, commit: &str, bytes: &[u8]) -> signature::VerifyOutcome {
+        let mut outcome = self.signer.verify_index(bytes, "");
+        let Ok(client) = self.build_client() else { return outcome; };
+        for url in self.published_candidates("index.json.minisig", commit) {
             if let Ok(resp) = client.get(&url).send().await {
                 if resp.status().is_success() {
                     if let Ok(text) = resp.text().await {
                         if !text.trim().is_empty() {
-                            return Some(text);
+                            outcome = self.signer.verify_index(bytes, &text);
+                            if outcome.status().is_verified() { return outcome; }
                         }
                     }
                 }
             }
         }
-        None
+        outcome
+    }
+
+    fn published_candidates(&self, path: &str, source_commit: &str) -> Vec<String> {
+        let mut urls = self.github_proxy.registry_candidates(path, source_commit);
+        for url in self.github_proxy.registry_candidates(path, "main") {
+            if !urls.contains(&url) { urls.push(url); }
+        }
+        urls
     }
 
     /// 是否处于本会话降权状态。
@@ -913,6 +919,9 @@ impl RegistryService {
                     urls.push(candidate);
                 }
             }
+        }
+        for candidate in self.github_proxy.registry_candidates(&entry.path, "main") {
+            if !urls.contains(&candidate) { urls.push(candidate); }
         }
         let order = mirror::order_candidates(&urls, demoted);
         let mut last_fault = IndexFault::NetworkUnreachable;

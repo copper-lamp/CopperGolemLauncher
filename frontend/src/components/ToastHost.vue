@@ -5,15 +5,29 @@
 // 前台卡片依次是标题、可选说明、操作按钮、关闭按钮，底部用进度条表示剩余时间。
 // 动效由 motion-v 负责，堆叠位移和透明度走 CSS 过渡。
 
-import { computed } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "motion-v";
 import { X } from "@lucide/vue";
-import { useToast, type ToastItem } from "../composables/useToast";
+import { showActionToast, useToast, type ToastItem } from "../composables/useToast";
 import { motionEnabled } from "../composables/useVisualPreferences";
 import { useI18n } from "../i18n";
 
 const { items, dismiss } = useToast();
 const { t } = useI18n();
+let closed = false;
+let unlisten: UnlistenFn | undefined;
+onMounted(() => {
+  void listen<{ source: string; message: string; kind: ToastItem["kind"] }>("sdk-extension-notice", ({ payload }) => {
+    if (closed || !payload || typeof payload.source !== "string" || typeof payload.message !== "string") return;
+    const kind = payload.kind === "error" || payload.kind === "success" ? payload.kind : "info";
+    showActionToast(payload.source + "\n" + payload.message, { kind, durationMs: 4000 });
+  }).then(stop => {
+    if (closed) stop();
+    else unlisten = stop;
+  }).catch(error => console.warn("Could not subscribe to extension notices", error));
+});
+onUnmounted(() => { closed = true; unlisten?.(); });
 
 /** 后面最多露出的堆叠层数；再多也只是重复的边，没有信息量。 */
 const MAX_STACK_DEPTH = 4;

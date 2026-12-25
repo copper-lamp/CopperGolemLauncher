@@ -75,6 +75,9 @@ use crate::services::instance_query::{self, to_view};
 pub struct VersionMetaUpdate {
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub group: Option<String>,
     /// 实例模式切换。
     pub mode: Option<String>,
     /// 客户端库记录 id；空串表示清除。
@@ -211,6 +214,16 @@ impl HomeModule {
         let mut meta = VersionMeta::read(&dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
         if compatibility::is_bound(&dir) { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); }
+        let valid_label = |label: &str| label.len() <= 128 && !label.chars().any(char::is_control);
+        if update.notes.as_ref().is_some_and(|notes| notes.len() > 8192 || notes.contains('\0'))
+            || update.group.as_ref().is_some_and(|group| !valid_label(group))
+            || update.tags.as_ref().is_some_and(|tags| tags.len() > 64 || tags.iter().any(|tag| tag.trim().is_empty() || !valid_label(tag)))
+        {
+            return Err(KernelError::InvalidArgument("Invalid instance notes, tags or group".into()));
+        }
+        if let Some(value) = &update.notes { meta.notes.clone_from(value); }
+        if let Some(value) = &update.tags { meta.tags.clone_from(value); }
+        if let Some(value) = &update.group { meta.group.clone_from(value); }
         if let Some(v) = update.enable_editor_mode {
             meta.enable_editor_mode = v;
         }
@@ -271,6 +284,11 @@ impl HomeModule {
         }
         let mut meta = VersionMeta::read(&old_dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{old_name}` 不存在")))?;
+        let _package_operation = if old_dir != new_dir && meta.is_uwp() {
+            let guard = uwp_launch::package_operation()?;
+            uwp_launch::cleanup(&old_dir, &meta)?;
+            Some(guard)
+        } else { None };
         if old_dir != new_dir {
             std::fs::rename(&old_dir, &new_dir)?;
         }
@@ -295,11 +313,11 @@ impl HomeModule {
         if launch::is_process_running_at_path(&exe) {
             return Err(KernelError::InvalidArgument("游戏运行中，无法删除".into()));
         }
-        if let Some(meta) = VersionMeta::read(&dir) {
-            if meta.is_uwp() {
-                uwp_launch::cleanup(&dir, &meta);
-            }
-        }
+        let _package_operation = if let Some(meta) = VersionMeta::read(&dir).filter(|meta| meta.is_uwp()) {
+            let guard = uwp_launch::package_operation()?;
+            uwp_launch::cleanup(&dir, &meta)?;
+            Some(guard)
+        } else { None };
         if compatibility::is_bound(&dir) { compatibility::detach(&dir)?; } else { std::fs::remove_dir_all(&dir)?; }
         kernel
             .events()
@@ -319,7 +337,12 @@ impl HomeModule {
     pub fn game_running(kernel: &KernelContext, name: &str) -> Result<bool, KernelError> {
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
-        Ok(launch::is_process_running_at_path(&launch::game_exe_path(&dir)))
+        let exe = launch::game_exe_path(&dir);
+        let running = launch::is_process_running_at_path(&exe);
+        if running {
+            monitor::observe_running(kernel.events(), kernel.runtime(), name, dir, exe);
+        }
+        Ok(running)
     }
 
     /// 结束该版本运行中的游戏进程，返回结束的进程数。

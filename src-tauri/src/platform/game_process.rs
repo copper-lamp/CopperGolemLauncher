@@ -35,14 +35,14 @@ pub fn is_process_running_at_path(exe_path: &std::path::Path) -> bool {
 /// 避免两条链路对「哪个进程属于这个版本」的判断出现分歧。
 #[cfg(windows)]
 fn pids_at_path(exe_path: &std::path::Path) -> Vec<u32> {
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
     let target = normalize_path(exe_path);
@@ -62,7 +62,11 @@ fn pids_at_path(exe_path: &std::path::Path) -> Vec<u32> {
             let name = exe_name.to_string().unwrap_or_default();
             if is_game_exe_name(&name) {
                 if let Ok(handle) =
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID)
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        false,
+                        entry.th32ProcessID,
+                    )
                 {
                     let mut buf = [0u16; 1024];
                     let mut size = buf.len() as u32;
@@ -73,8 +77,10 @@ fn pids_at_path(exe_path: &std::path::Path) -> Vec<u32> {
                         &mut size,
                     )
                     .is_ok();
+                    // 已退出的进程可能仍有打开的句柄；映像可查询不代表进程还活着。
+                    let running = ok && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
                     let _ = CloseHandle(handle);
-                    if ok {
+                    if running {
                         let path = String::from_utf16_lossy(&buf[..size as usize]);
                         if normalize_path(std::path::Path::new(&path)) == target {
                             pids.push(entry.th32ProcessID);

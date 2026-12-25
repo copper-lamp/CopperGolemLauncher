@@ -607,7 +607,8 @@ where
                 "条目长度与声明不符".into(),
             )));
         }
-        out.sync_all()?;
+        // Each write is checked above. Do not flush the whole volume cache for every
+        // small asset: installation is not published until extraction and validation finish.
     }
     Ok(())
 }

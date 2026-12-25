@@ -838,7 +838,7 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
             }
             crate::registry::install::install_confirmed_package(
                 kernel, &item.path, &item.preview.sha256, replace,
-                &|id| native.retire_blocking(id),
+                &|id| native.retire_checked(id).map_err(|error| KernelError::Module(error.to_string())),
             ).map_err(|error| {
                 if matches!(error, KernelError::Conflict(_)) { CommandError::import_failure("conflict", "已存在同名内容，需要确认替换后才能继续。") }
                 else { CommandError::import_failure("module_invalid", "模块安装失败，请检查文件或权限。") }

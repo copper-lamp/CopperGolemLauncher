@@ -1,4 +1,7 @@
 use copper_native_module_protocol::{
+    client::{host_request_id, CallError, DESCRIBE_SDK},
+    core_services::PollEventsRequest,
+    MAX_IN_FLIGHT,
     read_frame, write_frame, Outcome, WireMessage, DATA_DIR_ENV, IPC_VERSION,
 };
 use serde_json::{json, Value};
@@ -123,11 +126,31 @@ fn run() -> io::Result<ExitCode> {
     )?;
 
     let delays = Delays::default();
+    let mut pending_describe = HashMap::<String, String>::new();
+    let mut sequence = 0u64;
     while let Some(message) = read_frame(&mut input)? {
         match message {
             WireMessage::Request { session: incoming, id, method, params } if incoming == session => {
                 let outcome = match method.as_str() {
                     "sample.echo" => success(params),
+                    "sample.sdk.describe" => {
+                        if pending_describe.len() >= MAX_IN_FLIGHT {
+                            failure("sample_busy", "Too many pending capability queries")
+                        } else if let Ok(params) = serde_json::from_value::<PollEventsRequest>(params) {
+                            sequence = sequence.checked_add(1).ok_or_else(|| io::Error::other("host request IDs exhausted"))?;
+                            let host_id = host_request_id(sequence);
+                            match DESCRIBE_SDK.request(&session, &host_id, &params) {
+                                Ok(request) => {
+                                    pending_describe.insert(host_id, id);
+                                    write_frame(&mut *output.lock().unwrap(), &request)?;
+                                    continue;
+                                }
+                                Err(_) => failure("sample_host_failed", "Could not encode capability query"),
+                            }
+                        } else {
+                            failure("sample_invalid_params", "Expected an empty object")
+                        }
+                    },
                     "sample.data.write" => match params.get("note").and_then(Value::as_str) {
                         Some(note) if note.len() <= MAX_NOTE_BYTES => match write_note(&data_dir, &id, note) {
                             Ok(()) => success(json!({ "stored": true })),
@@ -155,7 +178,26 @@ fn run() -> io::Result<ExitCode> {
                     session: session.clone(), id, outcome,
                 })?;
             }
+            reply @ WireMessage::HostResponse { .. } => {
+                let WireMessage::HostResponse { session: incoming, id, .. } = &reply else { unreachable!() };
+                if incoming != &session { return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected host session")); }
+                let host_id = id.clone();
+                if let Some(id) = pending_describe.remove(&host_id) {
+                    let outcome = match DESCRIBE_SDK.response(&session, &host_id, reply) {
+                        Ok(description) => match serde_json::to_value(description) {
+                            Ok(value) => success(value),
+                            Err(_) => failure("sample_host_failed", "Could not encode capability description"),
+                        },
+                        Err(CallError::Host { code, message }) => Outcome::Error { code, message },
+                        Err(_) => failure("sample_host_failed", "Invalid capability reply"),
+                    };
+                    write_frame(&mut *output.lock().unwrap(), &WireMessage::Response {
+                        session: session.clone(), id, outcome,
+                    })?;
+                }
+            }
             WireMessage::Cancel { session: incoming, id } if incoming == session => {
+                pending_describe.retain(|_, caller| caller != &id);
                 // Dropping the sender wakes only this request's delay thread.
                 delays.lock().unwrap().remove(&id);
             }

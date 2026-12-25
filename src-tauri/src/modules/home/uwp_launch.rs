@@ -27,11 +27,42 @@
 
 use std::path::Path;
 
+use crate::platform::uwp::package::PackageManifest;
+
 use crate::error::KernelError;
 use crate::platform::uwp::deploy as uwp_deploy;
 
 use super::isolate;
 use crate::services::instance_metadata::{UwpVersionMeta, VersionMeta};
+
+// 同一启动器进程内，启动、删除和重命名不能交错修改系统包状态。
+static PACKAGE_OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn package_operation() -> Result<std::sync::MutexGuard<'static, ()>, KernelError> {
+    PACKAGE_OPERATION
+        .try_lock()
+        .map_err(|_| KernelError::Config("正在处理另一个 UWP 实例，请等操作完成后重试。".into()))
+}
+
+fn package_error(name: &str, stage: &str, error: impl std::fmt::Display) -> KernelError {
+    let detail = error.to_string();
+    let next = if detail.contains("0x80073CFF") || detail.contains("0x80073D2C") {
+        "打开 Windows 设置，搜索「开发人员模式」，将其开启后回到铜傀儡再次点击启动。"
+    } else if detail.contains("0x80073CF3")
+        && detail.contains("Microsoft.Services.Store.Engagement")
+    {
+        "Windows 缺少此游戏版本需要的 Microsoft Store Engagement 框架。先打开 Microsoft Store → 库 → 获取更新，再回到铜傀儡重试。如果仍然提示缺少该框架，请参考微软官方说明获取 Microsoft.Services.Store.Engagement： https://learn.microsoft.com/zh-cn/windows/uwp/monetize/microsoft-store-services-sdk 。不需要卸载游戏、删除存档或手动注销 Minecraft。"
+    } else if detail.contains("0x80073CF3") {
+        "Windows 报告依赖或包冲突。请先在 Microsoft Store 的「库」中获取更新，再回到铜傀儡点击启动；若仍失败，请附上下方系统错误。"
+    } else if detail.contains("0x80073D02") {
+        "请保存并正常退出正在运行的 Minecraft，然后回到铜傀儡再次点击启动。"
+    } else {
+        "可回到实例页重试；若仍失败，请附上下方系统错误。"
+    };
+    KernelError::Config(format!(
+        "实例「{name}」{stage}失败。{next} 系统详情：{detail}"
+    ))
+}
 
 /// 启动前的完整准备：注册包 → 重定向数据目录，返回游戏进程 pid。
 ///
@@ -44,36 +75,64 @@ pub fn start(name: &str, dir: &Path, meta: &VersionMeta) -> Result<u32, KernelEr
         ))
     })?;
 
-    // 1) 松散注册：确保系统里的包指向**这个实例目录**。
-    let registered = uwp_deploy::register(dir).map_err(|error| {
-        KernelError::Config(format!(
-            "实例 `{name}` 的 UWP 包注册失败（需要开启 Windows 开发者模式）: {error}"
-        ))
-    })?;
-    log::info!(
-        "[home/uwp] 实例 `{name}` 已注册：{}（开发模式={}，目录={}）",
-        registered.full_name,
-        registered.development_mode,
-        registered.install_location.display()
-    );
-    // 注册信息与元数据必须一致：元数据里的包族用于隔离目录与 AUMID，错了就是
-    // 「启动的是另一个包」或「数据写到别处」。
-    if !registered
-        .family_name
-        .eq_ignore_ascii_case(&identity.family_name)
+    let _operation = package_operation()?;
+    let manifest = PackageManifest::read_dir(dir)
+        .and_then(|m| {
+            m.validate()?;
+            Ok(m)
+        })
+        .map_err(|error| package_error(name, "校验安装", error))?;
+    if !manifest
+        .identity_name
+        .eq_ignore_ascii_case(&identity.identity_name)
+        || !manifest
+            .family_name()
+            .eq_ignore_ascii_case(&identity.family_name)
+        || manifest.application_id != identity.application_id
+        || (!identity.package_version.is_empty()
+            && manifest.package_version != identity.package_version)
+        || !dir.join(&manifest.executable).is_file()
     {
         return Err(KernelError::Config(format!(
-            "实例 `{name}` 的 UWP 包族不一致：系统记录 `{}`，元数据 `{}`",
-            registered.family_name, identity.family_name
+            "实例「{name}」的 UWP 游戏文件与安装记录不符，请重新安装。"
         )));
     }
+    let registered = uwp_deploy::query(&identity.identity_name)
+        .map_err(|error| package_error(name, "查询注册", error))?;
+    ensure_game_closed(dir)?;
+    let managed_previous = registered.as_ref().filter(|package| {
+        let previous = &package.install_location;
+        package.development_mode
+            && !previous.as_os_str().is_empty()
+            && previous
+                .parent()
+                .zip(dir.parent())
+                .is_some_and(|(a, b)| same_path(a, b))
+            && VersionMeta::read(previous).is_some_and(|meta| {
+                meta.is_uwp()
+                    && meta.uwp_identity().is_some_and(|old| {
+                        old.family_name.eq_ignore_ascii_case(&identity.family_name)
+                    })
+            })
+    });
+    if let Some(previous) = managed_previous {
+        ensure_game_closed(&previous.install_location)?;
+    }
+    let registered = uwp_deploy::register(dir, managed_previous)
+        .map_err(|error| package_error(name, "注册 UWP 游戏", error))?;
+    log::info!(
+        "[home/uwp] 实例 {name} 已注册：{} ({})",
+        registered.full_name,
+        registered.install_location.display()
+    );
 
     // 2) 数据隔离：把包状态下的游戏数据子目录指向实例目录（幂等）。
     let data_dir = isolate::data_dir(dir, meta);
     isolate::ensure_skeleton(dir, meta)?;
-    let report = uwp_deploy::redirect_data_dirs(&identity.family_name, &data_dir).map_err(|error| {
-        KernelError::Config(format!("实例 `{name}` 的 UWP 数据目录隔离失败: {error}"))
-    })?;
+    let report =
+        uwp_deploy::redirect_data_dirs(&identity.family_name, &data_dir).map_err(|error| {
+            KernelError::Config(format!("实例 `{name}` 的 UWP 数据目录隔离失败: {error}"))
+        })?;
     if !report.moved_aside.is_empty() {
         log::warn!(
             "[home/uwp] 实例 `{name}` 接管包数据时让位了 {} 个已有目录（用户数据未删除）: {:?}",
@@ -92,33 +151,41 @@ pub fn start(name: &str, dir: &Path, meta: &VersionMeta) -> Result<u32, KernelEr
     let pid = uwp_deploy::activate(&aumid).map_err(|error| {
         KernelError::Config(format!("实例 `{name}` 激活失败（{aumid}）: {error}"))
     })?;
+    #[cfg(windows)]
+    let expected_exe = dir.join(&manifest.executable);
+    #[cfg(windows)]
+    if crate::platform::game_process::find_pid_at_path(&expected_exe) != Some(pid) {
+        return Err(KernelError::Config(format!(
+            "实例「{name}」未启动到所选版本。请退出游戏后再点启动；若仍失败，请提交启动器日志。"
+        )));
+    }
     log::info!("[home/uwp] 实例 `{name}` 已激活，pid={pid}");
     Ok(pid)
 }
 
-/// 删除实例前的清理：断开指向该实例数据目录的连接点，并注销指向该目录的包注册。
-///
-/// 顺序固定为「先断连接点，再注销」：连接点指向的是即将被删除的实例目录，
-/// 先断开可以保证注销动作执行期间包状态目录里不存在悬空重解析点（注销本身不访问
-/// 这些子目录，但留下悬空连接点会让下一次写入以 `0xC0000098` 一类错误失败）。
-/// 两步都只依赖本机状态，不涉及网络。
-///
-/// 失败只记日志、不阻断删除：用户点的是「删除实例」，一条清理不掉的注册记录
-/// 不应该让目录删不掉（下次启动时该包族的注册会被新的注册覆盖）。
-pub fn cleanup(dir: &Path, meta: &VersionMeta) {
-    let family = meta
-        .uwp_identity()
-        .map(|identity| identity.family_name.clone());
-    if let Some(family) = family.as_deref() {
-        if let Err(error) = uwp_deploy::clear_data_redirect(family, &isolate::data_dir(dir, meta)) {
-            log::warn!("[home/uwp] 断开 UWP 数据目录连接点失败（不影响删除）: {error}");
-        }
+fn ensure_game_closed(dir: &Path) -> Result<(), KernelError> {
+    if ["Minecraft.Windows.exe", "Minecraft.Win10.DX11.exe"]
+        .iter()
+        .any(|exe| crate::platform::game_process::is_process_running_at_path(&dir.join(exe)))
+    {
+        return Err(KernelError::InvalidArgument(
+            "Minecraft UWP 游戏仍在运行。请保存并退出游戏，然后重试；铜傀儡不会强制关闭游戏。"
+                .into(),
+        ));
     }
-    match uwp_deploy::unregister(dir) {
-        Ok(true) => log::info!("[home/uwp] 已注销实例目录的 UWP 包注册: {}", dir.display()),
-        Ok(false) => log::debug!("[home/uwp] 该目录没有对应的 UWP 包注册，无需注销"),
-        Err(error) => log::warn!("[home/uwp] 注销 UWP 包失败（不影响删除）: {error}"),
-    }
+    Ok(())
+}
+
+/// 调用方持有包操作锁，直到删除或重命名结束。
+pub(super) fn cleanup(dir: &Path, meta: &VersionMeta) -> Result<(), KernelError> {
+    ensure_game_closed(dir)?;
+    let identity = meta.uwp_identity().ok_or_else(|| {
+        KernelError::Config("实例缺少 UWP 包身份，无法确认可安全删除或重命名。".into())
+    })?;
+    uwp_deploy::unregister(dir).map_err(|error| package_error(&meta.name, "清理注册", error))?;
+    uwp_deploy::clear_data_redirect(&identity.family_name, &isolate::data_dir(dir, meta))
+        .map_err(|error| package_error(&meta.name, "断开数据连接", error))?;
+    Ok(())
 }
 
 /// 该实例对应的 UWP 包当前是否注册在别处（供设置页/诊断用）。
@@ -159,6 +226,9 @@ mod tests {
         };
         let error = start("demo", dir, &meta).unwrap_err();
         let text = error.to_string();
-        assert!(text.contains("UWP 包身份"), "错误应点名缺失的身份信息: {text}");
+        assert!(
+            text.contains("UWP 包身份"),
+            "错误应点名缺失的身份信息: {text}"
+        );
     }
 }

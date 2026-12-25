@@ -200,6 +200,12 @@ pub struct BepackInstanceMeta {
 pub struct VersionMeta {
     pub name: String,
     pub game_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// Android runtime metadata. Omitted on desktop versions for compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<AndroidVersionMeta>,

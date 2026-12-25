@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { ChevronUp, ChevronLeft, ChevronRight, RefreshCw } from "@lucide/vue";
 
+import { onGameExited, type Unlisten } from "../../../events";
+import { lastAndroidGameExit } from "../../../composables/useAndroidGameExit";
 import { useI18n } from "../../../i18n";
 import { homePlaytimeCompanion, homePlaytimeSessions, type PlaySession } from "../../../api/home";
 import { addDaysToKey, dateOfDayKey, formatCount, formatDayKey, todayKey, type DayKey } from "./datetime";
@@ -202,8 +204,20 @@ function dismissDetail(event: KeyboardEvent): void {
   if (current.kind === "instances") drawerToggle.value?.focus({ preventScroll: true });
 }
 
+let stopGameExited: Unlisten | undefined;
+let mounted = false;
+watch(lastAndroidGameExit, () => { if (mounted) void load(); });
+
 onMounted(() => {
-  void load(true);
+  mounted = true;
+  // Subscribe before the initial read so an exit during mounting isn't lost.
+  void onGameExited(({ reason }) => {
+    if (mounted && reason === "closed") void load();
+  }).then(stop => {
+    if (!mounted) { stop(); return; }
+    stopGameExited = stop;
+    void load(true);
+  }).catch(() => { if (mounted) void load(true); });
   // 本地日期跨午夜时自动更新；不轮询内核。
   dayTimer = window.setInterval(() => {
     const current = todayKey();
@@ -216,6 +230,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  mounted = false;
+  stopGameExited?.();
   requestNumber += 1;
   if (dayTimer !== undefined) window.clearInterval(dayTimer);
 });

@@ -5,7 +5,7 @@ import { currentPlatform } from '../composables/usePlatform';
 import { useImportText } from './import-messages';
 
 /** 本次导入的入口页面；只影响目标实例锁定与类型校验。 */
-export type ImportTarget = 'resource' | 'native' | 'mod' | 'auto';
+export type ImportTarget = 'resource' | 'native' | 'mod' | 'extension' | 'auto';
 
 export interface ImportContext {
   target: ImportTarget;
@@ -68,6 +68,7 @@ function armPickTimeout() {
 /** 页面类型校验：选错页面的文件不进入确认面板，而是给出明确原因。 */
 function matchesTarget(target: ImportTarget, kind: ImportPreview['kind']): boolean {
   if (target === 'auto') return true;
+  if (target === 'extension') return kind === 'module';
   if (target === 'resource') return ['pack', 'addon', 'world', 'template', 'shader'].includes(kind);
   if (target === 'native') return kind === 'native_module';
   return kind === 'mod' || kind === 'native_module';

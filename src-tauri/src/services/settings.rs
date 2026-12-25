@@ -142,6 +142,21 @@ impl SettingsService {
         Ok(())
     }
 
+    /// Delete a private extension setting without allowing resets of core settings.
+    pub(crate) fn delete_extension_setting(&self, owner: &str, key: &str) -> Result<bool, KernelError> {
+        let key = format!("extension.settings/{owner}/{key}");
+        let mut cache = self.cache.write();
+        let deleted = self.db.with_conn(|conn| {
+            Ok(conn.execute("DELETE FROM core_settings WHERE key = ?1", [&key])? != 0)
+        })?;
+        cache.remove(&key);
+        drop(cache);
+        if deleted {
+            self.events.publish("settings.changed", Value::Object([(key, Value::Null)].into_iter().collect()));
+        }
+        Ok(deleted)
+    }
+
     /// 全量设置快照（含默认值）。
     pub fn all(&self) -> HashMap<String, Value> {
         let mut map = self.defaults.clone();

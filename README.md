@@ -7,7 +7,7 @@
   <p>为 Minecraft Bedrock 打造的现代化模块化启动器：把版本、账户与游戏内容，收进一个干净、迅捷的入口。</p>
 
   <p>
-    <img src="https://img.shields.io/badge/release-0.1.3--pre-4c8bf5?style=flat-square" alt="release v0.1.3 pre-release">
+    <img src="https://img.shields.io/badge/release-0.1.4--pre-4c8bf5?style=flat-square" alt="release v0.1.4 pre-release">
     <img src="https://img.shields.io/badge/Minecraft%20Bedrock-Windows%20x64-62b47a?style=flat-square" alt="Windows x64 Minecraft Bedrock">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 许可证"></a>
   </p>
@@ -34,6 +34,8 @@
 
 > [!WARNING]
 > 铜傀儡目前处于内测阶段，公开版本均为预发布（Pre-release）测试版本。使用前请备份重要的世界与存档；当 Minecraft 或启动器自身更新后，不保证旧配置与旧实例完全兼容。内测QQ群（1090069270）
+
+Windows 开发自动化可用 `cglctl.exe schema --json` 发现本机命令。找不到命令时，检查安装目录或 Windows App Paths 中的 `cglctl.exe` 登记；工具不依赖 Node（开发模组部署除外）。
 
 铜傀儡是一款面向 Minecraft Bedrock 的现代化启动器。它把**版本下载、账号登录与游戏内容**统一到一个干净、迅捷的入口——你花在「准备」上的时间更少，花在「游玩」上的时间更多。
 
@@ -68,8 +70,8 @@
 
 | 平台 | 版本 | 状态 |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock（基岩版） | `0.1.3` | 预发布（NSIS / MSI；支持外部模块与 .cglm v4 安卓模块） |
-| Android arm64 · Minecraft Bedrock（基岩版） | `0.1.3` | 预发布（内测 APK；支持原生模组、游戏内模组面板与 Xbox 账户登录，debug 签名） |
+| Windows x64 · Minecraft Bedrock（基岩版） | `0.1.4` | 预发布（NSIS / MSI；支持外部模块与 .cglm v4 安卓模块） |
+| Android arm64 · Minecraft Bedrock（基岩版） | `0.1.4` | 预发布（内测 APK；支持原生模组、游戏内模组面板与 Xbox 账户登录，debug 签名） |
 
 > [!NOTE]
 > Android 端仍在内测，本版提供内测 APK（挂在 Release 资产里），已支持原生模组加载、游戏内模组面板与 Xbox 账户登录。安装包使用仓库内固定的 debug keystore 签名，可覆盖安装；首次安装需要在系统里允许「安装未知来源应用」。CI 的 APK 打包已恢复，见 `release` 工作流。
@@ -93,7 +95,7 @@
 
 ### 会支持其他平台吗？
 
-会支持windows，Linux以及安卓。
+目前提供 Windows x64 和 Android arm64 预发布安装包；Linux 暂无发布安装包。
 
 ### 从哪里下载最安全？
 

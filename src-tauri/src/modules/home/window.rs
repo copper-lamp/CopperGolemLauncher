@@ -64,7 +64,9 @@ impl AfterGameExit {
 #[cfg(windows)]
 pub fn game_window_presented(pid: u32) -> bool {
     use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
-    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
+    };
 
     /// 枚举上下文：目标 pid + 是否已找到。
     struct Ctx {
@@ -72,17 +74,39 @@ pub fn game_window_presented(pid: u32) -> bool {
         found: bool,
     }
 
+    unsafe extern "system" fn visit_child(hwnd: HWND, param: LPARAM) -> windows::Win32::Foundation::BOOL {
+        use windows::Win32::Foundation::FALSE;
+        let ctx = &mut *(param.0 as *mut Ctx);
+        let mut owner = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0
+            && owner == ctx.pid
+            && IsWindowVisible(hwnd).as_bool()
+        {
+            ctx.found = true;
+            return FALSE;
+        }
+        TRUE
+    }
+
     /// 回调返回 FALSE 时停止枚举。
     unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> windows::Win32::Foundation::BOOL {
         use windows::Win32::Foundation::FALSE;
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-
-        let ctx = &mut *(param.0 as *mut Ctx);
-        let mut owner: u32 = 0;
-        let ok = GetWindowThreadProcessId(hwnd, Some(&mut owner));
-        if ok != 0 && owner == ctx.pid && presented(hwnd) {
-            ctx.found = true;
+        if !presented(hwnd) {
+            return TRUE;
+        }
+        let mut owner = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0 && owner == (*(param.0 as *const Ctx)).pid {
+            (*(param.0 as *mut Ctx)).found = true;
             return FALSE;
+        }
+        // UWP 的顶层窗口由 Windows 托管；真正的游戏进程拥有其中的可见子窗口。
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class);
+        if len > 0 && class[..len as usize].iter().copied().eq("ApplicationFrameWindow".encode_utf16()) {
+            let _ = EnumChildWindows(hwnd, Some(visit_child), param);
+            if (*(param.0 as *const Ctx)).found {
+                return FALSE;
+            }
         }
         TRUE
     }

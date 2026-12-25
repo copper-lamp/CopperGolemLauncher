@@ -45,6 +45,8 @@ macro_rules! hosted_backends {
 
 hosted_backends! {
     mod session;
+    mod providers;
+    mod observations;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,7 +79,9 @@ struct Activation {
 #[derive(Default)]
 struct Control {
     stopped: bool,
+    retiring: HashSet<String>,
     activations: HashMap<String, Activation>,
+    provider_edges: HashMap<(String, String), usize>,
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(target_os = "linux", target_arch = "x86_64"),
@@ -86,9 +90,9 @@ struct Control {
     sessions: HashMap<String, Arc<session::ModuleSlot>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct NativeBackends {
-    control: Mutex<Control>,
+    control: Arc<Mutex<Control>>,
 }
 
 impl NativeBackends {
@@ -96,7 +100,7 @@ impl NativeBackends {
         if window != "main" { return Err(NativeError::inactive()); }
         Self::manifest(kernel, id)?;
         let mut ctrl = self.control.lock();
-        if ctrl.stopped { return Err(NativeError::inactive()); }
+        if ctrl.stopped || ctrl.retiring.contains(id) { return Err(NativeError::inactive()); }
         // One current activation per module in the main WebView; old HMR callbacks get revoked.
         ctrl.activations.retain(|_, entry| {
             if entry.module_id != id { return true; }
@@ -159,6 +163,10 @@ impl NativeBackends {
     /// stays resident, so replacing, re-enabling or removing such a module must
     /// wait for a launcher restart instead of loading a second image.
     pub(crate) fn requires_restart(&self, id: &str) -> bool {
+        Self::mapped_in_process(id)
+    }
+
+    pub(crate) fn mapped_in_process(id: &str) -> bool {
         transport::already_loaded(id)
     }
 
@@ -168,7 +176,7 @@ impl NativeBackends {
         let manifest = Self::manifest(kernel.inner(), id)?;
         let slot = {
             let mut control = self.control.lock();
-            if control.stopped { return Err(NativeError::inactive()); }
+            if control.stopped || control.retiring.contains(id) { return Err(NativeError::inactive()); }
             control.sessions.entry(id.to_owned()).or_default().clone()
         };
         slot.ready(app, id, &manifest).await.map(drop)
@@ -230,10 +238,18 @@ impl NativeBackends {
         }
     }
 
-    // Takes the slot out under the same lock as activation/request reservation.
-    // A waiter with an old slot cannot start a process after retirement.
     pub(crate) fn retire_blocking(&self, id: &str) {
+        if let Err(error) = self.retire_checked(id) {
+            log::warn!("Native backend {id} retirement: {error:?}");
+        }
+    }
+
+    // Keep an unconfirmed slot sealed and available for another retirement attempt.
+    pub(crate) fn retire_checked(&self, id: &str) -> Result<(), NativeError> {
         let mut ctrl = self.control.lock();
+        if ctrl.stopped || !ctrl.retiring.insert(id.to_owned()) {
+            return Err(NativeError::inactive());
+        }
         ctrl.activations.retain(|_, entry| {
             if entry.module_id != id { return true; }
             Self::cancel_requests(entry);
@@ -244,7 +260,16 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        if let Some(slot) = ctrl.sessions.remove(id) { slot.retire(); }
+        if let Some(slot) = ctrl.sessions.get(id).cloned() {
+            drop(ctrl);
+            let result = slot.retire();
+            let mut ctrl = self.control.lock();
+            if result.is_ok() { ctrl.sessions.remove(id); }
+            ctrl.retiring.remove(id);
+            return result;
+        }
+        ctrl.retiring.remove(id);
+        Ok(())
     }
 
     pub(crate) fn shutdown(&self) {
@@ -257,7 +282,18 @@ impl NativeBackends {
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "android", target_arch = "aarch64")
         ))]
-        for (_, slot) in ctrl.sessions.drain() { slot.retire(); }
+        let sessions = std::mem::take(&mut ctrl.sessions);
+        drop(ctrl);
+        #[cfg(any(
+            all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
+        for (id, slot) in sessions {
+            if let Err(error) = slot.retire() {
+                log::warn!("Native backend {id} retirement: {error:?}");
+            }
+        }
     }
 }
 

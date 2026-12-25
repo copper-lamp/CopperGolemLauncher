@@ -22,6 +22,15 @@ fn zip_error(error: zip::result::ZipError) -> KernelError {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) async fn save_backup(
+    app: &tauri::AppHandle, instance: PathBuf, filename: String,
+) -> Result<bool, KernelError> {
+    crate::services::native_save::save(app, filename, "application/octet-stream", move |destination| {
+        export(&instance, destination)
+    }).await
+}
+
 pub fn export(instance: &Path, destination: &Path) -> Result<(), KernelError> {
     if !fs::symlink_metadata(instance)?.file_type().is_dir() {
         return Err(invalid("实例目录无效"));
@@ -407,21 +416,44 @@ pub fn restore(
     progress: &dyn Fn(apk::ImportStage, u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<apk::ApkImportResult, KernelError> {
+    use copper_native_module_protocol::downloads::BackupFormat;
+    let format = if source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mcpe")) {
+        BackupFormat::Mcpe
+    } else {
+        BackupFormat::LeviBackup
+    };
+    restore_with_format(root, name, transaction, source, format, on_finalizing, progress, cancelled)
+}
+
+pub(crate) fn restore_with_format(
+    root: &Path,
+    name: &str,
+    transaction: &Path,
+    source: &Path,
+    format: copper_native_module_protocol::downloads::BackupFormat,
+    on_finalizing: impl FnOnce(),
+    progress: &dyn Fn(apk::ImportStage, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<apk::ApkImportResult, KernelError> {
+    use copper_native_module_protocol::downloads::BackupFormat;
     let _transaction = Staging(transaction.into());
     meta::validate_version_name(root, name)?;
     let payload = transaction.join("restored-instance");
     fs::create_dir(&payload)?;
     let mut archive = ZipArchive::new(File::open(source)?).map_err(zip_error)?;
-    let layout = if source
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mcpe"))
-    {
-        Layout::Copper
-    } else {
-        read_levi_layout(&mut archive)?
+    let layout = match format {
+        BackupFormat::Mcpe => Layout::Copper,
+        BackupFormat::LeviBackup => read_levi_layout(&mut archive)?,
     };
     extract(&mut archive, &layout, &payload, progress, cancelled)?;
     drop(archive);
+
+    // A restored copy is a new instance, even when the source still exists.
+    match fs::remove_file(payload.join(crate::registry::instance_source::ID_FILE)) {
+        Ok(()) => {},
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error.into()),
+    }
 
     if !payload.join(apk::BASE_APK).is_file() {
         let version = match &layout {
@@ -487,11 +519,38 @@ pub fn restore(
     check_cancel(cancelled)?;
     on_finalizing();
     meta::validate_version_name(root, name)?;
-    fs::rename(&payload, root.join(name))?;
+    place_restored_instance(&payload, &root.join(name))?;
     Ok(apk::ApkImportResult {
         instance_name: name.into(),
         package_info: package,
     })
+}
+
+#[cfg(target_os = "android")]
+fn place_restored_instance(source: &Path, target: &Path) -> Result<(), KernelError> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = |value: &Path| CString::new(value.as_os_str().as_bytes())
+        .map_err(|_| invalid("备份恢复路径包含 NUL"));
+    let source = path(source)?;
+    let target = path(target)?;
+    // SAFETY: both pointers reference live NUL-terminated paths for the syscall.
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(),
+            libc::AT_FDCWD, target.as_ptr(), 1u32 /* RENAME_NOREPLACE */)
+    };
+    if result == 0 { return Ok(()); }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return Err(KernelError::Conflict("恢复目标实例已存在".into()));
+    }
+    // Never fall back to a replacing rename if the filesystem cannot do this atomically.
+    Err(error.into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn place_restored_instance(source: &Path, target: &Path) -> Result<(), KernelError> {
+    fs::rename(source, target)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -122,6 +122,7 @@ pub fn spawn_after_launch(
     runtime: &tokio::runtime::Handle,
     name: &str,
     dir: PathBuf,
+    exe: PathBuf,
     launch_pid: u32,
     playtime: Option<Arc<PlaytimeService>>,
     on_launched: Option<Box<dyn FnOnce() + Send>>,
@@ -136,7 +137,6 @@ pub fn spawn_after_launch(
     let events = events.clone();
     let name = name.to_string();
     runtime.spawn(async move {
-        let exe = super::launch::game_exe_path(&dir);
         let reason = confirm_loop(&events, &name, &exe, launch_pid).await;
         // 只有确认成功（reason 为 None）才计入游玩：秒退 / 超时在 begin 之前返回。
         if reason.is_none() {
@@ -167,6 +167,27 @@ pub fn spawn_after_launch(
         publish_exited(&events, &name, ExitReason::Closed);
         unregister_monitor(&dir);
         on_finished(ExitReason::Closed);
+    });
+}
+
+/// 启动器重启后接管已经运行的实例。只观察退出，不重发启动事件、
+/// 不触发窗口动作，也不覆盖可能已经存在的游玩时长记录。
+pub fn observe_running(
+    events: &Arc<EventBus>,
+    runtime: &tokio::runtime::Handle,
+    name: &str,
+    dir: PathBuf,
+    exe: PathBuf,
+) {
+    if !register_monitor(&dir) {
+        return;
+    }
+    let events = Arc::clone(events);
+    let name = name.to_string();
+    runtime.spawn(async move {
+        watch_until_exit(&exe, None, &name).await;
+        unregister_monitor(&dir);
+        publish_exited(&events, &name, ExitReason::Closed);
     });
 }
 
@@ -257,6 +278,50 @@ mod tests {
         assert_eq!(ExitReason::Closed.as_str(), "closed");
         assert_eq!(ExitReason::Crashed.as_str(), "crashed");
         assert_eq!(ExitReason::Timeout.as_str(), "timeout");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restored_game_session_emits_one_exit() {
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(crate::platform::game_process::GAME_EXE);
+        let cmd = std::env::var_os("ComSpec").expect("Windows command interpreter");
+        std::fs::copy(cmd, &exe).unwrap();
+        let mut child = Command::new(&exe)
+            .args(["/d", "/c", "pause"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Close the input pipe even if process discovery fails, so the fixture can exit.
+        let running = super::super::launch::is_process_running_at_path(&exe);
+        let events = Arc::new(EventBus::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        events.subscribe_from_now("game.*", move |name, value| {
+            let _ = tx.send((name.to_string(), value.clone()));
+        });
+        let runtime = tokio::runtime::Handle::current();
+        for _ in 0..2 {
+            observe_running(&events, &runtime, "restored fixture", dir.path().into(), exe.clone());
+        }
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(running);
+        // Keep Child (and thus the Windows process handle) alive through the query.
+        assert!(!super::super::launch::is_process_running_at_path(&exe));
+        let event = tokio::time::timeout(Duration::from_secs(8), rx.recv())
+            .await
+            .expect("recovered session did not report exit")
+            .unwrap();
+        assert_eq!(event.0, "game.exited");
+        assert_eq!(event.1, serde_json::json!({"name": "restored fixture", "reason": "closed"}));
+        assert!(rx.try_recv().is_err());
+        assert!(register_monitor(dir.path()));
+        unregister_monitor(dir.path());
+        drop(child);
     }
 
     #[test]

@@ -5,9 +5,8 @@
 // 开始页里，用户从设置页回来时按钮就会退回「启动」，进而允许对已在运行的
 // 实例再启动一次。
 //
-// 状态的唯一权威来源是内核事件（`game.launched` / `game.exited`），本模块
-// 只做转发；命令 `home_game_running` 用于进入页面时对齐一次真实进程状态
-// （例如启动器重启后游戏仍在运行）。
+// 内核事件负责会话迁移；`home_game_running` 用于恢复已有会话、
+// 以及在结束命令后对齐实时状态。内核也会接管已在运行的进程的退出监控。
 import { ref } from "vue";
 
 import { homeGameRunning } from "../api/home";
@@ -23,15 +22,19 @@ export const gameSessionState = ref<GameSessionState>("idle");
 export const gameSessionName = ref("");
 
 let started = false;
+let stateRevision = 0;
+let syncRequest = 0;
 
 /** 进入「启动中」；同一时刻只允许一个启动流程。 */
 export function beginLaunch(name: string): void {
+  stateRevision += 1;
   gameSessionName.value = name;
   gameSessionState.value = "launching";
 }
 
 /** 回到「未启动」。 */
 export function endSession(): void {
+  stateRevision += 1;
   gameSessionState.value = "idle";
   gameSessionName.value = "";
 }
@@ -49,8 +52,11 @@ export function isSessionBusy(name: string): boolean {
  */
 export async function syncSessionState(name: string): Promise<void> {
   if (currentPlatform() === "android-arm64" || !name || gameSessionState.value === "launching") return;
+  const revision = stateRevision;
+  const request = ++syncRequest;
   try {
     const running = await homeGameRunning(name);
+    if (revision !== stateRevision || request !== syncRequest) return;
     if (running) {
       gameSessionName.value = name;
       gameSessionState.value = "running";
@@ -69,12 +75,14 @@ export async function initGameSession(): Promise<void> {
 
   await Promise.all([
     onGameLaunched(({ name }) => {
+      stateRevision += 1;
       gameSessionName.value = name;
       gameSessionState.value = "running";
     }),
     onGameExited(({ name }) => {
       // 只接受属于当前会话的退出，避免启动 A 时收到 B 的退出把状态清掉。
       if (gameSessionName.value === name) endSession();
+      else if (!gameSessionName.value) stateRevision += 1;
     }),
   ]);
 }

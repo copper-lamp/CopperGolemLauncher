@@ -1,6 +1,10 @@
 //! Wire contract for supervised native Copper modules. No launcher dependencies.
+pub mod client;
+pub mod core_services;
+pub mod downloads;
 pub mod inprocess;
 pub mod instance_source;
+pub mod providers;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

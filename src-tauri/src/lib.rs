@@ -8,6 +8,8 @@
 #![allow(dead_code)]
 
 mod commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod agent_cli;
 #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
 mod dev_module_deploy;
 pub mod pe;
@@ -176,18 +178,30 @@ use services::database::{CORE_MIGRATIONS, DatabaseService};
 use services::download::DownloadService;
 use services::github_proxy::GithubProxyService;
 use services::i18n::I18nService;
-use services::llm::LlmConfigService;
 use services::paths::Paths;
 use services::playtime::PlaytimeService;
-use services::registry::RegistryService;
 use services::settings::{defaults as settings_defaults, SettingsService};
 use services::theme::ThemeService;
-use services::tips::TipsService;
 use services::updater::UpdaterService;
 use state::KernelContext;
 
 /// 默认同时下载数；实际取值以设置 `download.concurrency` 为准（1~5）。
 const DEFAULT_CONCURRENCY: usize = 3;
+
+#[cfg(windows)]
+static STARTUP_WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn show_startup_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    if window.label() == "main" && !STARTUP_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Acquire) {
+        window.show().map_err(|error| error.to_string())?;
+        STARTUP_WINDOW_SHOWN.store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -197,10 +211,16 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        if agent_cli::is_cli(&argv) {
+            agent_cli::dispatch(app, &argv);
+            return;
+        }
         let base = std::path::PathBuf::from(cwd);
         if let Some(imports) = app.try_state::<commands::imports::ImportCoordinator>() {
             imports.receive(argv.into_iter().skip(1).map(|arg| { let path = std::path::PathBuf::from(arg); if path.is_absolute() { path } else { base.join(path) } }));
         }
+        #[cfg(windows)]
+        if !STARTUP_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Acquire) { return; }
         if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
     }));
     builder
@@ -277,8 +297,6 @@ pub fn run() {
                     .map_err(|e| KernelError::startup("装载 i18n 服务", e))?,
             );
             let theme = Arc::new(ThemeService::new(settings.clone()));
-            // 提示依赖 i18n：文案取自内核语言包，随语言切换自动跟随。
-            let tips = Arc::new(TipsService::new(i18n.clone()));
             let download = Arc::new(DownloadService::new(
                 settings.get_or("download.concurrency", DEFAULT_CONCURRENCY),
                 runtime.clone(),
@@ -295,15 +313,6 @@ pub fn run() {
                     runtime.clone(),
                     paths.clone(),
                 ));
-            // LLM 配置：非敏感项走设置，密钥走密钥环（内核唯一的 AI 接入读取点）。
-            let llm = Arc::new(LlmConfigService::new(
-                settings.clone(),
-                platform::as_secret(&backends),
-            ));
-            let translation = Arc::new(services::translation::TranslationService::new(
-                db.clone(), settings.clone(), platform::as_secret(&backends),
-            ).map_err(|e| KernelError::startup("装载翻译服务", e))?);
-            app.manage(translation);
             let updater = Arc::new(UpdaterService::new(
                 settings.clone(),
                 download.clone(),
@@ -339,12 +348,6 @@ pub fn run() {
             let sandbox = Arc::new(ModuleSandbox::new());
             // 意图注册表接入沙箱：附加模块声明 / 发起意图需持有 `intents` 权限。
             intents.bind_sandbox(sandbox.clone());
-            // 元数据客户端：cgl-libs 索引 / 分片的拉取、三级 sha256 校验与防降级。
-            let registry = Arc::new(RegistryService::new(
-                settings.clone(),
-                &paths,
-                github_proxy.clone(),
-            ));
 
             // 游玩时长：数据文件落在内核数据目录的 `playtime.json`。
             //
@@ -364,19 +367,16 @@ pub fn run() {
                 settings,
                 i18n,
                 theme,
-                tips,
                 github_proxy,
                 playtime,
                 download,
                 account,
                 window,
-                llm,
                 updater,
                 events,
                 intents,
                 modules,
                 sandbox,
-                Some(registry),
             );
 
             modules::register_builtins(kernel.modules());
@@ -407,8 +407,12 @@ pub fn run() {
             // `manage` 之后发起，确保此时状态已注册、事件总线已绑定前端。
             let updater_for_boot = Arc::clone(kernel.updater());
             let imports = commands::imports::ImportCoordinator::default();
-            #[cfg(not(target_os = "android"))]
-            imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let cli_args = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !agent_cli::is_cli(&cli_args) {
+                imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
+            }
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
             app.manage(registry::native_grants::NativeGrants::new(
@@ -431,6 +435,8 @@ pub fn run() {
             }
             app.manage(kernel);
             modules::recover_jobs(app.state::<KernelContext>().inner());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if agent_cli::is_cli(&cli_args) { agent_cli::dispatch(app.handle(), &cli_args); }
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
             #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
             let boot_from_dev_inbox = dev_module_deploy::root(app.handle())
@@ -457,6 +463,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            show_startup_window,
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
@@ -574,6 +581,12 @@ pub fn run() {
             commands::modules::modules_uninstall,
             // 附加模块：安装链路 + 前端入口清单 + 后端命令分发
             commands::modules::modules_install,
+            commands::modules::modules_market_install_start,
+            commands::modules::modules_market_install_jobs,
+            commands::modules::modules_market_install_cancel,
+            commands::modules::modules_market_install_retry,
+            commands::modules::modules_market_install_remove,
+            commands::modules::modules_market_install_clear,
             commands::modules::modules_import_local,
             commands::modules::modules_frontends,
             commands::modules::module_frontend_capability,

@@ -29,6 +29,10 @@ import com.microsoft.xal.browser.GameRedirectBridge
 import org.levimc.launcher.core.mods.inbuilt.overlay.InbuiltOverlayManager
 import com.mojang.minecraftpe.MainActivity
 import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import android.util.Log
+import com.copperlamp.coppergolem.AndroidStorageRoot
 
 /**
  * 真正的游戏宿主 Activity。
@@ -55,6 +59,26 @@ class CopperGameActivity : MainActivity() {
 
     /** XAL 授权结束后由 [GameRedirectBridge] 调用，把游戏任务带回前台。 */
     private val redirectHandler = GameRedirectBridge.Handler { bringToFront() }
+
+    private var sessionLease: RandomAccessFile? = null
+
+    private fun markSessionRunning() {
+        runCatching {
+            val key = MessageDigest.getInstance("SHA-256")
+                .digest(runtime.instance.name.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val root = File(AndroidStorageRoot.bridgeDir(applicationContext), "game-sessions")
+            root.mkdirs()
+            val file = RandomAccessFile(File(root, key), "rw")
+            try {
+                checkNotNull(file.channel.tryLock())
+                sessionLease = file
+            } catch (error: Exception) {
+                file.close()
+                throw error
+            }
+        }.onFailure { Log.w("CopperGameActivity", "Game session status unavailable", it) }
+    }
 
     private var panelAvailable = false
     private var panelInput: EditText? = null
@@ -123,6 +147,7 @@ class CopperGameActivity : MainActivity() {
             applyImmersiveBars()
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
             initializePanel()
+            markSessionRunning()
         } catch (error: Exception) {
             failLaunch(error)
         } catch (error: LinkageError) {
@@ -525,6 +550,8 @@ class CopperGameActivity : MainActivity() {
             // Keep assets and storage mappings available until native teardown completes.
             super.onDestroy()
         } finally {
+            runCatching { sessionLease?.close() }
+            sessionLease = null
             if (finishing) {
                 if (panelAvailable) {
                     CopperPanelBridge.shutdown()

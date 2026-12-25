@@ -16,6 +16,7 @@ const MAX_STARTS: usize = 3;
 #[derive(Default)]
 pub(super) struct ModuleSlot {
     state: Mutex<SlotState>,
+    retirement: Mutex<()>,
 }
 #[derive(Default)]
 struct SlotState {
@@ -26,13 +27,25 @@ struct SlotState {
 }
 
 impl ModuleSlot {
-    pub(super) fn retire(&self) {
+    pub(super) fn retire(&self) -> Result<(), NativeError> {
+        // Launcher shutdown may race a module-specific retirement.
+        let _retirement = self.retirement.lock();
         let session = {
             let mut state = self.state.lock();
             state.retired = true;
-            state.session.take()
+            // Startup may still own a probe or be finalizing the install journal.
+            // Keep the slot for a retry instead of permitting the caller to move files.
+            if state.starting.is_some() {
+                return Err(NativeError::new(
+                    "retirement_unconfirmed",
+                    "Native backend startup is still settling; retry retirement",
+                ));
+            }
+            state.session.clone()
         };
-        if let Some(session) = session { session.shutdown(); }
+        if let Some(session) = session { session.shutdown_checked()?; }
+        self.state.lock().session = None;
+        Ok(())
     }
 
     pub(super) async fn ready(self: &Arc<Self>, app: &AppHandle, id: &str, manifest: &Arc<ModuleManifest>) -> Result<Arc<Session>, NativeError> {
@@ -82,7 +95,7 @@ impl ModuleSlot {
             let session = self.spawn(app, id, manifest, &dir, probe.path(), &receipt.executable_sha256, true)?;
             guard.session = Some(session.clone());
             session.await_ready().await?;
-            session.shutdown();
+            session.shutdown_checked()?;
             guard.session = None;
         }
         std::fs::create_dir_all(&durable_root).map_err(|_| NativeError::new("data_unavailable", "Cannot create module data directory"))?;
@@ -120,7 +133,10 @@ impl ModuleSlot {
                 state.starts.push_back(now);
             }
         }
-        if let Some(previous) = state.session.take() { previous.shutdown(); }
+        if let Some(previous) = &state.session {
+            previous.shutdown_checked()?;
+        }
+        state.session = None;
         let verified = package::verify_native_executable(dir, manifest, sha)
             .map_err(|_| NativeError::new("integrity_failed", "Native executable failed verification"))?;
         let caps = manifest.native_backend().ok_or_else(NativeError::inactive)?.capabilities.clone();
@@ -146,7 +162,12 @@ impl PendingUpgrade {
 impl Drop for PendingUpgrade {
     fn drop(&mut self) {
         if !self.pending { return; }
-        if let Some(session) = self.session.take() { session.shutdown(); }
+        if let Some(session) = self.session.take() {
+            if let Err(error) = session.shutdown_checked() {
+                log::warn!("Native module upgrade rollback deferred for {}: {error}", self.id);
+                return;
+            }
+        }
         if let Err(error) = native_install::finish_activation(&self.app.state::<KernelContext>(), &self.id, &self.digest, false) {
             log::warn!("Native module upgrade recovery failed for {}: {error}", self.id);
         }
@@ -224,6 +245,13 @@ impl Session {
         let mut ready = false;
         let mut tasks = tokio::task::JoinSet::new();
         let instance_source = Arc::new(crate::registry::instance_source::SessionSources::default());
+        let observations = if !probe && caps.iter().any(|cap| cap == copper_native_module_protocol::core_services::OBSERVE) {
+            let download_owner = caps.iter().any(|cap| cap == copper_native_module_protocol::downloads::READ_CAPABILITY)
+                .then(|| module_id.clone());
+            Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone(), download_owner)))
+        } else { None };
+        let log_budget = Arc::new(Mutex::new(crate::registry::core_services_host::LogBudget::default()));
+        let notice_budget = Arc::new(Mutex::new(crate::registry::core_services_host::LogBudget::default()));
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));
         let error = loop {
@@ -275,9 +303,40 @@ impl Session {
                             let (app, module_id, caps) = (app.clone(), module_id.clone(), caps.clone());
                             let sources = instance_source.clone();
                             let data = data.clone();
+                            let observations = observations.clone();
+                            let log_budget = log_budget.clone();
+                            let notice_budget = notice_budget.clone();
                             tasks.spawn(async move {
                                 let result = if crate::registry::instance_source::is_method(&method) {
                                     sources.dispatch(app, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::core_services::NOTICE_SHOW {
+                                    notice_budget.lock().notify(&app, &module_id, &caps, params)
+                                } else if method == copper_native_module_protocol::core_services::LOG_WRITE {
+                                    log_budget.lock().write(&module_id, &caps, params)
+                                } else if method == copper_native_module_protocol::core_services::POLL_EVENTS {
+                                    match observations {
+                                        Some(observer) => observer.poll(params),
+                                        None => Err(NativeError::new("capability_denied", "Event observation is not granted")),
+                                    }
+                                } else if method == copper_native_module_protocol::providers::DISCOVER {
+                                    super::providers::discover(&app, &caps, params)
+                                } else if method == copper_native_module_protocol::providers::CALL {
+                                    super::providers::call(&app, &module_id, &caps, params).await
+                                } else if crate::registry::core_services_host::is_method(&method) {
+                                    crate::registry::core_services_host::dispatch(&app, &module_id, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::downloads::RESTORE_BACKUP {
+                                    crate::registry::download_host::restore_backup(&app, &module_id, &caps, params).await
+                                } else if method == copper_native_module_protocol::downloads::INSTALL_CONTENT {
+                                    crate::registry::download_host::install_content(&app, &module_id, &caps, params).await
+                                } else if method == copper_native_module_protocol::downloads::SUBMIT {
+                                    let params = super::providers::apply_download_mirror(&app, &module_id, &caps, params).await;
+                                    crate::registry::download_host::submit(&app, &module_id, &caps, &data, params).await
+                                } else if let Some(action) = copper_native_module_protocol::downloads::Control::from_method(&method) {
+                                    crate::registry::download_host::control(&app, &module_id, &caps, action, params).await
+                                } else if method == copper_native_module_protocol::downloads::LIST {
+                                    crate::registry::download_host::list(&app, &module_id, &caps, params).await
+                                } else if method == copper_native_module_protocol::downloads::GET {
+                                    crate::registry::download_host::get(&app, &module_id, &caps, params).await
                                 } else if crate::registry::theme_host::is_method(&method) {
                                     crate::registry::theme_host::dispatch(&app, &caps, &method, params).await
                                 } else if crate::registry::workshop_host::is_method(&method) {
@@ -306,7 +365,11 @@ impl Session {
         }
     }
 
-    pub(super) async fn request(&self, method: &str, params: Value, deadline: Instant, mut cancellation: watch::Receiver<bool>) -> Result<Value, NativeError> {
+    pub(super) async fn request(&self, method: &str, params: Value, deadline: Instant, cancellation: watch::Receiver<bool>) -> Result<Value, NativeError> {
+        self.request_with_timeout_policy(method, params, deadline, cancellation, true).await
+    }
+
+    pub(super) async fn request_with_timeout_policy(&self, method: &str, params: Value, deadline: Instant, mut cancellation: watch::Receiver<bool>, retire_on_timeout: bool) -> Result<Value, NativeError> {
         if *cancellation.borrow() { return Err(NativeError::cancelled()); }
         if Instant::now() >= deadline { return Err(NativeError::new("timeout", "Native module request expired before dispatch")); }
         let id = uuid::Uuid::new_v4().to_string();
@@ -327,7 +390,7 @@ impl Session {
             _ = time::sleep_until(deadline) => {
                 // Request code may have already executed. Terminate a non-responding generation so a retry can start fresh.
                 let error = NativeError::new("timeout", "Native request timed out; execution result is unknown");
-                self.fail(error.clone());
+                if retire_on_timeout { self.fail(error.clone()); }
                 Err(error)
             }
         }
@@ -347,13 +410,21 @@ impl Session {
         for (_, tx) in self.pending.lock().drain() { let _ = tx.send(Err(error.clone())); }
     }
 
-    fn shutdown(&self) {
+    fn shutdown_checked(&self) -> Result<(), NativeError> {
         if self.running() {
             let _ = self.send(&WireMessage::Shutdown { session: self.identity.clone() });
             self.mark_stopped(NativeError::inactive());
             self.backend.await_closed(KILL_GRACE);
         }
         self.backend.terminate();
+        match self.backend.confirm_termination(KILL_GRACE) {
+            Some(Ok(false)) => Err(NativeError::new("retirement_unconfirmed", "Native backend process-tree exit was not confirmed before the deadline")),
+            Some(Err(error)) => {
+                log::warn!("Could not confirm native backend process-tree exit: {error}");
+                Err(NativeError::new("retirement_unconfirmed", "Could not query native backend process-tree exit"))
+            }
+            Some(Ok(true)) | None => Ok(()),
+        }
     }
 }
 
@@ -363,5 +434,26 @@ impl Drop for PendingCall<'_> {
         if self.session.pending.lock().remove(self.id).is_some() && self.sent && self.session.running() {
             let _ = self.session.send(&WireMessage::Cancel { session: self.session.identity.clone(), id: self.id.to_owned() });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retirement_stays_unconfirmed_while_startup_is_settling() {
+        let slot = ModuleSlot::default();
+        let (_sender, receiver) = watch::channel(None);
+        slot.state.lock().starting = Some(receiver);
+
+        let error = slot.retire().unwrap_err();
+        assert_eq!(error.code, "retirement_unconfirmed");
+        {
+            let mut state = slot.state.lock();
+            assert!(state.retired);
+            assert!(state.starting.take().is_some());
+        }
+        assert!(slot.retire().is_ok());
     }
 }

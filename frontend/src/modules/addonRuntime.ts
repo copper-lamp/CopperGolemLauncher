@@ -23,6 +23,8 @@ export interface AddonFrontendDescriptor {
   sdk_version: number | null;
   /** Present only for installed v4 addons with a native backend. */
   nativeBackend?: boolean;
+  /** Install receipt identity; not a runtime token. */
+  install_id?: string;
 }
 
 /** 模块提交的登记内容（模块 id 由宿主绑定，模块无权声明）。 */
@@ -73,6 +75,7 @@ export function loadAddonFrontends(router: Router, devModuleId?: string): Promis
 
 function sameDescriptor(a: AddonFrontendDescriptor, b: AddonFrontendDescriptor): boolean {
   return a.namespace === b.namespace && a.entry_url === b.entry_url && a.sdk_version === b.sdk_version
+    && a.install_id === b.install_id
     && (a.nativeBackend === true) === (b.nativeBackend === true)
     && JSON.stringify(a.style_urls) === JSON.stringify(b.style_urls)
     && JSON.stringify(a.frontend_events) === JSON.stringify(b.frontend_events);
@@ -98,7 +101,7 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
         const scope = createAddonScope(id);
         attempts.set(id, { descriptor, scope });
         try {
-          const entry = new URL(descriptor.entry_url, window.location.href);
+          const entry = addonAssetUrl(descriptor.entry_url, descriptor.install_id);
           if (descriptor.sdk_version === 1) {
             const module = await import(/* @vite-ignore */ entry.href);
             if (!scope.active) continue;
@@ -171,11 +174,17 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
   return refresh();
 }
 
+function addonAssetUrl(raw: string, installId?: string): URL {
+  const url = new URL(raw, window.location.href);
+  if (installId) url.searchParams.set("copper_install", installId);
+  return url;
+}
+
 function injectStyles(descriptor: AddonFrontendDescriptor, scope: AddonScope): void {
   for (const url of descriptor.style_urls) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = url;
+    link.href = addonAssetUrl(url, descriptor.install_id).href;
     link.dataset.addonStyles = descriptor.id;
     document.head.appendChild(link);
     scope.own(() => link.remove());

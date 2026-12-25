@@ -67,9 +67,6 @@ pub struct Ctx {
     pub download: Arc<DownloadService>,
     pub github_proxy: Arc<crate::services::github_proxy::GithubProxyService>,
     pub account: Arc<AccountService>,
-    /// 商店授权专用客户端：不跟随重定向（与 LeviLauncher 的 `CheckRedirect` 一致），
-    /// 避免票据被转发到非目标主机。
-    pub store_http: Arc<reqwest::Client>,
     pub runtime: tokio::runtime::Handle,
     /// 主窗口句柄登记：静默取票被系统拒绝时，交互回落的界面归属目标。
     pub window: Arc<crate::services::window::MainWindow>,
@@ -86,13 +83,6 @@ impl Ctx {
             download: kernel.download().clone(),
             github_proxy: kernel.github_proxy().clone(),
             account: kernel.account().clone(),
-            store_http: Arc::new(
-                crate::services::http_client::client_builder(std::time::Duration::from_secs(40))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .user_agent("XboxLm-PC/Microsoft.GamingServices")
-                    .build()
-                    .expect("failed to build store http client"),
-            ),
             runtime: kernel.runtime().clone(),
             window: kernel.window().clone(),
         }
@@ -2369,7 +2359,14 @@ async fn store_content_key(
     )
     .with_wam_account_id(wam_account_id)
     .with_owner_window(ctx.window.get());
-    match native_install::acquire_package_content_key(&ctx.store_http, &request, dest).await {
+    // 同一内核共享客户端；不跟随重定向，避免票据转发到非目标主机。
+    let store_http = ctx.coordination.store_http.get_or_try_init(|| async {
+        crate::services::http_client::client_builder(Duration::from_secs(40))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("XboxLm-PC/Microsoft.GamingServices")
+            .build()
+    }).await.map_err(|error| auth_error("client", error.to_string()))?;
+    match native_install::acquire_package_content_key(store_http, &request, dest).await {
         Ok(lease) => {
             log::info!(
                 "[game-download] 已取得商店内容密钥 key_id={} license={:?}",

@@ -14,7 +14,8 @@
 //
 // 每一步都登记进 `boot.ts` 的步骤表，出问题时用户可在诊断面板里直接复制报告。
 
-import { createApp, watch } from "vue";
+import { createApp, nextTick, watch } from "vue";
+import { finishStartupSplash, startupProgress } from "./startupSplash";
 
 import App from "./App.vue";
 import router from "./router";
@@ -26,7 +27,7 @@ import { initI18n, initLocalI18n } from "./i18n";
 import { initTheme } from "./theme";
 import { initPlatform } from "./composables/usePlatform";
 import { initSettings } from "./composables/useSettings";
-import { initDownloads } from "./composables/useDownloads";
+import { initDownloadConcurrency, initDownloads } from "./composables/useDownloads";
 import { initDownloadFeedback } from "./composables/useDownloadFeedback";
 import { initNavigationTrail } from "./composables/useNavigationTrail";
 
@@ -35,7 +36,6 @@ import { initUpdate } from "./composables/useUpdate";
 import { initAccount } from "./composables/useAccount";
 import { markKernelReady } from "./composables/useKernelReady";
 import { initGameSession } from "./composables/useGameSession";
-import { loadAddonFrontends } from "./modules/addonRuntime";
 import { invoke } from "@tauri-apps/api/core";
 import { checkAndroidStorageStatus, finishAndroidStorageCheckWithoutStatus, isAndroidStorageStartup } from "./composables/useAndroidStorageStatus";
 import {
@@ -176,12 +176,9 @@ async function probeKernel(): Promise<void> {
   }
 }
 
-// 先挂载加载页并让浏览器完成首帧绘制，再启动异步能力装配。
 app.mount("#app");
-// Vue has inserted its live loading screen; remove the first-paint HTML placeholder.
-document.getElementById("startup-placeholder")?.remove();
-logBoot("info", "加载界面已挂载，开始装配内核能力");
-await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+startupProgress(.35);
+logBoot("info", "应用已挂载，开始装配内核能力");
 
 async function isStorageRecoveryStartup(): Promise<boolean> {
   if (!isAndroidStorageStartup) return false;
@@ -198,17 +195,21 @@ async function isStorageRecoveryStartup(): Promise<boolean> {
 
 if (await isStorageRecoveryStartup()) {
   initLocalI18n();
+  await nextTick();
+  finishStartupSplash();
   logBoot("info", "Android storage recovery owns this startup");
 } else {
-// Addons load after the core is visible; pending ESM is observed, never cancelled.
-beginStep("addons", "boot.error.step.addons");
-const addonTimer = window.setTimeout(() => logBoot("warn", "Add-on frontends are still loading"), 3000);
+// Legacy SDK contributions still register at startup, after the shell is released.
+let releaseAddons!: () => void;
+const shellReleased = new Promise<void>(resolve => { releaseAddons = resolve; });
 const addonError = (error: unknown) => {
   failStep("addons", error);
   logBoot("warn", "Addon frontend bootstrap failed: " + String(error));
   forward("addon frontend bootstrap failed: " + String(error));
 };
 void (async () => {
+  await shellReleased;
+  beginStep("addons", "boot.error.step.addons");
   let devError: unknown;
   const devModuleId = import.meta.env.DEV
     ? await import("./modules/devAddonRuntime").then(({ startDevAddon }) => startDevAddon(router, (error) => {
@@ -218,17 +219,31 @@ void (async () => {
     : undefined;
   // Plain Vite can render the local addon with no kernel. Never simulate IPC.
   const reports = import.meta.env.DEV && !await waitForIpcBridge(900) && !hasTauriInternals()
-    ? [] : await loadAddonFrontends(router, devModuleId);
+    ? []
+    : await import("./modules/addonRuntime").then(({ loadAddonFrontends }) =>
+        loadAddonFrontends(router, devModuleId));
   if (devError !== undefined) throw devError;
   const failures = reports.filter((report) => !report.loaded);
   if (failures.length) throw new Error(failures.map((report) => report.id + ": " + report.error).join("; "));
   endStep("addons");
-})().catch(addonError).finally(() => window.clearTimeout(addonTimer));
+})().catch(addonError);
 
-// 2) 内核能力并行装配：任何一项失败 / 超时都只影响它自己的能力。
+const bridgeReady = probeBridge();
+
+// 内核探活、更新及下载反馈保留启动诊断，但不参与首页就绪判定。
+void probeKernel();
+void withTimeout("update", "boot.error.step.update", initUpdate);
+void withTimeout("download-feedback", "boot.error.step.downloads", initDownloadFeedback);
+void withTimeout("download-concurrency", "boot.error.step.downloads", initDownloadConcurrency);
+
+// 账号和下载状态继续订阅，但不阻塞首页。
+void withTimeout("downloads", "boot.error.step.downloads", initDownloads);
+void withTimeout("account", "boot.error.step.account", initAccount);
+
+// 2) 首页所需内核能力并行装配：每项独立超时和降级。
+let completedStartupSteps = 0;
 void Promise.all([
-  probeBridge(),
-  probeKernel(),
+  bridgeReady,
   withTimeout("theme", "boot.error.step.theme", initTheme),
   withTimeout("i18n", "boot.error.step.i18n", initI18n),
   withTimeout("platform", "boot.error.step.platform", async () => {
@@ -238,18 +253,19 @@ void Promise.all([
     });
   }),
   withTimeout("settings", "boot.error.step.settings", initSettings),
-  withTimeout("downloads", "boot.error.step.downloads", async () => { await Promise.all([initDownloadFeedback(), initDownloads()]); }),
-  // 更新：只接状态与进度，不在此发起检查 —— 启动期的静默检查由内核在后台跑，
-  // 失败也不打扰用户（见 services::updater::spawn_background_check）。
-  withTimeout("update", "boot.error.step.update", initUpdate),
-  withTimeout("account", "boot.error.step.account", initAccount),
-]).then(() => {
+].map(step => step.finally(() => startupProgress(.35 + ++completedStartupSteps * .11)))).then(() => {
   logBoot("info", "内核能力装配流程结束");
   markKernelReady();
 }).catch((error: unknown) => {
   // Unexpected orchestration errors still release the UI; individual steps report their own degraded state.
   logBoot("error", `内核能力装配流程异常：${String(error)}`);
   markKernelReady();
+}).finally(async () => {
+  await nextTick();
+  finishStartupSplash();
+  if (document.visibilityState !== "visible") { releaseAddons(); return; }
+  const fallback = window.setTimeout(releaseAddons, 100);
+  requestAnimationFrame(() => setTimeout(() => { clearTimeout(fallback); releaseAddons(); }, 0));
 });
 
 // 3) 诊断出口：引导失败 / 超时自动展开面板；`?diag=1` 供用户主动打开。

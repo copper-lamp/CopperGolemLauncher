@@ -7,6 +7,201 @@ use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "instance.source.read";
 pub const LIST: &str = "instance.source.list";
+pub const GET: &str = "instances.get";
+pub const GET_SELECTED: &str = "instances.getSelected";
+pub const SELECT: &str = "instances.select";
+pub const SELECT_CAPABILITY: &str = "instances.selection.write";
+pub const GAME_LAUNCH: &str = "game.launch";
+pub const GAME_LAUNCH_CAPABILITY: &str = "game.launch";
+pub const GAME_STATUS: &str = "game.status";
+pub const GAME_STOP: &str = "game.stop";
+pub const WORLDS_LIST: &str = "worlds.list";
+pub const WORLDS_EXPORT: &str = "worlds.export";
+pub const CONTENT_LIST: &str = "content.list";
+pub const BACKUP_EXPORT: &str = "instances.backup.export";
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct BackupExportResponse { pub saved: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GameStatusResponse { pub running: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GameStopResponse { pub stopped: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorldExportResponse { pub saved: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorldRef { pub instance_id: String, pub folder: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledContentEntry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub is_directory: bool,
+}
+pub const RECORDS_DESCRIBE: &str = "kernel.records.describe";
+pub const RECORDS_READ: &str = "kernel.records.read";
+pub const RECORDS_PATCH: &str = "kernel.records.patch";
+pub const RECORDS_READ_CAPABILITY: &str = "kernel.instances.fields.read";
+pub const RECORDS_WRITE_CAPABILITY: &str = "kernel.instances.fields.write";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceFieldsPatch {
+    pub instance_id: String,
+    pub revision: String,
+    pub fields: InstanceFieldsUpdate,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceFieldsUpdate {
+    pub enable_editor_mode: Option<bool>,
+    pub enable_console: Option<bool>,
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceFields {
+    pub instance_id: String,
+    pub revision: String,
+    pub enable_editor_mode: bool,
+    pub enable_console: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub group: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum QuickPlay {
+    World { folder: String },
+    Server { address: String, port: u16 },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceRef { pub instance_id: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldEntry { pub folder: String, pub name: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectInstanceRequest { pub instance_id: Option<String> }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaunchInstanceRequest {
+    pub instance_id: String,
+    pub quick_play: Option<QuickPlay>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInstanceResponse {
+    pub instance_id: String,
+    /// The platform accepted the request; this does not mean the game is running.
+    pub accepted: bool,
+}
+pub const LOCATION_PATH: &str = "locations.resolvePath";
+pub const LOCATION_PATH_CAPABILITY: &str = "locations.path.read";
+pub const LOCATION_RESOLVE: &str = "locations.resolve";
+pub const LOCATION_LIST: &str = "locations.list";
+pub const LOCATION_READ_CAPABILITY: &str = "locations.content.read";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentLocation { ResourcePacks, BehaviorPacks, InstanceRoot }
+
+pub const INSTANCE_TREE_READ: &str = "instances.files.read";
+pub const LOCATION_BROWSE: &str = "locations.browse";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseLocationRequest {
+    pub handle: String,
+    #[serde(default)]
+    pub directory: String,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseLocationResponse {
+    pub entries: Vec<LocationEntry>,
+    pub next_after: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn instance_root_browse_wire_contract() {
+    let resolve: ResolveLocationRequest = serde_json::from_str(r#"{"instanceId":"id","kind":"instanceRoot"}"#).unwrap();
+    assert_eq!(resolve.kind, ContentLocation::InstanceRoot);
+    let browse: BrowseLocationRequest = serde_json::from_str(r#"{"handle":"id","directory":"custom/config","after":"first"}"#).unwrap();
+    assert_eq!(browse.directory, "custom/config");
+    assert_eq!(browse.after.as_deref(), Some("first"));
+    assert!(serde_json::from_str::<BrowseLocationRequest>(r#"{"handle":"id","instanceId":"other"}"#).is_err());
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveLocationRequest { pub instance_id: String, pub kind: ContentLocation }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationHandle { pub handle: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationEntry { pub name: String, pub directory: bool }
+
+#[cfg(test)]
+#[test]
+fn managed_location_wire_contract() {
+    let request: ResolveLocationRequest = serde_json::from_str(r#"{"instanceId":"id","kind":"resourcePacks"}"#).unwrap();
+    assert_eq!(request.kind, ContentLocation::ResourcePacks);
+    assert!(serde_json::from_str::<ResolveLocationRequest>(r#"{"instanceId":"id","kind":"data"}"#).is_err());
+    assert!(serde_json::from_str::<LocationHandle>(r#"{"handle":"id","path":"outside"}"#).is_err());
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LocationPathRequest {
+    Data {},
+    Cache {},
+    Logs {},
+    Instance { #[serde(rename = "instanceId")] instance_id: String },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationPathResponse {
+    /// Absolute path, not a file access grant. Instance paths also support Android.
+    pub path: String,
+}
+
+#[cfg(test)]
+#[test]
+fn location_path_wire_contract() {
+    let request = serde_json::from_str::<LocationPathRequest>(r#"{"kind":"instance","instanceId":"selected"}"#).unwrap();
+    assert!(matches!(request, LocationPathRequest::Instance { instance_id } if instance_id == "selected"));
+    for invalid in [r#"{"kind":"data","path":"other"}"#, r#"{"kind":"instance"}"#, r#"{"kind":"database"}"#] {
+        assert!(serde_json::from_str::<LocationPathRequest>(invalid).is_err());
+    }
+}
 pub const SCAN: &str = "instance.source.scan";
 pub const SNAPSHOT: &str = "instance.source.snapshot";
 pub const READ: &str = "instance.source.read";
@@ -21,6 +216,20 @@ pub struct ListRequest {}
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListResponse {
     pub instances: Vec<Instance>,
+}
+
+/// No selection (or a selection outside the managed inventory) serializes as null.
+pub type SelectedInstanceResponse = Option<Instance>;
+
+#[cfg(test)]
+#[test]
+fn selected_instance_wire_contract() {
+    assert!(serde_json::from_str::<ListRequest>(r#"{"instanceId":"other"}"#).is_err());
+    assert_eq!(serde_json::to_value(SelectedInstanceResponse::None).unwrap(), serde_json::Value::Null);
+    let selected: SelectedInstanceResponse = serde_json::from_str(
+        r#"{"id":"opaque","name":"World","gameVersion":"1.26","platform":"windows"}"#,
+    ).unwrap();
+    assert_eq!(selected.unwrap().id, "opaque");
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -17,7 +17,7 @@ import { onVersionInstalled, onVersionRemoved, onVersionsChanged } from "../../e
 /** 上次选中的实例名；跨页导航时用来还原上下文（不回落到"永远是第一个"）。 */
 const lastName = ref("");
 
-export function useVersionInstance() {
+export function useVersionInstance(onListSelection?: () => void) {
   const route = useRoute();
   const router = useRouter();
 
@@ -71,6 +71,7 @@ export function useVersionInstance() {
       }
       // The list response includes freshly revalidated compatibility capabilities.
       current.value = versions.value.find(version => version.name === target) ?? null;
+      if (current.value) onListSelection?.();
       lastName.value = target;
       errorText.value = '';
       // 地址栏补齐实例名：子页面互相跳转、刷新、复制链接都不会丢上下文。

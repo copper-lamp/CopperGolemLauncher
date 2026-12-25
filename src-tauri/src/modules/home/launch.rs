@@ -127,6 +127,19 @@ pub fn launch_game_with_quick_play(
     check_running: bool,
     quick_play: Option<QuickPlayTarget>,
 ) -> Result<LaunchOutcome, KernelError> {
+    launch_game_with_options(ctx, name, check_running, quick_play, Vec::new())
+}
+
+pub(crate) fn launch_game_with_options(
+    ctx: &LaunchCtx,
+    name: &str,
+    check_running: bool,
+    quick_play: Option<QuickPlayTarget>,
+    extra_args: Vec<String>,
+) -> Result<LaunchOutcome, KernelError> {
+    if extra_args.len() > 64 || extra_args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0')) {
+        return Err(KernelError::InvalidArgument("Invalid one-time game arguments".into()));
+    }
     let dir = resolve_launch_dir(&ctx.paths, &ctx.settings, name)?;
     let meta = VersionMeta::read(&dir)
         .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 元数据缺失")))?;
@@ -137,6 +150,7 @@ pub fn launch_game_with_quick_play(
         meta,
         check_running,
         quick_play,
+        extra_args,
     })?;
     Ok(LaunchOutcome::Spawned)
 }
@@ -150,6 +164,7 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     let _guard=BOUND_LAUNCH.lock().map_err(|_|KernelError::Module("compat_launch_lock".into()))?;
     let spec=super::compatibility::resolve(dir)?;
     if is_process_running_at_path(&spec.executable){return Err(KernelError::InvalidArgument("compat_game_running".into()));}
+    let instance_dir = dir;
     let private_control=super::compatibility::control_dir(dir);let dir=private_control.as_path();
     let private_meta=VersionMeta::read(dir).ok_or_else(||KernelError::InvalidArgument("compat_binding_invalid".into()))?;
     super::inject::ensure_hook_dll(dir)?;
@@ -161,43 +176,11 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     env.push(("COPPER_HOOK_HOST_EXE".into(),spec.executable.to_string_lossy().into_owned()));
     let pid=super::injector::launch_with_injection(&spec.executable,&spec.source_root,&[],&env,&super::inject::hook_dll_path(dir),false)?;
     // Source leases deny ordinary replacement during this process; another launcher has no cooperative lock contract.
+    let monitored_exe = spec.executable.clone();
     ctx.runtime.spawn(async move {let _leases=spec.leases;while super::monitor::is_process_alive(pid){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}});
-    monitor_after_launch(ctx,name,dir.to_path_buf(),pid);Ok(())
+    monitor_after_launch(ctx, name, instance_dir.to_path_buf(), monitored_exe, pid);
+    Ok(())
 }
-
-/// 以松散包身份启动实例（与 LeviLauncher 一致，旧辅助函数，不在当前链路调用）。
-///
-/// 注册幂等：包已指向本目录时 `register` 只回读校验。激活由 AppModel 完成，
-/// 进程因此拿到包身份；hook DLL 由 exe 的导入表在加载阶段拉起，和激活方式无关。
-#[cfg(windows)]
-fn activate_registered(dir: &std::path::Path) -> Result<u32, KernelError> {
-    use crate::platform::uwp::deploy as uwp_deploy;
-
-    // 只有用户在设置里显式打开 registered 才走包身份；默认仍旧是自己拉起进程，
-    // 保证环境交接与 pid 都还在自己手里。
-    if !super::meta::VersionMeta::read(dir)
-        .map(|meta| meta.registered)
-        .unwrap_or(false)
-    {
-        return Err(KernelError::Config(
-            "实例未标记为已注册，跳过包身份启动".into(),
-        ));
-    }
-    let manifest = dir.join("appxmanifest.xml");
-    if !manifest.is_file() {
-        return Err(KernelError::Config(format!(
-            "实例目录缺少 appxmanifest.xml，无法注册包身份：{}",
-            dir.display()
-        )));
-    }
-    let registered = uwp_deploy::register(dir).map_err(|error| {
-        KernelError::Config(format!("松散包注册失败（需要开启开发者模式）: {error}"))
-    })?;
-    let aumid = format!("{}!Game", registered.family_name);
-    uwp_deploy::activate(&aumid)
-        .map_err(|error| KernelError::Config(format!("包激活失败（{aumid}）: {error}")))
-}
-
 
 pub use crate::services::instance_access::game_exe_path;
 
@@ -314,7 +297,7 @@ pub(crate) fn hook_env(dir: &std::path::Path, meta: &VersionMeta) -> Vec<(String
 
 /// Windows 启动交接成功后安排后台监控（含不注入的 UWP）。
 #[cfg(windows)]
-pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, launch_pid: u32) {
+pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, exe: PathBuf, launch_pid: u32) {
     let settings = ctx.settings.clone();
     let hwnd = ctx.hwnd;
     let after_launch_raw = settings.get_or::<String>("launch.after_launch", "keep".to_string());
@@ -340,6 +323,7 @@ pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, la
         &ctx.runtime,
         name,
         dir,
+        exe,
         launch_pid,
         ctx.playtime.clone(),
         on_launched,

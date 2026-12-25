@@ -25,6 +25,7 @@ export interface ModuleInfo {
   /** 模块 id，与 cgl-libs 条目 `id` 逐字相同，用于关联远端元数据。 */
   id: string;
   enabled: boolean;
+  market_update_allowed?: boolean;
   native_install?: NativeInstallView;
   /** 是否为内核内置模块；旧内核恒为 `true`。 */
   is_builtin: boolean;
@@ -60,6 +61,28 @@ export function modulesSetEnabled(id: string, enabled: boolean, install?: Native
 }
 
 export interface ModuleInstallOutcome { id: string; version: string; restart_required: boolean; package_sha256?: string; }
+export interface ModuleMarketJob {
+  id: number;
+  module_id: string;
+  name: string;
+  version: string;
+  state: "queued" | "downloading" | "installing" | "completed" | "failed" | "cancelled";
+  task_id?: number | null;
+  created_at_ms: number;
+  progress?: number | null;
+  update_from?: string | null;
+  error?: string | null;
+  outcome?: ModuleInstallOutcome | null;
+}
+export function moduleMarketInstallStart(id: string, version: string, updateFrom: string | null): Promise<ModuleMarketJob> {
+  return call("modules_market_install_start", { id, version, updateFrom });
+}
+export function moduleMarketJobs(): Promise<ModuleMarketJob[]> { return call("modules_market_install_jobs"); }
+export const MODULE_MARKET_JOB_KIND = "extension-market";
+export const moduleMarketJobCancel = (id: number) => call<void>("modules_market_install_cancel", { id });
+export const moduleMarketJobRetry = (id: number) => call<ModuleMarketJob>("modules_market_install_retry", { id });
+export const moduleMarketJobRemove = (id: number) => call<void>("modules_market_install_remove", { id });
+export const moduleMarketJobClear = () => call<void>("modules_market_install_clear");
 export function modulesInstalledAddons(): Promise<ModuleInfo[]> { return call("modules_installed_addons"); }
 export function modulesInstall(id: string): Promise<ModuleInstallOutcome> { return call("modules_install", { id }); }
 /** 原生选择器在内核打开；不接受前端传入任意路径。取消返回 null。 */

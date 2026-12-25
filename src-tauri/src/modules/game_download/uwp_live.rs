@@ -102,11 +102,6 @@ fn build_ctx(root: &std::path::Path) -> (Ctx, Arc<EventBus>, tokio::runtime::Run
         download,
         github_proxy,
         account,
-        store_http: Arc::new(
-            crate::services::http_client::client_builder(Duration::from_secs(40))
-                .build()
-                .expect("构建 HTTP 客户端"),
-        ),
         runtime: runtime.handle().clone(),
         window: Arc::new(crate::services::window::MainWindow::new()),
     };
@@ -268,6 +263,36 @@ fn live_uwp_installs_instance() {
     dispose(runtime);
 }
 
+/// Installs two different releases through the production queue, without deleting existing data.
+#[test]
+#[ignore = "downloads and installs two real UWP releases"]
+fn live_uwp_installs_two_releases() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("COPPER_UWP_LIVE_ROOT").expect("set an explicit acceptance root"),
+    );
+    assert!(root.is_absolute() && root.is_dir(), "use a dedicated existing acceptance root");
+    let (ctx, events, runtime) = build_ctx(&root);
+    subscribe_install(&ctx, &events);
+
+    for version in ["1.21.60.10", "1.21.31.4"] {
+        let instance = version;
+        let dir = ctx.install_dir(instance);
+        if !dir.exists() {
+            let job = runtime.block_on(installer::enqueue(&ctx, version, instance, None))
+                .unwrap_or_else(|error| panic!("{version} enqueue failed: {error}"));
+            println!("[live-uwp] {version} enqueued: {job}");
+        }
+        assert!(wait_until(Duration::from_secs(900), || VersionMeta::read(&dir).is_some()),
+            "{version} did not install at {}", dir.display());
+        let meta = VersionMeta::read(&dir).expect("instance metadata");
+        assert!(meta.is_uwp() && meta.uwp_identity().is_some());
+        assert_eq!(meta.game_version, version);
+        assert!(launch::game_exe_path(&dir).is_file());
+        println!("[live-uwp] {version} installed at {}", dir.display());
+    }
+    dispose(runtime);
+}
+
 /// 启动 + 隔离验收（独立用例，与安装分开：安装只依赖网络与本机解包，启动还依赖
 /// Windows 开发者模式下的松散注册与系统激活）。
 ///
@@ -276,14 +301,18 @@ fn live_uwp_installs_instance() {
 #[test]
 #[ignore = "真启动游戏：UWP 系统激活与实例数据隔离验收"]
 fn live_uwp_launch_and_isolation() {
-    let root = live_root().join("install");
+    let requested = std::env::var("COPPER_UWP_LIVE_INSTANCE").ok();
+    if let Some(instance) = requested.as_deref() {
+        assert!(matches!(instance, "1.21.60.10" | "1.21.31.4"), "use a designated acceptance instance");
+    }
+    let root = if requested.is_some() { live_root() } else { live_root().join("install") };
     assert!(
         root.is_dir(),
         "请先运行 live_uwp_installs_instance（缺少安装产物 {}）",
         root.display()
     );
     let (ctx, events, runtime) = build_ctx(&root);
-    let instance = "uwp-live-isolation";
+    let instance = requested.as_deref().unwrap_or("uwp-live-isolation");
     let instance_dir = ctx.install_dir(instance);
     let meta = VersionMeta::read(&instance_dir).expect("实例必须已经安装好");
 
@@ -344,8 +373,7 @@ fn live_uwp_launch_and_isolation() {
     );
 
     // 收尾：结束游戏进程，避免测试留下一个前台窗口。
-    let killed = launch::terminate_process_at_path(&exe).unwrap_or(0);
-    println!("[live-uwp] 已结束 {killed} 个游戏进程");
+    println!("[live-uwp] 请保存并正常退出游戏，再启动另一个实例");
     dispose(runtime);
 }
 fn walk(dir: &std::path::Path) -> usize {

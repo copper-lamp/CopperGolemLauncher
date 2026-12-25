@@ -53,6 +53,7 @@ const HISTORY_RESET_STATUSES: &str = "'done', 'failed', 'cancelled'";
 pub struct DownloadService {
     manager: DownloadManager,
     db: Arc<DatabaseService>,
+    paths: Arc<Paths>,
     /// GitHub 加速：投递时把地址展开成镜像候选链，引擎按重试次数轮换。
     github_proxy: Arc<GithubProxyService>,
 }
@@ -94,15 +95,32 @@ impl DownloadService {
                 copper_downloader::DownloadEvent::Progress(s) => ("download.progress", s),
                 copper_downloader::DownloadEvent::StatusChanged(s) => ("download.status", s),
             };
+            if snapshot.internal {
+                return;
+            }
             if !matches!(name, "download.progress") {
                 persist_snapshot(&db_for_events, &snapshot);
+                let owner = db_for_events.with_conn(|conn| {
+                    use rusqlite::OptionalExtension;
+                    Ok(conn.query_row(
+                        "SELECT extension_owner FROM core_download_task WHERE id = ?1 AND created_at = ?2",
+                        rusqlite::params![snapshot.id, snapshot.created_at_ms],
+                        |row| row.get::<_, Option<String>>(0),
+                    ).optional()?.flatten())
+                });
+                if let Ok(Some(owner)) = owner {
+                    events.publish_internal("sdk.downloads.changed", serde_json::json!({
+                        "owner": owner, "taskId": snapshot.id.to_string(), "status": status_str(snapshot.status),
+                        "downloadedBytes": snapshot.downloaded_bytes, "totalBytes": snapshot.total_bytes,
+                    }));
+                }
             }
             events.publish(name, serde_json::to_value(&snapshot).unwrap_or(Value::Null));
         });
-        let _ = paths;
         Self {
             manager,
             db,
+            paths,
             github_proxy,
         }
     }
@@ -129,10 +147,35 @@ impl DownloadService {
         };
         options.alternate_urls = candidates;
         let id = self.manager.enqueue(&primary, dest, options.clone())?;
+        if options.internal {
+            return Ok(id);
+        }
         // 事件监听器已插入该行（Created 事件在 enqueue 内同步发出）；
         // 此处只补 options 列，不覆盖监听器写下的状态。
         self.write_options(id, &options)?;
         Ok(id)
+    }
+
+    /// Admit a host-validated extension download. The owner must come from the
+    /// native session, never from the extension's request body.
+    pub(crate) fn enqueue_extension(
+        &self,
+        owner: &str,
+        url: &str,
+        dest: &std::path::Path,
+        mut options: DownloadOptions,
+    ) -> Result<u64, KernelError> {
+        if owner.is_empty() || options.internal {
+            return Err(KernelError::InvalidArgument("invalid extension download ownership".into()));
+        }
+        let mut candidates = if options.no_redirect { Vec::new() } else { self.github_proxy.candidates_for(url) }.into_iter();
+        let primary = candidates.next().unwrap_or_else(|| url.to_owned());
+        options.alternate_urls = candidates.collect();
+        let encoded = serde_json::to_string(&options)
+            .map_err(|error| KernelError::InvalidArgument(error.to_string()))?;
+        self.manager.enqueue_after_persist(primary, dest, options, |snapshot| {
+            persist_extension_admission(&self.db, snapshot, owner, &encoded)
+        })
     }
 
     /// 全部任务快照 = 引擎内存任务 ∪ 持久化历史（以内存为准，同 id 去重）。
@@ -141,6 +184,7 @@ impl DownloadService {
             .manager
             .snapshots()
             .into_iter()
+            .filter(|task| !task.internal)
             .map(DownloadTaskView::from)
             .collect::<Vec<_>>();
         let active_ids = active.iter().map(|task| task.id).collect::<std::collections::HashSet<_>>();
@@ -149,6 +193,93 @@ impl DownloadService {
         history.extend(active);
         history.sort_by_key(|task| task.id);
         history
+    }
+
+    /// SDK 查询仅返回宿主已标记为此扩展所有的任务，不披露 URL 或路径。
+    pub(crate) fn extension_task_status(
+        &self, owner: &str, id: u64,
+    ) -> Result<Option<copper_native_module_protocol::downloads::TaskStatus>, KernelError> {
+        use copper_native_module_protocol::downloads::TaskStatus;
+        let active = self.task(id).filter(|task| !task.internal);
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT status, downloaded_bytes, total_bytes, created_at
+                 FROM core_download_task WHERE id = ?1 AND extension_owner = ?2",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![id, owner])?;
+            let Some(row) = rows.next()? else { return Ok(None); };
+            let created_at: u64 = row.get(3)?;
+            let (status, downloaded_bytes, total_bytes) = match active.filter(|task| task.created_at_ms == created_at) {
+                Some(task) => (status_str(task.status).to_owned(), task.downloaded_bytes, task.total_bytes),
+                None => (row.get(0)?, row.get(1)?, row.get(2)?),
+            };
+            Ok(Some(TaskStatus { task_id: id.to_string(), status, downloaded_bytes, total_bytes }))
+        })
+    }
+
+    pub(crate) fn extension_tasks(
+        &self, owner: &str, before: Option<u64>, limit: u16,
+    ) -> Result<copper_native_module_protocol::downloads::ListResponse, KernelError> {
+        use copper_native_module_protocol::downloads::{ListResponse, TaskStatus};
+        let limit = limit.clamp(1, 100);
+        let rows = self.db.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, status, downloaded_bytes, total_bytes, created_at
+                 FROM core_download_task WHERE extension_owner = ?1 AND id <= ?2
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let max_id = before.map_or(i64::MAX, |id| id.saturating_sub(1) as i64);
+            let rows = statement.query_map(rusqlite::params![owner, max_id, u32::from(limit) + 1], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?, row.get::<_, u64>(3)?, row.get::<_, u64>(4)?))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+        let limit = usize::from(limit);
+        let next_before_task_id = (rows.len() > limit).then(|| rows[limit - 1].0.to_string());
+        let tasks = rows.into_iter().take(limit).map(|(id, mut status, mut downloaded_bytes, mut total_bytes, created_at)| {
+            if let Some(active) = self.task(id).filter(|task| !task.internal && task.created_at_ms == created_at) {
+                status = status_str(active.status).to_owned();
+                downloaded_bytes = active.downloaded_bytes;
+                total_bytes = active.total_bytes;
+            }
+            TaskStatus { task_id: id.to_string(), status, downloaded_bytes, total_bytes }
+        }).collect();
+        Ok(ListResponse { tasks, next_before_task_id })
+    }
+
+    /// Return a completed, still-available payload owned by a native session.
+    pub(crate) fn completed_extension_payload(&self, owner: &str, id: u64) -> Result<PathBuf, KernelError> {
+        let row = self.history_row(id)?.filter(|row| row.extension_owner.as_deref() == Some(owner))
+            .ok_or_else(|| task_not_found(id))?;
+        if row.status != DownloadStatus::Done {
+            return Err(KernelError::InvalidArgument("extension download has not completed".into()));
+        }
+        let root = self.paths.data_dir().canonicalize()?;
+        let path = PathBuf::from(row.dest);
+        validate_extension_destination(&root, owner, &path)?;
+        if !path.is_file() { return Err(task_not_found(id)); }
+        Ok(path)
+    }
+
+    /// SDK controls accept only task IDs owned by the host-bound caller.
+    pub(crate) fn control_extension_task(
+        &self, owner: &str, id: u64, action: copper_native_module_protocol::downloads::Control,
+    ) -> Result<(), KernelError> {
+        let owned = self.db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM core_download_task WHERE id = ?1 AND extension_owner = ?2)",
+                rusqlite::params![id, owner],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if !owned { return Err(task_not_found(id)); }
+        use copper_native_module_protocol::downloads::Control;
+        match action {
+            Control::Pause => self.pause(id),
+            Control::Cancel => self.cancel(id),
+            Control::Resume => self.resume(id),
+            Control::Retry => self.retry(id),
+        }
     }
 
     /// 持久化历史行（按创建时间升序）。
@@ -189,12 +320,13 @@ impl DownloadService {
     fn history_row(&self, id: u64) -> Result<Option<HistoryRow>, KernelError> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, url, dest, status, created_at, options
+                "SELECT id, url, dest, status, created_at, options, extension_owner
                  FROM core_download_task WHERE id = ?1",
             )?;
             let mut rows = stmt.query_map([id as i64], |row| {
                 let raw: Option<String> = row.get(5)?;
                 Ok(HistoryRow {
+                    extension_owner: row.get(6)?,
                     id: row.get(0)?,
                     url: row.get(1)?,
                     dest: row.get(2)?,
@@ -245,7 +377,8 @@ impl DownloadService {
     }
 
     pub fn resume(&self, id: u64) -> Result<(), KernelError> {
-        if self.manager.snapshot(id).is_ok() {
+        if let Ok(task) = self.manager.snapshot(id) {
+            self.validate_active_extension_restart(&task)?;
             return Ok(self.manager.resume(id)?);
         }
         let row = self.history_row(id)?.ok_or_else(|| task_not_found(id))?;
@@ -276,7 +409,8 @@ impl DownloadService {
     }
 
     pub fn retry(&self, id: u64) -> Result<(), KernelError> {
-        if self.manager.snapshot(id).is_ok() {
+        if let Ok(task) = self.manager.snapshot(id) {
+            self.validate_active_extension_restart(&task)?;
             return Ok(self.manager.retry(id)?);
         }
         let row = self.history_row(id)?.ok_or_else(|| task_not_found(id))?;
@@ -401,6 +535,9 @@ impl DownloadService {
     /// 「新增一行 + 旧行原地不动」的错位，而旧行的记录随后又会被删除，
     /// 用户看到的是条目闪一下换位置。复用 id 则让同一行就地转入下载态。
     fn revive(&self, row: &HistoryRow, drop_partial: bool) -> Result<(), KernelError> {
+        if let Some(owner) = &row.extension_owner {
+            self.validate_extension_restart(owner, row)?;
+        }
         if drop_partial {
             let _ = std::fs::remove_file(part_path_of(&row.dest));
         }
@@ -419,6 +556,27 @@ impl DownloadService {
         // 故此处把「强制开启续传」后的最终参数写回，保证下次复活用的是同一份。
         self.write_options(row.id, &options)?;
         Ok(())
+    }
+
+    fn validate_active_extension_restart(&self, task: &TaskSnapshot) -> Result<(), KernelError> {
+        if let Some(row) = self.history_row(task.id)? {
+            if let Some(owner) = &row.extension_owner {
+                if task.created_at_ms != row.created_at_ms || task.dest.as_path() != std::path::Path::new(&row.dest) {
+                    return Err(KernelError::InvalidArgument("extension download record does not match active task".into()));
+                }
+                self.validate_extension_restart(owner, &row)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_extension_restart(&self, owner: &str, row: &HistoryRow) -> Result<(), KernelError> {
+        let invalid = || KernelError::InvalidArgument("extension download cannot safely resume".into());
+        if !row.options.no_redirect || !row.options.alternate_urls.is_empty() || !row.options.headers.is_empty()
+            || crate::registry::download_host::network_download_url(&row.url).is_none()
+        { return Err(invalid()); }
+        let root = self.paths.data_dir().canonicalize().map_err(|_| invalid())?;
+        validate_extension_destination(&root, owner, std::path::Path::new(&row.dest)).map_err(|_| invalid())
     }
 
     /// 写入单条记录的投递参数（幂等；行不存在时静默跳过）。
@@ -441,8 +599,41 @@ impl DownloadService {
     }
 }
 
+// Preflight for persisted SDK downloads. This does not pin filesystem handles
+// across the transfer; the native extension remains trusted to use its own directory.
+fn validate_extension_destination(root: &std::path::Path, owner: &str, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::path::Component;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid extension download destination");
+    let relative = dest.strip_prefix(root).map_err(|_| invalid())?;
+    let mut parts = relative.components();
+    if parts.next() != Some(Component::Normal("module_data".as_ref()))
+        || parts.next() != Some(Component::Normal(owner.as_ref()))
+    { return Err(invalid()); }
+    let Some(Component::Normal(job)) = parts.next() else { return Err(invalid()); };
+    if !job.to_str().is_some_and(|name| name.starts_with("sdk-download-") && name.len() > "sdk-download-".len())
+        || parts.next() != Some(Component::Normal("payload".as_ref())) || parts.next().is_some()
+    { return Err(invalid()); }
+    let parent = dest.parent().ok_or_else(invalid)?;
+    if parent.canonicalize()? != parent { return Err(invalid()); }
+    for path in [dest.to_path_buf(), parent.join("payload.part")] {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+
 /// 供复活使用的历史行。
 struct HistoryRow {
+    extension_owner: Option<String>,
     id: u64,
     url: String,
     dest: String,
@@ -609,6 +800,27 @@ fn persist_snapshot(db: &DatabaseService, snapshot: &TaskSnapshot) {
         prune_history(conn)?;
         Ok(())
     });
+}
+
+/// Insert rather than upsert so an ID collision cannot transfer ownership.
+fn persist_extension_admission(
+    db: &DatabaseService, snapshot: &TaskSnapshot, owner: &str, options: &str,
+) -> Result<(), KernelError> {
+    let dest = snapshot.dest.to_str().ok_or_else(|| {
+        KernelError::InvalidArgument("extension download destination is not UTF-8".into())
+    })?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO core_download_task
+             (id, url, dest, filename, status, total_bytes, downloaded_bytes,
+              retry_count, error, created_at, options, extension_owner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            rusqlite::params![snapshot.id, snapshot.url, dest, snapshot.filename,
+                status_str(snapshot.status), snapshot.total_bytes, snapshot.downloaded_bytes,
+                snapshot.retry_count, snapshot.error, snapshot.created_at_ms, options, owner],
+        )?;
+        Ok(())
+    })
 }
 
 /// 超出 [`HISTORY_KEEP`] 的最旧终态记录淘汰（只删终态，运行中记录永不淘汰）。
@@ -820,6 +1032,7 @@ mod tests {
             filename: Some("pkg.msixvc".into()),
             existing_policy: copper_downloader::error::ExistingFilePolicy::SkipIfValid,
             alternate_urls: vec!["https://mirror.example/pkg.msixvc".into()],
+            internal: true,
         };
         insert_row(&db, 1, "failed", Some(&options), 100);
 
@@ -833,6 +1046,7 @@ mod tests {
         assert_eq!(back.filename, options.filename);
         assert_eq!(back.existing_policy, options.existing_policy);
         assert_eq!(back.alternate_urls, options.alternate_urls);
+        assert_eq!(back.internal, options.internal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
