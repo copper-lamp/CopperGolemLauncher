@@ -164,6 +164,7 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     let _guard=BOUND_LAUNCH.lock().map_err(|_|KernelError::Module("compat_launch_lock".into()))?;
     let spec=super::compatibility::resolve(dir)?;
     if is_process_running_at_path(&spec.executable){return Err(KernelError::InvalidArgument("compat_game_running".into()));}
+    let instance_dir = dir;
     let private_control=super::compatibility::control_dir(dir);let dir=private_control.as_path();
     let private_meta=VersionMeta::read(dir).ok_or_else(||KernelError::InvalidArgument("compat_binding_invalid".into()))?;
     super::inject::ensure_hook_dll(dir)?;
@@ -175,8 +176,10 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     env.push(("COPPER_HOOK_HOST_EXE".into(),spec.executable.to_string_lossy().into_owned()));
     let pid=super::injector::launch_with_injection(&spec.executable,&spec.source_root,&[],&env,&super::inject::hook_dll_path(dir),false)?;
     // Source leases deny ordinary replacement during this process; another launcher has no cooperative lock contract.
+    let monitored_exe = spec.executable.clone();
     ctx.runtime.spawn(async move {let _leases=spec.leases;while super::monitor::is_process_alive(pid){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}});
-    monitor_after_launch(ctx,name,dir.to_path_buf(),pid);Ok(())
+    monitor_after_launch(ctx, name, instance_dir.to_path_buf(), monitored_exe, pid);
+    Ok(())
 }
 
 pub use crate::services::instance_access::game_exe_path;
@@ -294,7 +297,7 @@ pub(crate) fn hook_env(dir: &std::path::Path, meta: &VersionMeta) -> Vec<(String
 
 /// Windows 启动交接成功后安排后台监控（含不注入的 UWP）。
 #[cfg(windows)]
-pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, launch_pid: u32) {
+pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, exe: PathBuf, launch_pid: u32) {
     let settings = ctx.settings.clone();
     let hwnd = ctx.hwnd;
     let after_launch_raw = settings.get_or::<String>("launch.after_launch", "keep".to_string());
@@ -320,6 +323,7 @@ pub(crate) fn monitor_after_launch(ctx: &LaunchCtx, name: &str, dir: PathBuf, la
         &ctx.runtime,
         name,
         dir,
+        exe,
         launch_pid,
         ctx.playtime.clone(),
         on_launched,

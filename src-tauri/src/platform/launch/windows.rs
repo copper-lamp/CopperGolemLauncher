@@ -73,7 +73,7 @@ impl LaunchBackend for WindowsLauncher {
                 }
             }
             let pid = home::uwp_launch::start(name, dir, &meta)?;
-            monitor_after_launch(ctx, name, dir.to_path_buf(), pid);
+            monitor_after_launch(ctx, name, dir.to_path_buf(), exe, pid);
             return Ok(());
         }
         launch_gdk(ctx, name, dir, &exe, meta, quick_play, extra_args)
@@ -242,6 +242,6 @@ fn launch_gdk(
         });
     }
 
-    monitor_after_launch(ctx, name, dir.to_path_buf(), pid);
+    monitor_after_launch(ctx, name, dir.to_path_buf(), exe.to_path_buf(), pid);
     Ok(())
 }

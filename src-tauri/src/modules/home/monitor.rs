@@ -122,6 +122,7 @@ pub fn spawn_after_launch(
     runtime: &tokio::runtime::Handle,
     name: &str,
     dir: PathBuf,
+    exe: PathBuf,
     launch_pid: u32,
     playtime: Option<Arc<PlaytimeService>>,
     on_launched: Option<Box<dyn FnOnce() + Send>>,
@@ -136,7 +137,6 @@ pub fn spawn_after_launch(
     let events = events.clone();
     let name = name.to_string();
     runtime.spawn(async move {
-        let exe = super::launch::game_exe_path(&dir);
         let reason = confirm_loop(&events, &name, &exe, launch_pid).await;
         // 只有确认成功（reason 为 None）才计入游玩：秒退 / 超时在 begin 之前返回。
         if reason.is_none() {
