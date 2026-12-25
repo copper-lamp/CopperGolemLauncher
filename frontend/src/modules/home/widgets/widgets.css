@@ -386,7 +386,7 @@ button.home-widget__row:is(:hover, :focus-visible) {
 }
 
 .home-widgets__menu-item[aria-checked="true"] .home-widgets__menu-check {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .home-widgets__menu-sep {

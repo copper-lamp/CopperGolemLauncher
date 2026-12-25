@@ -1316,7 +1316,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   text-decoration: none;
 }
@@ -1507,7 +1507,7 @@ onUnmounted(() => {
 }
 
 .cd-doc :deep(a) {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   text-decoration: none;
 }
 
@@ -1774,7 +1774,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   opacity: 0;
   transition: opacity var(--copper-duration-fast) var(--copper-easing);
@@ -2128,7 +2128,7 @@ onUnmounted(() => {
   left: calc(2px + var(--depth, 0) * 16px);
   top: 50%;
   transform: translateY(-50%) rotate(-45deg);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   animation: rail-plane-in 240ms var(--copper-easing);
 }
 
@@ -2247,7 +2247,7 @@ html[data-form-factor="mobile"] .cd-detail-page {
 .cd-doc h4 { font-size: var(--copper-type-card-title); }
 
 .cd-doc a {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

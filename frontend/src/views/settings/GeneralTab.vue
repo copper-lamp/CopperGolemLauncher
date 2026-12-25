@@ -502,7 +502,7 @@ onMounted(loadLlmModels);
 }
 
 .general-tab__llm-key-status--on {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .general-tab__llm-col-actions {

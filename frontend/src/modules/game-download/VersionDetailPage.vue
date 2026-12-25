@@ -370,7 +370,7 @@ function goBack() {
 .gd-detail__task-cancel {
   border: 0;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
 }

@@ -405,7 +405,7 @@ async function onControlKeydown(event: KeyboardEvent) {
 }
 
 .co-dropdown__option--selected {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .co-dropdown__option-icon {
@@ -414,7 +414,7 @@ async function onControlKeydown(event: KeyboardEvent) {
 }
 
 .co-dropdown__option--selected .co-dropdown__option-icon {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .co-dropdown__option-label {

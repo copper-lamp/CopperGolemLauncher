@@ -545,7 +545,7 @@ function occurrenceLabel(day: DayKey): string {
   background: var(--calendar-tile);
 }
 .calendar__check { width: 30px; padding: 0; border-radius: 9px; background: var(--copper-surface); box-shadow: var(--copper-shadow-subtle); }
-.calendar__entry--done .calendar__check { color: var(--copper-accent); }
+.calendar__entry--done .calendar__check { color: var(--copper-accent-text); }
 .calendar__entry-copy { flex: 1; min-width: 0; padding-top: 2px; overflow-wrap: anywhere; }
 .calendar__entry-name { font-size: 13px; font-weight: 650; }
 .calendar__entry--done .calendar__entry-name { color: var(--copper-text-secondary); text-decoration: line-through; }
@@ -564,7 +564,7 @@ function occurrenceLabel(day: DayKey): string {
   border: none;
   border-radius: var(--copper-radius-control);
   background: var(--copper-surface);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   box-shadow: var(--copper-shadow-subtle);
   font: inherit;
   font-size: var(--widget-meta-size);

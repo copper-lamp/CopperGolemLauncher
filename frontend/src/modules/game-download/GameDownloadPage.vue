@@ -690,7 +690,7 @@ function cancelInstanceName() {
 .gd-play-task__cancel {
   border: 0;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
 }
@@ -907,7 +907,7 @@ function cancelInstanceName() {
 /* 已生效的非默认档位：立刻可读地告诉用户「列表被筛过了」。 */
 .gd-filter__trigger--on {
   border-color: var(--copper-accent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   background: color-mix(in srgb, var(--copper-accent) 8%, var(--copper-surface));
 }
 
@@ -990,7 +990,7 @@ function cancelInstanceName() {
 
 .gd-filter__option-mark--on,
 .gd-filter__option--selected {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 /* ---------------------------------------------------------------- 全部版本 */

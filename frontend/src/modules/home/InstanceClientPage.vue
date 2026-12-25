@@ -566,7 +566,7 @@ async function saveDelay(seconds: number) {
 
 .row--active .row__icon {
   background: color-mix(in srgb, var(--copper-accent) 20%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .client-logo {
@@ -605,7 +605,7 @@ async function saveDelay(seconds: number) {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
 }
 
@@ -637,7 +637,7 @@ async function saveDelay(seconds: number) {
   padding: 2px 8px;
   border-radius: var(--copper-radius-full);
   background: color-mix(in srgb, var(--copper-accent) 18%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
 }
 

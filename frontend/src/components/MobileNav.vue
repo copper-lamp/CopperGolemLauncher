@@ -80,7 +80,7 @@ const moduleNav = computed(getModuleNav);
 }
 
 .mobile-nav__item.router-link-active {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .mobile-nav__label {

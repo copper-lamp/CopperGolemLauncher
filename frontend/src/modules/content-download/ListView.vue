@@ -1358,8 +1358,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 
 /* 搜索按钮：同样是独立组件。 */
 .market-pager {
-  --co-pager-current-bg: var(--copper-accent-white-bg);
-  --co-pager-current-fg: var(--copper-accent-white-fg);
+  --co-pager-current-bg: var(--copper-accent-action-bg);
+  --co-pager-current-fg: var(--copper-accent-action-fg);
 }
 
 .rail__go {
@@ -1370,8 +1370,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   padding: 0 var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-accent-white-bg);
-  color: var(--copper-accent-white-fg);
+  background: var(--copper-accent-action-bg);
+  color: var(--copper-accent-action-fg);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
   font-weight: 600;
@@ -1524,7 +1524,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .filter-group__retry {
   border: none;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
   text-decoration: underline;

@@ -139,7 +139,7 @@ function onEscape(event: KeyboardEvent): void {
 .reminder-date__week { color: var(--copper-text-secondary); text-align: center; font-size: var(--widget-meta-size); }
 .reminder-date__week > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reminder-date__day { min-height: 28px; padding: 0; border-radius: 8px; background: var(--copper-surface); font-variant-numeric: tabular-nums; }
-.reminder-date__day[aria-current='date'] { color: var(--copper-accent); font-weight: 700; }
+.reminder-date__day[aria-current='date'] { color: var(--copper-accent-text); font-weight: 700; }
 .reminder-date__day[aria-pressed='true'] { color: var(--copper-accent-foreground); background: var(--copper-accent); font-weight: 700; }
 .reminder-date__today { justify-self: end; padding: 6px 10px; border-radius: var(--copper-radius-control); background: transparent; }
 .reminder-date__nav > button:hover:not(:disabled), .reminder-date__day:hover:not([aria-pressed='true']), .reminder-date__today:hover { background: var(--copper-hover); }

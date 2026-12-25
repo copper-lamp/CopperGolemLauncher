@@ -19,16 +19,16 @@ export type { ThemeMode } from "../api/theme";
 const root = document.documentElement;
 
 const palettes = {
-  "#c97b3d": { name: "orange", light: "#d85b0d", preview: "#ff9b42", dark: "#ba510b" },
-  "#d9a441": { name: "gold", light: "#b96a00", preview: "#ffc745", dark: "#986300" },
-  "#c2554f": { name: "red", light: "#da303a", preview: "#ff6872", dark: "#d33042" },
-  "#b8557f": { name: "pink", light: "#cc337c", preview: "#ff72b2", dark: "#c53179" },
-  "#8d6bd1": { name: "purple", light: "#8249d8", preview: "#c498ff", dark: "#8749ce" },
-  "#5b7fd4": { name: "blue", light: "#3267db", preview: "#74aaff", dark: "#3468db" },
-  "#3f9bc4": { name: "cyan", light: "#007ca7", preview: "#48d0ff", dark: "#007ca7" },
-  "#43a08a": { name: "teal", light: "#00816b", preview: "#41e3be", dark: "#00816b" },
-  "#5f9c4a": { name: "green", light: "#278525", preview: "#73e66c", dark: "#278225" },
-  "#7c8794": { name: "slate", light: "#4f728e", preview: "#9fbad5", dark: "#54738d" },
+  "#c97b3d": { name: "orange", light: "#ad532e", preview: "#efa17c", dark: "#b55932", ink: "#ffffff" },
+  "#d9a441": { name: "gold", light: "#ffbd23", preview: "#ffdc66", dark: "#ffc941", ink: "#241a06", lightText: "#6c4800" },
+  "#c2554f": { name: "red", light: "#bf243a", preview: "#ff7584", dark: "#c32f43", ink: "#ffffff" },
+  "#b8557f": { name: "pink", light: "#cb1476", preview: "#ff78cb", dark: "#c92379", ink: "#ffffff" },
+  "#8d6bd1": { name: "purple", light: "#7135bc", preview: "#c5a1ff", dark: "#7945bf", ink: "#ffffff" },
+  "#5b7fd4": { name: "blue", light: "#2255c3", preview: "#8ab2ff", dark: "#305fca", ink: "#ffffff" },
+  "#3f9bc4": { name: "cyan", light: "#006bad", preview: "#8dd9ff", dark: "#126ba9", ink: "#ffffff" },
+  "#43a08a": { name: "teal", light: "#00735c", preview: "#51e0bb", dark: "#007b63", ink: "#ffffff" },
+  "#5f9c4a": { name: "green", light: "#277227", preview: "#8de57f", dark: "#2d7c2c", ink: "#ffffff" },
+  "#7c8794": { name: "slate", light: "#3a5e83", preview: "#a7c7ee", dark: "#476888", ink: "#ffffff" },
 } as const;
 
 function accentPreset(base: string) {
@@ -40,8 +40,8 @@ export const accentPresets = Object.entries(palettes).map(([value, palette]) => 
 
 export function displayAccent(base: string, mode: "dark" | "light"): string {
   const palette = accentPreset(base);
-  if (mode === "light") return palette?.light ?? base;
-  return whiteAccent(accentRgb(palette?.dark ?? base));
+  if (palette) return palette[mode];
+  return mode === "light" ? base : whiteAccent(accentRgb(base));
 }
 
 function luminance([r, g, b]: number[]): number {
@@ -134,13 +134,18 @@ function applyAccent(accent: string) {
   const value = accent.replace(/^#/, "");
   const hex = /^[0-9a-f]{6}$/i.test(value) ? value : "c97b3d";
   const mode = themeState.resolvedMode;
-  const color = displayAccent(`#${hex}`, mode);
-  const whiteBackground = mode === "dark" ? color : whiteAccent(accentRgb(color));
+  const base = `#${hex}`;
+  const palette = accentPreset(base);
+  const color = displayAccent(base, mode);
+  const ink = palette?.ink ?? (mode === "dark" ? "#ffffff" : accentInk(color));
+  const preview = mode === "dark" ? palette?.preview ?? color : color;
+  const text = mode === "light" && palette && "lightText" in palette ? palette.lightText : preview;
   root.style.setProperty("--copper-accent", color);
-  root.style.setProperty("--copper-accent-preview", mode === "dark" ? accentPreset(`#${hex}`)?.preview ?? color : color);
-  root.style.setProperty("--copper-accent-foreground", mode === "dark" ? "#ffffff" : accentInk(color));
-  if (mode === "dark") root.style.removeProperty("--copper-accent-white-bg");
-  else root.style.setProperty("--copper-accent-white-bg", whiteBackground);
+  root.style.setProperty("--copper-accent-foreground", ink);
+  root.style.setProperty("--copper-accent-preview", preview);
+  root.style.setProperty("--copper-accent-text", text);
+  root.style.setProperty("--copper-accent-action-bg", palette || mode === "dark" ? color : whiteAccent(accentRgb(color)));
+  root.style.setProperty("--copper-accent-action-fg", palette?.ink ?? "#ffffff");
 }
 
 /** 把当前状态渲染到 document。 */

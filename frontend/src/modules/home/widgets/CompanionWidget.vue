@@ -121,7 +121,7 @@ const dayCount = computed(() => formatCount(days.value, localeCode.value));
 }
 
 .companion__value {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: 38px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -129,7 +129,7 @@ const dayCount = computed(() => formatCount(days.value, localeCode.value));
 }
 
 .companion__unit {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--widget-body-size);
   font-weight: 600;
 }

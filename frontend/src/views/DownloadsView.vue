@@ -946,7 +946,7 @@ onBeforeUnmount(() => {
 }
 
 .downloads__item-icon.is-downloading {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .downloads__item-icon.is-queued {
@@ -1061,12 +1061,12 @@ onBeforeUnmount(() => {
 
 /* 安装入口是主动作，与暂停 / 重试等次级操作区分开 */
 .downloads__action--accent {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .downloads__action--accent:hover {
   background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 /* 带文字的操作按钮（清除记录）：icon 按钮的加宽形态 */

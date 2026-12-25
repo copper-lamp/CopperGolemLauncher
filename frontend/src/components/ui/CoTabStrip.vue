@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
 }
 
 .co-tabstrip__tab.is-active .co-tabstrip__icon {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   opacity: 1;
 }
 

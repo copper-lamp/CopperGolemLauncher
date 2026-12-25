@@ -248,7 +248,7 @@ footer { margin-top:22px; justify-content:flex-end; flex-wrap:wrap; } footer spa
 .import-panel { max-height: 100%; min-width: 0; min-height: 0; width: min(600px,100%); }
 .import-body { overscroll-behavior: contain; min-width: 0; }
 .import-identity { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 14px; align-items: center; background: var(--copper-surface-2); border-radius: var(--copper-radius-control); padding: 12px; }
-.import-identity svg { color: var(--copper-accent); }
+.import-identity svg { color: var(--copper-accent-text); }
 .import-identity :is(h3,p) { margin: 0; }
 header { margin-bottom: 12px; }
 footer { margin-top: 12px; }

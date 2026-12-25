@@ -743,7 +743,7 @@ const availableEmptyText = computed(() =>
 }
 
 .modules-tab__meta-item--accent {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .modules-tab__reasons {

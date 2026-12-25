@@ -67,7 +67,7 @@ watch(
 function commitDelay() {
   if (!props.client || props.saving) return;
   const seconds = Number(delayDraft.value);
-  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 120) {
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 600) {
     delayError.value = t("module.home.client.inject_range");
     delayDraft.value = String(delaySeconds.value);
     return;
@@ -232,7 +232,7 @@ function formatDate(millis: number): string {
               class="panel__input panel__input--number"
               type="number"
               min="1"
-              max="120"
+              max="600"
               step="1"
               :disabled="saving"
               @blur="commitDelay"
@@ -415,7 +415,7 @@ function formatDate(millis: number): string {
   height: 34px;
   border-radius: var(--copper-radius-md);
   background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .panel__client-icon img {
@@ -463,7 +463,7 @@ function formatDate(millis: number): string {
 
 .panel__badge--on {
   background: color-mix(in srgb, var(--copper-accent) 18%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .panel__warning {

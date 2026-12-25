@@ -380,7 +380,7 @@ async function backToCategories() {
 /* 选中态：浅强调色底 + 强调色字，与 SideNav 的当前项使用同一套语言。 */
 .settings__nav-item--active {
   background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent-preview);
+  color: var(--copper-accent-text);
   font-weight: 600;
 }
 

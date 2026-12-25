@@ -427,7 +427,7 @@ async function openReleasePage() {
 }
 
 .update-dialog__version--new {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .update-dialog__size {
@@ -576,7 +576,7 @@ async function openReleasePage() {
 }
 
 .update-dialog__link:hover {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .update-dialog__actions {

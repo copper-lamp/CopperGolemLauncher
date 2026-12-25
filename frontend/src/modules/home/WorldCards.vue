@@ -697,7 +697,7 @@ onUnmounted(() => {
 }
 
 .world--holding .world__grip {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   opacity: 1;
 }
 
@@ -832,7 +832,7 @@ onUnmounted(() => {
 }
 
 .world__pin--active {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .world__grip {
@@ -1027,8 +1027,8 @@ onUnmounted(() => {
   padding: 0 var(--copper-space-4);
   border: 0;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-accent-white-bg);
-  color: var(--copper-accent-white-fg);
+  background: var(--copper-accent-action-bg);
+  color: var(--copper-accent-action-fg);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
   font-weight: 600;

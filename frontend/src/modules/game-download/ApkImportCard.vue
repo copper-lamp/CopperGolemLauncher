@@ -156,7 +156,7 @@ const percent = computed(() => {
 .apk-import__icon {
   flex: none;
   margin-top: 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .apk-import__card.is-failed .apk-import__icon {

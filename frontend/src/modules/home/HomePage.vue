@@ -684,7 +684,7 @@ function goDownload() {
   align-items: center;
   gap: 1px;
   padding: 0 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   opacity: 0.85;
 }
 
