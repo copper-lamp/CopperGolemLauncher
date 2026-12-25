@@ -356,11 +356,8 @@ pub async fn game_download_backup_instance(
             return Err(into_command_error(KernelError::InvalidArgument("实例名或备份时间戳无效".into())));
         }
         let instance = kernel.versions_root().join(&name);
-        crate::services::native_save::save(
-            &app,
-            format!("{name}-{timestamp}.mcpe"),
-            "application/octet-stream",
-            move |destination| crate::modules::game_download::android_instance_backup::export(&instance, destination),
+        crate::modules::game_download::android_instance_backup::save_backup(
+            &app, instance, format!("{name}-{timestamp}.mcpe"),
         )
         .await
         .map_err(into_command_error)

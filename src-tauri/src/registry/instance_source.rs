@@ -93,7 +93,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | BACKUP_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -101,7 +101,7 @@ impl SessionSources {
             require_capability(caps, SELECT_CAPABILITY)?;
         } else if method == GAME_LAUNCH {
             require_capability(caps, GAME_LAUNCH_CAPABILITY)?;
-        } else if matches!(method, GAME_STATUS | GAME_STOP | WORLDS_EXPORT) {
+        } else if matches!(method, GAME_STATUS | GAME_STOP | WORLDS_EXPORT | BACKUP_EXPORT) {
             require_capability(caps, method)?;
         } else if matches!(method, RECORDS_DESCRIBE | RECORDS_READ) {
             require_capability(caps, RECORDS_READ_CAPABILITY)?;
@@ -118,6 +118,29 @@ impl SessionSources {
             require_capability(caps, LOCATION_READ_CAPABILITY)?;
         } else {
             require_capability(caps, CAPABILITY)?;
+        }
+        if method == BACKUP_EXPORT {
+            let request: InstanceRef = decode(params)?;
+            #[cfg(target_os = "android")]
+            {
+                let kernel = app.state::<KernelContext>().inner().clone();
+                let (dir, name) = tokio::task::spawn_blocking(move || {
+                    let (instance, name) = instance_action_target(&kernel, &request.instance_id)?;
+                    if instance.meta.android.is_none() {
+                        return Err(err("platform_unsupported", "Backup export requires an Android instance"));
+                    }
+                    Ok((instance.dir, name))
+                }).await.map_err(|_| err("host_failure", "Instance lookup did not finish"))??;
+                let saved = crate::modules::game_download::android_instance_backup::save_backup(
+                    &app, dir, format!("{name}-backup.mcpe"),
+                ).await.map_err(|_| err("backup_export_failed", "Could not export instance backup"))?;
+                return encode(BackupExportResponse { saved });
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = request;
+                return Err(err("platform_unsupported", "Instance backup export is only available on Android"));
+            }
         }
         if method == WORLDS_EXPORT {
             let request: WorldRef = decode(params)?;

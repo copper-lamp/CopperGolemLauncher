@@ -18,6 +18,10 @@ pub const GAME_STOP: &str = "game.stop";
 pub const WORLDS_LIST: &str = "worlds.list";
 pub const WORLDS_EXPORT: &str = "worlds.export";
 pub const CONTENT_LIST: &str = "content.list";
+pub const BACKUP_EXPORT: &str = "instances.backup.export";
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct BackupExportResponse { pub saved: bool }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct GameStatusResponse { pub running: bool }

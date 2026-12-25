@@ -83,6 +83,7 @@ pub const GET_INSTANCE: Method<i::InstanceRef, i::Instance> = Method::new(i::GET
 pub const GET_SELECTED_INSTANCE: Method<i::ListRequest, Option<i::Instance>> = Method::new(i::GET_SELECTED);
 pub const SELECT_INSTANCE: Method<i::SelectInstanceRequest, i::SelectedInstanceResponse> = Method::new(i::SELECT);
 pub const LIST_WORLDS: Method<i::InstanceRef, Vec<i::WorldEntry>> = Method::new(i::WORLDS_LIST);
+pub const EXPORT_INSTANCE_BACKUP: Method<i::InstanceRef, i::BackupExportResponse> = Method::new(i::BACKUP_EXPORT);
 pub const EXPORT_WORLD: Method<i::WorldRef, i::WorldExportResponse> = Method::new(i::WORLDS_EXPORT);
 pub const LIST_CONTENT: Method<i::InstanceRef, Vec<i::InstalledContentEntry>> = Method::new(i::CONTENT_LIST);
 pub const INSTALL_DOWNLOAD: Method<d::InstallDownloadRequest, d::InstallDownloadResponse> = Method::new(d::INSTALL_CONTENT);

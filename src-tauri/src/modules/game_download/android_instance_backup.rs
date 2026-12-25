@@ -22,6 +22,15 @@ fn zip_error(error: zip::result::ZipError) -> KernelError {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) async fn save_backup(
+    app: &tauri::AppHandle, instance: PathBuf, filename: String,
+) -> Result<bool, KernelError> {
+    crate::services::native_save::save(app, filename, "application/octet-stream", move |destination| {
+        export(&instance, destination)
+    }).await
+}
+
 pub fn export(instance: &Path, destination: &Path) -> Result<(), KernelError> {
     if !fs::symlink_metadata(instance)?.file_type().is_dir() {
         return Err(invalid("实例目录无效"));
