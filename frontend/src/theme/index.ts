@@ -18,18 +18,30 @@ export type { ThemeMode } from "../api/theme";
 
 const root = document.documentElement;
 
-/** 计算强调色上的可读前景（黑 / 白）。 */
-function readableForeground(hex: string): string {
-  const value = hex.replace("#", "");
-  const r = parseInt(value.slice(0, 2), 16);
-  const g = parseInt(value.slice(2, 4), 16);
-  const b = parseInt(value.slice(4, 6), 16);
+function luminance([r, g, b]: number[]): number {
   const linear = (channel: number) => {
     const srgb = channel / 255;
     return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
   };
-  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#ffffff";
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+/** 白字按钮优先保留原强调色；必要时按相同比例压暗 RGB。 */
+function whiteAccent(rgb: number[]): string {
+  const maxLuminance = 1.05 / 4.5 - 0.05;
+  let channels = rgb;
+  if (luminance(rgb) > maxLuminance) {
+    let low = 0;
+    let high = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = (low + high) / 2;
+      const candidate = rgb.map(value => Math.floor(value * mid));
+      if (luminance(candidate) <= maxLuminance) low = mid;
+      else high = mid;
+    }
+    channels = rgb.map(value => Math.floor(value * low));
+  }
+  return `rgb(${channels.join(", ")})`;
 }
 
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -81,12 +93,13 @@ function applyMode(mode: ThemeMode) {
 }
 
 function applyAccent(accent: string) {
-  const normalized = accent.startsWith("#") ? accent : `#${accent}`;
-  root.style.setProperty("--copper-accent", normalized);
-  root.style.setProperty(
-    "--copper-accent-foreground",
-    readableForeground(normalized),
-  );
+  const value = accent.replace(/^#/, "");
+  const hex = /^[0-9a-f]{6}$/i.test(value) ? value : "c97b3d";
+  const rgb = [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16));
+  const light = luminance(rgb);
+  root.style.setProperty("--copper-accent", `#${hex}`);
+  root.style.setProperty("--copper-accent-foreground", (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff");
+  root.style.setProperty("--copper-accent-white-bg", whiteAccent(rgb));
 }
 
 /** 把当前状态渲染到 document。 */

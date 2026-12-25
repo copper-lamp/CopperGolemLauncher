@@ -9,6 +9,8 @@
   --copper-accent: #c97b3d;
   --copper-accent-foreground: #000000;
   --copper-on-accent: var(--copper-accent-foreground);
+  --copper-accent-white-bg: #a7642f;
+  --copper-accent-white-fg: #ffffff;
 
   /* 语义色（深色） */
   --copper-success: #3fb950;

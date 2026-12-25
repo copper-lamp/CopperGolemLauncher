@@ -756,6 +756,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 
           <footer v-if="drawerMode && visibleTotalPages > 1" class="list-page__footer">
             <CoPagination
+              class="market-pager"
               shape="circle"
               :page="visiblePage"
               :total-pages="visibleTotalPages"
@@ -798,6 +799,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         <div class="rail__card">
           <div class="rail__pager">
             <CoPagination
+              class="market-pager"
               shape="circle"
               :page="visiblePage"
               :total-pages="visibleTotalPages"
@@ -1080,11 +1082,12 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .content-card {
   display: grid;
   position: relative;
-  grid-template-columns: 64px minmax(0, 1fr) minmax(96px, 22%);
+  --market-thumb-size: 96px;
+  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(96px, 22%);
   grid-template-areas:
     "thumb title aside"
     "thumb desc  aside"
-    ".     tags  aside";
+    "thumb tags  aside";
   grid-template-rows: 26px minmax(0, 1fr) 20px;
   block-size: 140px;
   align-items: start;
@@ -1116,8 +1119,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 64px;
-  height: 64px;
+  width: var(--market-thumb-size);
+  height: var(--market-thumb-size);
   border-radius: var(--copper-radius-lg);
   background: var(--copper-surface-2);
   overflow: hidden;
@@ -1186,14 +1189,14 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   z-index: 1;
 }
 .list-page__grid--drawer .content-card {
-  grid-template-columns: 44px minmax(0, 1fr) minmax(72px, 24%);
-  grid-template-areas: "thumb title aside" ". desc aside" ". tags aside";
+  --market-thumb-size: 56px;
+  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(72px, 24%);
+  grid-template-areas: "thumb title aside" "thumb desc aside" ". tags aside";
   grid-template-rows: 44px minmax(0, 1fr) 20px;
   block-size: calc(100px + 2.666667rem);
   column-gap: var(--copper-space-2);
   padding: var(--copper-space-2);
 }
-.list-page__grid--drawer .content-card__thumb { width: 44px; height: 44px; }
 .list-page__grid--drawer .content-card__title-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1347,6 +1350,11 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 /* 搜索按钮：同样是独立组件。 */
+.market-pager {
+  --co-pager-current-bg: var(--copper-accent-white-bg);
+  --co-pager-current-fg: var(--copper-accent-white-fg);
+}
+
 .rail__go {
   display: flex;
   align-items: center;
@@ -1355,13 +1363,18 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   padding: 0 var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
+  background: var(--copper-accent-white-bg);
+  color: var(--copper-accent-white-fg);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
   font-weight: 600;
   cursor: pointer;
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
+}
+
+.rail__go:active {
+  background-image: none;
+  transform: translateY(1px);
 }
 
 .rail__go:hover {

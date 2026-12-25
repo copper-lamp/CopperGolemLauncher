@@ -1017,10 +1017,7 @@ onUnmounted(() => {
             role="tabpanel"
             :aria-label="activeTabLabel"
           >
-            <div v-if="readmeLoading" class="cd-doc__state" role="status">
-              <LoaderCircle :size="15" class="spin" />
-              {{ t(`${KB}.docLoading`) }}
-            </div>
+            <CoSkeleton v-if="readmeLoading" variant="document" :rows="3" :label="t(`${KB}.docLoading`)" />
             <template v-else-if="activeDocument">
               <h2 :id="'cd-sec-doc-' + activeDocument.key" class="cd-block__title">{{ activeTabLabel }}</h2>
               <div ref="documentPanelRef" class="cd-doc-panel">
