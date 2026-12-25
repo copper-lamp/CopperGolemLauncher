@@ -408,7 +408,7 @@ function cancelInstanceName() {
 
     <!-- 骨架 -->
     <div v-if="pageLoading && !hasVersions" class="gd-page__scope">
-      <CoSkeleton variant="list" :rows="4" :label="t('common.loading')" />
+      <CoSkeleton variant="game-download" :rows="4" :label="t(`${MB_KEY}.loading_versions`)" />
       <!-- 清单拉取期间展示内核随机提示，骨架之外再给一点可读内容 -->
       <TipsRotator compact />
     </div>
@@ -1092,22 +1092,6 @@ function cancelInstanceName() {
   display: flex;
   flex-direction: column;
   gap: var(--copper-space-1);
-}
-
-/* ---------------------------------------------------------------- 骨架 */
-
-.gd-top--skeleton {
-  box-shadow: none;
-}
-
-.gd-top--skeleton .gd-skeleton-line {
-  height: 14px;
-  border-radius: var(--copper-radius-sm);
-  background: var(--copper-surface-3);
-}
-
-.gd-top--skeleton .gd-skeleton-line--short {
-  width: 60%;
 }
 
 .spin {

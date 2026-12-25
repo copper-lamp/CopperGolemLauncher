@@ -59,7 +59,6 @@ import { currentPlatform, usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { useTranslationMessages } from "../../services/translation-messages";
 import { useTranslation } from "../../composables/useTranslation";
 import { translationDocument } from "../../services/translation";
 import {
@@ -159,7 +158,6 @@ const tocOpen = ref(false);
 watch(drawerMode, () => { tocOpen.value = false; });
 onBeforeRouteLeave(() => { tocOpen.value = false; });
 const translation = useTranslation();
-const translationMessages = useTranslationMessages();
 const { busy: translationBusy, translated: showTranslation, error: translationError } = translation;
 const translatedReadme = ref<string | null>(null);
 const displayedReadme = computed(() => showTranslation.value ? translatedReadme.value ?? readmeHtml.value : readmeHtml.value);
@@ -854,7 +852,7 @@ onUnmounted(() => {
     <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail, 'cd-detail--drawer': drawerMode }">
       <CoSplitLayout aside-position="end">
       <template v-if="loading">
-        <CoSkeleton variant="detail" :rows="4" :label="translationMessages.contentLoading" />
+        <CoSkeleton variant="detail-page" :label="t(`${MB_KEY}.loadingDetail`)" />
         <!-- 详情拉取期间展示内核随机提示 -->
         <TipsRotator compact />
       </template>
@@ -2358,6 +2356,7 @@ html[data-form-factor="mobile"] .cd-detail-page {
   /* TOC lives in the separate sticky rail; reserve its entire hit target on this row. */
   gap: var(--copper-space-2);
 }
+.cd-detail--drawer { --co-skeleton-detail-thumb: clamp(48px, 16vw, 96px); }
 .cd-detail--drawer .cd-info__thumb {
   width: clamp(48px, 16vw, 96px);
   height: clamp(48px, 16vw, 96px);

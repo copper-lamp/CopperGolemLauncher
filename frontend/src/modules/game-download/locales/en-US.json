@@ -1,4 +1,5 @@
 {
+  "loading_versions": "Loading game versions",
   "sourceFallback": "The version source was unavailable; showing the default catalog.",
   "navTitle": "Game Installation",
   "listTitle": "Game Installation",

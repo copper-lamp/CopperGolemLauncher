@@ -146,6 +146,7 @@
       "open_source_license": "Open-source license",
       "view_agreement": "View",
       "save_failed": "Could not save the privacy setting. Please try again.",
+      "open_failed": "Could not open privacy settings. Please try again.",
       "settings_unavailable": "The usage analytics setting could not be loaded.",
       "retry": "Retry"
     },
