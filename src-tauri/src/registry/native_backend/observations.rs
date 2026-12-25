@@ -24,7 +24,7 @@ pub(super) struct Observations {
 impl Observations {
     pub(super) fn new(events: Arc<EventBus>, download_owner: Option<String>) -> Self {
         let queue = Arc::new(Mutex::new(Queue::default()));
-        let subscriptions = ["settings.changed", "instances.fields.changed", "game.launched", "game.exited", "sdk.game.launchAccepted", "sdk.downloads.changed"]
+        let subscriptions = ["settings.changed", "instances.fields.changed", "game.launched", "game.exited", "sdk.game.launchAccepted", "sdk.downloads.changed", "sdk.android.gameExited"]
             .into_iter().map(|name| {
                 let queue = queue.clone();
                 let download_owner = download_owner.clone();
@@ -39,6 +39,15 @@ impl Observations {
                         "game.launched" | "game.exited" => {
                             let Some(instance) = short_string(value, "name") else { return; };
                             (name, json!({"instanceName":instance}))
+                        }
+                        "sdk.android.gameExited" => {
+                            let Some(instance) = short_string(value, "instanceName") else { return; };
+                            let reason = match short_string(value, "reason") {
+                                Some(reason @ ("normal" | "destroyed" | "launch_failed")) => reason,
+                                _ => "unknown",
+                            };
+                            let exited_at = value.get("exitedAt").and_then(Value::as_i64).filter(|time| *time > 0);
+                            ("game.exited", json!({"instanceName":instance,"reason":reason,"exitedAt":exited_at}))
                         }
                         "sdk.game.launchAccepted" => {
                             let Some(id) = short_string(value, "instanceId") else { return; };
@@ -65,7 +74,7 @@ impl Observations {
                     let sequence = queue.sequence.to_string();
                     queue.items.push_back(ObservedEvent { sequence, topic: topic.into(), payload });
                 };
-                if name == "sdk.downloads.changed" { events.subscribe_internal(name, handler) }
+                if matches!(name, "sdk.downloads.changed" | "sdk.android.gameExited") { events.subscribe_internal(name, handler) }
                 else { events.subscribe_from_now(name, handler) }
             }).collect();
         Self { events, subscriptions, queue }

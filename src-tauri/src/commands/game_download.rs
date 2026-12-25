@@ -439,6 +439,13 @@ pub async fn android_game_take_exit(
             log::warn!("[game_download] 结算 Android 游玩时长失败：{error}");
         }
     }
+    if let Some(record) = record.as_ref() {
+        kernel.events().publish_internal("sdk.android.gameExited", serde_json::json!({
+            "instanceName": &record.instance_name,
+            "reason": &record.reason,
+            "exitedAt": record.exited_at,
+        }));
+    }
     Ok(record)
 }
 
