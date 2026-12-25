@@ -20,7 +20,6 @@ import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
 import MobileNav from "./components/MobileNav.vue";
 import ToastHost from "./components/ToastHost.vue";
-import LoadingScreen from "./components/LoadingScreen.vue";
 import ErrorTipsHost from "./components/ErrorTipsHost.vue";
 import { diagnosticOpen } from "./diag";
 import { useUpdate } from "./composables/useUpdate";
@@ -31,14 +30,11 @@ import { useKernelReady } from "./composables/useKernelReady";
 import { usePlatform } from "./composables/usePlatform";
 import { useWindowMaximized } from "./composables/useWindowMaximized";
 import RouteTransition from "./components/RouteTransition.vue";
+import AndroidStorageRecovery from "./components/AndroidStorageRecovery.vue";
 
 const UpdateDialog = defineAsyncComponent(() => import("./components/update/UpdateDialog.vue"));
 const DiagnosticOverlay = defineAsyncComponent(() => import("./components/DiagnosticOverlay.vue"));
-const AndroidStorageRecovery = defineAsyncComponent({
-  loader: () => import("./components/AndroidStorageRecovery.vue"),
-  loadingComponent: LoadingScreen,
-  delay: 0,
-});
+
 const { panelOpen } = useUpdate();
 const updateRequested = ref(false);
 const diagnosticRequested = ref(false);
@@ -83,10 +79,6 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
 
   </template>
 
-  <Transition name="startup-overlay">
-    <LoadingScreen v-if="!isKernelReady && androidStorageStatus?.mode !== 'recovery'" class="startup-overlay" />
-  </Transition>
-
   <template v-if="!androidStoragePending && androidStorageStatus?.mode !== 'recovery'">
     <!-- 更新弹窗：与两态布局平级，仅在用户点击标题栏的更新按钮后出现 -->
     <UpdateDialog v-if="updateRequested" />
@@ -100,17 +92,6 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
 </template>
 
 <style scoped>
-.startup-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-}
-.startup-overlay-leave-active { transition: opacity 300ms ease; pointer-events: none; }
-.startup-overlay-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) {
-  .startup-overlay-leave-active { transition: none; }
-}
-
 .app-main {
   flex: 1;
   display: flex;

@@ -14,7 +14,8 @@
 //
 // 每一步都登记进 `boot.ts` 的步骤表，出问题时用户可在诊断面板里直接复制报告。
 
-import { createApp, watch } from "vue";
+import { createApp, nextTick, watch } from "vue";
+import { finishStartupSplash, startupProgress } from "./startupSplash";
 
 import App from "./App.vue";
 import router from "./router";
@@ -175,12 +176,9 @@ async function probeKernel(): Promise<void> {
   }
 }
 
-// 先挂载加载页并让浏览器完成首帧绘制，再启动异步能力装配。
 app.mount("#app");
-// Vue has inserted its live loading screen; remove the first-paint HTML placeholder.
-document.getElementById("startup-placeholder")?.remove();
-logBoot("info", "加载界面已挂载，开始装配内核能力");
-await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+startupProgress(.35);
+logBoot("info", "应用已挂载，开始装配内核能力");
 
 async function isStorageRecoveryStartup(): Promise<boolean> {
   if (!isAndroidStorageStartup) return false;
@@ -197,6 +195,8 @@ async function isStorageRecoveryStartup(): Promise<boolean> {
 
 if (await isStorageRecoveryStartup()) {
   initLocalI18n();
+  await nextTick();
+  finishStartupSplash();
   logBoot("info", "Android storage recovery owns this startup");
 } else {
 // Legacy SDK contributions still register at startup, after the shell is released.
@@ -241,6 +241,7 @@ void withTimeout("downloads", "boot.error.step.downloads", initDownloads);
 void withTimeout("account", "boot.error.step.account", initAccount);
 
 // 2) 首页所需内核能力并行装配：每项独立超时和降级。
+let completedStartupSteps = 0;
 void Promise.all([
   bridgeReady,
   withTimeout("theme", "boot.error.step.theme", initTheme),
@@ -252,14 +253,16 @@ void Promise.all([
     });
   }),
   withTimeout("settings", "boot.error.step.settings", initSettings),
-]).then(() => {
+].map(step => step.finally(() => startupProgress(.35 + ++completedStartupSteps * .11)))).then(() => {
   logBoot("info", "内核能力装配流程结束");
   markKernelReady();
 }).catch((error: unknown) => {
   // Unexpected orchestration errors still release the UI; individual steps report their own degraded state.
   logBoot("error", `内核能力装配流程异常：${String(error)}`);
   markKernelReady();
-}).finally(() => {
+}).finally(async () => {
+  await nextTick();
+  finishStartupSplash();
   if (document.visibilityState !== "visible") { releaseAddons(); return; }
   const fallback = window.setTimeout(releaseAddons, 100);
   requestAnimationFrame(() => setTimeout(() => { clearTimeout(fallback); releaseAddons(); }, 0));

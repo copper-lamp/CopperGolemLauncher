@@ -188,6 +188,21 @@ use state::KernelContext;
 /// 默认同时下载数；实际取值以设置 `download.concurrency` 为准（1~5）。
 const DEFAULT_CONCURRENCY: usize = 3;
 
+#[cfg(windows)]
+static STARTUP_WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn show_startup_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    if window.label() == "main" && !STARTUP_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Acquire) {
+        window.show().map_err(|error| error.to_string())?;
+        STARTUP_WINDOW_SHOWN.store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let boot = std::time::Instant::now();
@@ -204,6 +219,8 @@ pub fn run() {
         if let Some(imports) = app.try_state::<commands::imports::ImportCoordinator>() {
             imports.receive(argv.into_iter().skip(1).map(|arg| { let path = std::path::PathBuf::from(arg); if path.is_absolute() { path } else { base.join(path) } }));
         }
+        #[cfg(windows)]
+        if !STARTUP_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Acquire) { return; }
         if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
     }));
     builder
@@ -446,6 +463,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            show_startup_window,
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,

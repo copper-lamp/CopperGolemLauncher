@@ -240,7 +240,7 @@ watch(
             class="list__rescan"
             :title="t('module.home.default.rescan')"
             :aria-label="t('module.home.default.rescan')"
-            @click="load"
+            @click="load()"
           >
             <RefreshCw :size="16" :class="{ spin: loading }" />
           </button>
