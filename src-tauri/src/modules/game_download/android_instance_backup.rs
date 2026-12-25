@@ -519,11 +519,38 @@ pub(crate) fn restore_with_format(
     check_cancel(cancelled)?;
     on_finalizing();
     meta::validate_version_name(root, name)?;
-    fs::rename(&payload, root.join(name))?;
+    place_restored_instance(&payload, &root.join(name))?;
     Ok(apk::ApkImportResult {
         instance_name: name.into(),
         package_info: package,
     })
+}
+
+#[cfg(target_os = "android")]
+fn place_restored_instance(source: &Path, target: &Path) -> Result<(), KernelError> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = |value: &Path| CString::new(value.as_os_str().as_bytes())
+        .map_err(|_| invalid("备份恢复路径包含 NUL"));
+    let source = path(source)?;
+    let target = path(target)?;
+    // SAFETY: both pointers reference live NUL-terminated paths for the syscall.
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(),
+            libc::AT_FDCWD, target.as_ptr(), 1u32 /* RENAME_NOREPLACE */)
+    };
+    if result == 0 { return Ok(()); }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return Err(KernelError::Conflict("恢复目标实例已存在".into()));
+    }
+    // Never fall back to a replacing rename if the filesystem cannot do this atomically.
+    Err(error.into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn place_restored_instance(source: &Path, target: &Path) -> Result<(), KernelError> {
+    fs::rename(source, target)?;
+    Ok(())
 }
 
 #[cfg(test)]
