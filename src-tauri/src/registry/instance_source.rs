@@ -132,7 +132,7 @@ impl SessionSources {
             let kernel = app.state::<KernelContext>();
             let saved = crate::modules::home::content::export_content(&app, &kernel, &name, &item_id)
                 .await.map_err(|_| err("world_export_failed", "Could not export the selected world"))?;
-            return encode(serde_json::json!({ "saved": saved }));
+            return encode(WorldExportResponse { saved });
         }
         if method == SNAPSHOT {
             let deadline = Instant::now() + PUBLISH_TIMEOUT;
@@ -203,11 +203,11 @@ impl SessionSources {
                     }
                     use crate::modules::home::HomeModule;
                     if method == GAME_STATUS {
-                        encode(serde_json::json!({"running": HomeModule::game_running(&state, &name)
-                            .map_err(|_| err("host_failure", "Could not query game status"))?}))
+                        encode(GameStatusResponse { running: HomeModule::game_running(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not query game status"))? })
                     } else {
-                        encode(serde_json::json!({"stopped": HomeModule::kill_game(&state, &name)
-                            .map_err(|_| err("host_failure", "Could not stop game"))?}))
+                        encode(GameStopResponse { stopped: HomeModule::kill_game(&state, &name)
+                            .map_err(|_| err("host_failure", "Could not stop game"))? })
                     }
                 }
                 WORLDS_LIST => {

@@ -20,6 +20,15 @@ pub const WORLDS_EXPORT: &str = "worlds.export";
 pub const CONTENT_LIST: &str = "content.list";
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct GameStatusResponse { pub running: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GameStopResponse { pub stopped: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorldExportResponse { pub saved: bool }
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorldRef { pub instance_id: String, pub folder: String }
 

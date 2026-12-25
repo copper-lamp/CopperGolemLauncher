@@ -20,6 +20,10 @@ pub struct ListResponse {
 pub const INSTALL_CONTENT: &str = "content.installDownload";
 pub const INSTALL_CONTENT_CAPABILITY: &str = "content.install";
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallDownloadResponse { pub instance_id: String }
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ImportKind { Pack, Addon, World, WorldTemplate }

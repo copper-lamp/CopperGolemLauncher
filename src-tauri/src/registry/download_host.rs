@@ -116,7 +116,8 @@ pub(super) async fn install_content(app: &AppHandle, owner: &str, caps: &[String
                 _ => NativeError::new("content_install_failed", "Could not install downloaded content"),
             })?;
         kernel.events().publish("imports.completed", serde_json::json!({ "instanceId": &request.instance_id, "kind": &request.kind }));
-        Ok(serde_json::json!({ "instanceId": request.instance_id }))
+        serde_json::to_value(copper_native_module_protocol::downloads::InstallDownloadResponse { instance_id: request.instance_id })
+            .map_err(|_| NativeError::new("host_failure", "Could not encode install result"))
     }).await.map_err(|_| NativeError::new("host_failure", "Content installation did not finish"))?
 }
 
