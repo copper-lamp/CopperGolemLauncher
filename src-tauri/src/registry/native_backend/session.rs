@@ -250,6 +250,7 @@ impl Session {
                 .then(|| module_id.clone());
             Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone(), download_owner)))
         } else { None };
+        let log_budget = Arc::new(Mutex::new(crate::registry::core_services_host::LogBudget::default()));
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));
         let error = loop {
@@ -302,9 +303,12 @@ impl Session {
                             let sources = instance_source.clone();
                             let data = data.clone();
                             let observations = observations.clone();
+                            let log_budget = log_budget.clone();
                             tasks.spawn(async move {
                                 let result = if crate::registry::instance_source::is_method(&method) {
                                     sources.dispatch(app, &caps, &method, params).await
+                                } else if method == copper_native_module_protocol::core_services::LOG_WRITE {
+                                    log_budget.lock().write(&module_id, &caps, params)
                                 } else if method == copper_native_module_protocol::core_services::POLL_EVENTS {
                                     match observations {
                                         Some(observer) => observer.poll(params),

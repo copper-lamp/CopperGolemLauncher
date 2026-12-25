@@ -7,6 +7,16 @@ pub const SETTINGS_READ: &str = "settings.own.read";
 pub const SETTINGS_WRITE: &str = "settings.own.write";
 pub const NETWORK: &str = "net.http";
 pub const OBSERVE: &str = "events.observe";
+pub const LOG_WRITE: &str = "logs.write";
+pub const LOG_CAPABILITY: &str = "logs.own.write";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel { Debug, Info, Warn, Error }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogRequest { pub level: LogLevel, pub message: String }
 pub const POLL_EVENTS: &str = "events.poll";
 pub const SDK_DESCRIBE: &str = "sdk.describe";
 

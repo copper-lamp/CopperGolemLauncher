@@ -83,6 +83,36 @@ pub(super) async fn dispatch(
     }).await.map_err(|_| failed())?
 }
 
+pub(super) struct LogBudget {
+    window: std::time::Instant,
+    count: u16,
+}
+
+impl Default for LogBudget {
+    fn default() -> Self { Self { window: std::time::Instant::now(), count: 0 } }
+}
+
+impl LogBudget {
+    pub(super) fn write(&mut self, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+        require_capability(caps, LOG_CAPABILITY)?;
+        let request: LogRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+        if request.message.is_empty() || request.message.len() > 4096 { return Err(invalid()); }
+        if self.window.elapsed() >= std::time::Duration::from_secs(60) {
+            *self = Self::default();
+        }
+        if self.count >= 120 { return Err(NativeError::new("rate_limited", "Extension log budget exhausted")); }
+        self.count += 1;
+        let level = match request.level {
+            LogLevel::Debug => log::Level::Debug,
+            LogLevel::Info => log::Level::Info,
+            LogLevel::Warn => log::Level::Warn,
+            LogLevel::Error => log::Level::Error,
+        };
+        log::log!(target: "extension", level, "[{owner}] {:?}", request.message);
+        Ok(Value::Null)
+    }
+}
+
 fn describe(caps: &[String]) -> SdkDescription {
     use copper_native_module_protocol::{downloads as d, instance_source as i, providers as p};
     let windows = cfg!(target_os = "windows");
@@ -90,6 +120,7 @@ fn describe(caps: &[String]) -> SdkDescription {
     let desktop_paths = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
     let rows: &[(&str, bool, &[&str])] = &[
         (SDK_DESCRIBE, true, &[]),
+        (LOG_WRITE, true, &[LOG_CAPABILITY]),
         (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),
         (NET_FETCH, true, &[NETWORK]), (POLL_EVENTS, true, &[OBSERVE]),
         (LOCALE_GET, true, &[LOCALE_READ]), (LOCALE_SET, true, &[LOCALE_WRITE]),
