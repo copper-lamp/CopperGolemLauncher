@@ -305,6 +305,18 @@
       "theme_hint": "Choose the launcher's light or dark appearance. Follow time switches to light at 07:00 and to dark at 20:00.",
       "accent_hint": "Pick a preset swatch, or use the last one for a custom color.",
       "accent_custom": "Custom color",
+      "colors": {
+        "orange": "Orange",
+        "gold": "Gold",
+        "red": "Red",
+        "pink": "Pink",
+        "purple": "Purple",
+        "blue": "Blue",
+        "cyan": "Sky blue",
+        "teal": "Teal",
+        "green": "Green",
+        "slate": "Steel blue"
+      },
       "motion": "Motion",
       "motion_hint": "Fluid is the baseline: Fast is quicker, Silky is slower.",
       "motion_fast": "Fast",

@@ -62,6 +62,7 @@ const active = computed<TabId>(() => {
   return resolveSettingsCategory(route.query.tab);
 });
 
+const activeTab = computed(() => tabs.find(tab => tab.id === active.value));
 const wide = ref(false);
 const detail = computed(() => childPage.value || tabs.some(tab => tab.id === route.query.tab) || !!route.hash);
 const scrollResetKey = computed(() => childPage.value ? route.path : active.value);
@@ -296,7 +297,11 @@ async function backToCategories() {
     </template>
 
     <template #detail-header>
-      <button v-if="!isCleanup" class="settings__nav-item settings__back" type="button" @click="backToCategories">
+      <h1 v-if="wide" class="settings__detail-title">
+        <component :is="activeTab?.icon" :size="19" aria-hidden="true" />
+        {{ st(active) }}
+      </h1>
+      <button v-else-if="!isCleanup" class="settings__nav-item settings__back" type="button" @click="backToCategories">
         <ArrowLeft :size="17" aria-hidden="true" />{{ t('settings.search.back') }}
       </button>
     </template>
@@ -375,7 +380,7 @@ async function backToCategories() {
 /* 选中态：浅强调色底 + 强调色字，与 SideNav 的当前项使用同一套语言。 */
 .settings__nav-item--active {
   background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-preview);
   font-weight: 600;
 }
 
@@ -403,4 +408,5 @@ async function backToCategories() {
 .settings__result:hover, .settings__result[aria-selected="true"] { background: var(--copper-hover); }
 .settings__result small, .settings__empty { color: var(--copper-text-secondary); font-size: var(--copper-font-size-xs); }
 .settings__back { width: fit-content; }
+.settings__detail-title { display: flex; align-items: center; gap: var(--copper-space-2); margin: 0; color: var(--copper-text); font: var(--copper-weight-bold) var(--copper-type-section-title)/var(--copper-leading-tight) var(--copper-font-display); }
 </style>

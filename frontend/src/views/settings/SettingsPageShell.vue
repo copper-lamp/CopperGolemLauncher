@@ -50,7 +50,7 @@ watchEffect((onCleanup) => {
         <slot name="navigation" />
       </aside>
       <div v-show="wide || detail" class="settings__detail">
-        <div v-if="!wide" class="settings__detail-header"><slot name="detail-header" /></div>
+        <div class="settings__detail-header"><slot name="detail-header" /></div>
         <div ref="contentScroll" class="settings__content-scroll" tabindex="0" role="region" :aria-label="contentLabel">
           <div
             ref="body"
@@ -80,7 +80,7 @@ watchEffect((onCleanup) => {
 }
 
 .settings-layout--wide {
-  grid-template-columns: minmax(var(--copper-subnav-w), min(25%, 280px)) minmax(0, 1fr);
+  grid-template-columns: clamp(var(--copper-subnav-w), 18%, 320px) minmax(0, 1fr);
   gap: clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
 }
 
@@ -104,6 +104,13 @@ watchEffect((onCleanup) => {
 .settings__detail-header {
   flex-shrink: 0;
   padding: 2px;
+}
+.settings-layout--wide .settings__detail-header {
+  padding: var(--copper-space-2) var(--copper-space-3);
+}
+.settings-layout--wide .settings__detail { padding-bottom: 0; }
+.settings-layout--wide .settings__content-scroll {
+  padding: var(--copper-space-5) var(--copper-space-4);
 }
 
 .settings__content-scroll {

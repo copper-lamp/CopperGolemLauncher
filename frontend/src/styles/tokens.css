@@ -6,7 +6,8 @@
 
 :root {
   /* 强调色（默认铜色；运行时由主题服务覆盖） */
-  --copper-accent: #a46936;
+  --copper-accent: #ba510b;
+  --copper-accent-preview: #ff9b42;
   --copper-accent-foreground: #ffffff;
   --copper-on-accent: var(--copper-accent-foreground);
   --copper-accent-white-bg: var(--copper-accent);
@@ -255,7 +256,8 @@
 }
 
 html[data-theme="light"] {
-  --copper-accent: #c97b3d;
+  --copper-accent: #d85b0d;
+  --copper-accent-preview: var(--copper-accent);
   --copper-accent-foreground: #000000;
   --copper-accent-white-bg: #a7642f;
   --copper-bg: #f6f7f9;

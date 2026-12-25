@@ -306,6 +306,18 @@
       "theme_hint": "选择启动器的明暗外观。跟随时间在 07:00 切换为浅色、20:00 切换为深色。",
       "accent_hint": "色板用于快速选取；最后一格可自由取色。",
       "accent_custom": "自定义颜色",
+      "colors": {
+        "orange": "橙色",
+        "gold": "金色",
+        "red": "红色",
+        "pink": "粉色",
+        "purple": "紫色",
+        "blue": "蓝色",
+        "cyan": "天蓝",
+        "teal": "青绿",
+        "green": "绿色",
+        "slate": "钢蓝"
+      },
       "motion": "动画偏好",
       "motion_hint": "以「流畅」为基准：快速更快，丝滑更缓。",
       "motion_fast": "快速",

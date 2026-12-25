@@ -18,19 +18,30 @@ export type { ThemeMode } from "../api/theme";
 
 const root = document.documentElement;
 
-const darkAccents = {
-  "#c97b3d": "#ffa455", "#d9a441": "#f5c364", "#c2554f": "#ff8279",
-  "#b8557f": "#f58ab6", "#8d6bd1": "#bd9aff", "#5b7fd4": "#8eafff",
-  "#3f9bc4": "#6accf4", "#43a08a": "#6cdbc0", "#5f9c4a": "#9ad77d",
-  "#7c8794": "#abb9cc",
+const palettes = {
+  "#c97b3d": { name: "orange", light: "#d85b0d", preview: "#ff9b42", dark: "#ba510b" },
+  "#d9a441": { name: "gold", light: "#b96a00", preview: "#ffc745", dark: "#986300" },
+  "#c2554f": { name: "red", light: "#da303a", preview: "#ff6872", dark: "#d33042" },
+  "#b8557f": { name: "pink", light: "#cc337c", preview: "#ff72b2", dark: "#c53179" },
+  "#8d6bd1": { name: "purple", light: "#8249d8", preview: "#c498ff", dark: "#8749ce" },
+  "#5b7fd4": { name: "blue", light: "#3267db", preview: "#74aaff", dark: "#3468db" },
+  "#3f9bc4": { name: "cyan", light: "#007ca7", preview: "#48d0ff", dark: "#007ca7" },
+  "#43a08a": { name: "teal", light: "#00816b", preview: "#41e3be", dark: "#00816b" },
+  "#5f9c4a": { name: "green", light: "#278525", preview: "#73e66c", dark: "#278225" },
+  "#7c8794": { name: "slate", light: "#4f728e", preview: "#9fbad5", dark: "#54738d" },
 } as const;
-export const accentPresets = Object.keys(darkAccents);
+
+function accentPreset(base: string) {
+  const key = base.toLowerCase() as keyof typeof palettes;
+  return Object.prototype.hasOwnProperty.call(palettes, key) ? palettes[key] : undefined;
+}
+
+export const accentPresets = Object.entries(palettes).map(([value, palette]) => ({ value, ...palette }));
 
 export function displayAccent(base: string, mode: "dark" | "light"): string {
-  const key = base.toLowerCase() as keyof typeof darkAccents;
-  if (mode === "light") return base;
-  const preferred = Object.prototype.hasOwnProperty.call(darkAccents, key) ? darkAccents[key] : base;
-  return whiteAccent(accentRgb(preferred));
+  const palette = accentPreset(base);
+  if (mode === "light") return palette?.light ?? base;
+  return whiteAccent(accentRgb(palette?.dark ?? base));
 }
 
 function luminance([r, g, b]: number[]): number {
@@ -126,6 +137,7 @@ function applyAccent(accent: string) {
   const color = displayAccent(`#${hex}`, mode);
   const whiteBackground = mode === "dark" ? color : whiteAccent(accentRgb(color));
   root.style.setProperty("--copper-accent", color);
+  root.style.setProperty("--copper-accent-preview", mode === "dark" ? accentPreset(`#${hex}`)?.preview ?? color : color);
   root.style.setProperty("--copper-accent-foreground", mode === "dark" ? "#ffffff" : accentInk(color));
   if (mode === "dark") root.style.removeProperty("--copper-accent-white-bg");
   else root.style.setProperty("--copper-accent-white-bg", whiteBackground);
