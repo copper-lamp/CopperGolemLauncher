@@ -18,6 +18,19 @@ pub struct ListResponse {
     pub next_before_task_id: Option<String>,
 }
 pub const INSTALL_CONTENT: &str = "content.installDownload";
+pub const RESTORE_BACKUP: &str = "instances.backup.restoreDownload";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreBackupRequest { pub task_id: String, pub name: String, pub format: BackupFormat }
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupFormat { Mcpe, LeviBackup }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupResponse { pub instance_name: String }
 pub const INSTALL_CONTENT_CAPABILITY: &str = "content.install";
 
 #[derive(Debug, Deserialize, Serialize)]

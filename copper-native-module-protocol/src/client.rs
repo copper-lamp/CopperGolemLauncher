@@ -86,6 +86,7 @@ pub const LIST_WORLDS: Method<i::InstanceRef, Vec<i::WorldEntry>> = Method::new(
 pub const EXPORT_INSTANCE_BACKUP: Method<i::InstanceRef, i::BackupExportResponse> = Method::new(i::BACKUP_EXPORT);
 pub const EXPORT_WORLD: Method<i::WorldRef, i::WorldExportResponse> = Method::new(i::WORLDS_EXPORT);
 pub const LIST_CONTENT: Method<i::InstanceRef, Vec<i::InstalledContentEntry>> = Method::new(i::CONTENT_LIST);
+pub const RESTORE_INSTANCE_BACKUP: Method<d::RestoreBackupRequest, d::RestoreBackupResponse> = Method::new(d::RESTORE_BACKUP);
 pub const INSTALL_DOWNLOAD: Method<d::InstallDownloadRequest, d::InstallDownloadResponse> = Method::new(d::INSTALL_CONTENT);
 pub const RESOLVE_PATH: Method<i::LocationPathRequest, i::LocationPathResponse> = Method::new(i::LOCATION_PATH);
 pub const GAME_STATUS: Method<i::InstanceRef, i::GameStatusResponse> = Method::new(i::GAME_STATUS);

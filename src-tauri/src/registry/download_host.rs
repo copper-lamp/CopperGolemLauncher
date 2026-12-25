@@ -89,6 +89,45 @@ fn task_id(raw: &str) -> Option<u64> {
     (id > 0 && id <= i64::MAX as u64 && id.to_string() == raw).then_some(id)
 }
 
+pub(super) async fn restore_backup(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+    use copper_native_module_protocol::downloads::{RestoreBackupRequest, RESTORE_BACKUP};
+    require_capability(caps, RESTORE_BACKUP)?;
+    let request: RestoreBackupRequest = serde_json::from_value(params)
+        .map_err(|_| NativeError::new("invalid_arguments", "Invalid backup restoration request"))?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, owner, request);
+        Err(NativeError::new("platform_unsupported", "Instance backup restoration is only available on Android"))
+    }
+    #[cfg(target_os = "android")]
+    {
+        use copper_native_module_protocol::downloads::RestoreBackupResponse;
+        use crate::{modules::game_download::android_instance_backup as backup, services::instance_metadata as meta};
+        let id = task_id(&request.task_id).ok_or_else(|| NativeError::new("invalid_arguments", "Expected a valid download task ID"))?;
+        if !meta::is_instance_name_canonical(&request.name) {
+            return Err(NativeError::new("invalid_arguments", "Invalid name for restored instance"));
+        }
+        let kernel = app.state::<KernelContext>().inner().clone();
+        let owner = owner.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let source = kernel.download().completed_extension_payload(&owner, id)
+                .map_err(|_| NativeError::new("download_unavailable", "Completed extension download is unavailable"))?;
+            let root = kernel.versions_root();
+            meta::validate_version_name(&root, &request.name)
+                .map_err(|_| NativeError::new("instance_name_unavailable", "Requested instance name is unavailable"))?;
+            let failed = |_| NativeError::new("backup_restore_failed", "Could not prepare backup restoration");
+            let staging = root.join(".import");
+            std::fs::create_dir_all(&staging).map_err(failed)?;
+            let tx = tempfile::Builder::new().prefix("sdk-backup-").tempdir_in(staging).map_err(failed)?;
+            let restored = backup::restore_with_format(&root, &request.name, tx.path(), &source, request.format, || {}, &|_, _, _| {}, &|| false)
+                .map_err(|_| NativeError::new("backup_restore_failed", "Could not restore instance backup"))?;
+            kernel.events().publish("version.installed", serde_json::json!({ "name": &restored.instance_name, "platform": "android" }));
+            serde_json::to_value(RestoreBackupResponse { instance_name: restored.instance_name })
+                .map_err(|_| NativeError::new("host_failure", "Could not encode restored instance"))
+        }).await.map_err(|_| NativeError::new("host_failure", "Backup restoration did not finish"))?
+    }
+}
+
 pub(super) async fn install_content(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
     use copper_native_module_protocol::downloads::{ImportKind, InstallDownloadRequest, INSTALL_CONTENT_CAPABILITY};
     require_capability(caps, INSTALL_CONTENT_CAPABILITY)?;

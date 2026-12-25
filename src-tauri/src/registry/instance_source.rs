@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::{native_backend::NativeError, native_grants::require_capability};
 use crate::{services::{content_records::installed_content_preview, instance_layout as isolate, instance_metadata::{self, VersionMeta}, instance_receipts::{read_selected_source_receipts, read_source_receipts, SourceReceipt}}, state::KernelContext};
 
-const ID_FILE: &str = ".copper-instance-source-id";
+pub(crate) const ID_FILE: &str = ".copper-instance-source-id";
 const INVENTORY_LIMIT: usize = 4096;
 const FILE_LIMIT: usize = 30_000;
 const RESOURCE_FRAME: usize = MAX_FRAME_LEN - 4096;
