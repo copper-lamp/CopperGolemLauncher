@@ -1082,7 +1082,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .content-card {
   display: grid;
   position: relative;
-  --market-thumb-size: 96px;
+  --market-thumb-size: 100px;
   grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(96px, 22%);
   grid-template-areas:
     "thumb title aside"
@@ -1092,10 +1092,10 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   block-size: 140px;
   align-items: start;
   column-gap: 14px;
-  row-gap: 10px;
+  row-gap: 6px;
   width: 100%;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 20px 16px;
   text-align: left;
   background: var(--copper-surface);
   border: none;
@@ -1140,6 +1140,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   grid-area: title;
   display: flex;
   align-items: center;
+  min-block-size: 26px;
   gap: 6px;
   min-width: 0;
 }
@@ -1177,7 +1178,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .content-card__badges :deep(.co-badge) { white-space: nowrap; }
 .content-card__aside {
   grid-area: aside;
-  align-self: center;
+  align-self: stretch;
+  justify-content: space-between;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1195,6 +1197,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   grid-template-rows: 44px minmax(0, 1fr) 20px;
   block-size: calc(100px + 2.666667rem);
   column-gap: var(--copper-space-2);
+  row-gap: 10px;
   padding: var(--copper-space-2);
 }
 .list-page__grid--drawer .content-card__title-row {
@@ -1212,6 +1215,9 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   padding-block: 0;
 }
 .list-page__grid--drawer .content-card__desc { -webkit-line-clamp: 1; }
+.list-page__grid--drawer .content-card__aside {
+  align-self: center;
+}
 .list-page__grid--drawer .content-card__meta {
   gap: 4px;
   font-size: var(--copper-font-size-xs);
@@ -1275,9 +1281,10 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   flex-direction: column;
   align-items: flex-end;
   justify-content: center;
-  gap: 8px;
+  gap: 5px;
   color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-md);
+  line-height: var(--copper-leading-tight);
 }
 
 .content-card__meta-item {

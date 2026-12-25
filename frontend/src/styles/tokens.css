@@ -6,7 +6,7 @@
 
 :root {
   /* 强调色（默认铜色；运行时由主题服务覆盖） */
-  --copper-accent: #c97b3d;
+  --copper-accent: #ffa455;
   --copper-accent-foreground: #000000;
   --copper-on-accent: var(--copper-accent-foreground);
   --copper-accent-white-bg: #a7642f;
@@ -26,14 +26,14 @@
   --copper-update-foreground: #ffffff;
 
   /* 中性灰阶（深色）：主页面 --copper-bg 最深，surface 逐级提亮一档 */
-  --copper-bg: #0d1117;
-  --copper-surface: #161b22;
-  --copper-surface-2: #1c2129;
-  --copper-surface-3: #222830;
-  --copper-border: #30363d;
-  --copper-text: #e6edf3;
-  --copper-text-secondary: #8b949e;
-  --copper-text-disabled: #484f58;
+  --copper-bg: #111315;
+  --copper-surface: #242932;
+  --copper-surface-2: #303744;
+  --copper-surface-3: #3b4452;
+  --copper-border: #414a59;
+  --copper-text: #f3f5f8;
+  --copper-text-secondary: #b7c4d5;
+  --copper-text-disabled: #7e8b9d;
   --copper-hover: rgba(255, 255, 255, 0.06);
   --copper-active: rgba(255, 255, 255, 0.1);
   /* 触控按压遮罩：叠加在控件自身底色之上的一层中性薄雾（见 base.css 的按压反馈）。
@@ -138,10 +138,10 @@
 
   /* 前景材质：默认实色；只有背景已可用且支持背板模糊时才启用半透明。 */
   --copper-material-card-solid: var(--copper-surface);
-  --copper-material-card-tint: rgb(22 27 34 / 94%);
+  --copper-material-card-tint: rgb(36 41 50 / 94%);
   --copper-material-card-blur: 12px;
   --copper-material-popover-solid: var(--copper-surface);
-  --copper-material-popover-tint: rgb(22 27 34 / 97%);
+  --copper-material-popover-tint: rgb(36 41 50 / 97%);
   --copper-material-popover-blur: 18px;
 
   /* 字体：使用平台已安装字族，不下载字体。角色代表用途，不绑定某一页面。 */
@@ -253,6 +253,7 @@
 }
 
 html[data-theme="light"] {
+  --copper-accent: #c97b3d;
   --copper-bg: #f6f7f9;
   --copper-surface: #ffffff;
   --copper-surface-2: #eceff2;

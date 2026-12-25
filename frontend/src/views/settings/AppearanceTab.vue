@@ -15,7 +15,7 @@ import SettingSection from "./SettingSection.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
-import { themeState, setThemeMode, setAccent, type ThemeMode } from "../../theme";
+import { themeState, setThemeMode, setAccent, accentPresets, accentInk, displayAccent, type ThemeMode } from "../../theme";
 
 const { t } = useI18n();
 const { get, set } = useSettings();
@@ -54,18 +54,7 @@ const motionOptions = computed(() =>
 );
 
 /** 预设色板：覆盖常见的暖铜、冷色与低饱和，最后一格是自由取色。 */
-const swatches = [
-  "#c97b3d",
-  "#d9a441",
-  "#c2554f",
-  "#b8557f",
-  "#8d6bd1",
-  "#5b7fd4",
-  "#3f9bc4",
-  "#43a08a",
-  "#5f9c4a",
-  "#7c8794",
-];
+const swatches = accentPresets;
 
 function normalize(hex: string): string {
   return hex.toLowerCase();
@@ -73,11 +62,7 @@ function normalize(hex: string): string {
 
 /** 色块上的对勾颜色：按亮度选黑/白，浅色块上白勾会看不见。 */
 function swatchInk(hex: string): string {
-  const value = hex.replace("#", "");
-  const r = parseInt(value.slice(0, 2), 16);
-  const g = parseInt(value.slice(2, 4), 16);
-  const b = parseInt(value.slice(4, 6), 16);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150 ? "#101418" : "#ffffff";
+  return accentInk(displayAccent(hex, themeState.resolvedMode));
 }
 
 function applyAccent(value: string): void {
@@ -134,7 +119,7 @@ function pickAccent(event: Event): void {
           :key="color"
           type="button"
           class="accent__swatch"
-          :style="{ background: color }"
+          :style="{ background: displayAccent(color, themeState.resolvedMode) }"
           :aria-label="color"
           :aria-pressed="normalize(themeState.accent) === color"
           @click="applyAccent(color)"
@@ -145,7 +130,7 @@ function pickAccent(event: Event): void {
             :style="{ color: swatchInk(color) }"
           />
         </button>
-        <label class="accent__custom" :style="{ background: themeState.accent }" :title="t('settings.appearance.accent_custom')">
+        <label class="accent__custom" :title="t('settings.appearance.accent_custom')">
           <Palette :size="13" />
           <input
             type="color"
