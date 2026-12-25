@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "src-tauri",
+    "cglctl",
     "copper-downloader",
     "copper-module-abi",
     "copper-native-module-protocol",

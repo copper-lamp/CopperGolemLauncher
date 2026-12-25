@@ -51,13 +51,18 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const targetDir = process.env.CARGO_TARGET_DIR
   ? resolve(root, process.env.CARGO_TARGET_DIR)
   : join(root, "target");
-const built = join(targetDir, profile, `copper-module-helper${exe}`);
-if (!existsSync(built)) {
-  throw new Error(`helper 构建完成但找不到产物：${built}`);
-}
-
 const destDir = join(root, "src-tauri", "binaries");
 mkdirSync(destDir, { recursive: true });
-const dest = join(destDir, `copper-module-helper-${triple}${exe}`);
-copyFileSync(built, dest);
-console.log(`[helper] 已就位：${dest}（${statSync(dest).size} 字节）`);
+function stage(name) {
+  const source = join(targetDir, profile, `${name}${exe}`);
+  if (!existsSync(source)) throw new Error(`构建完成但找不到产物：${source}`);
+  const dest = join(destDir, `${name}-${triple}${exe}`);
+  copyFileSync(source, dest);
+  console.log(`[sidecar] 已就位：${dest}（${statSync(dest).size} 字节）`);
+}
+stage("copper-module-helper");
+if (!debug) {
+  run("cargo", ["build", "--locked", "-p", "cglctl", "--release"]);
+  run(join(targetDir, "release", `cglctl${exe}`), ["schema", "--json"]);
+  stage("cglctl");
+}

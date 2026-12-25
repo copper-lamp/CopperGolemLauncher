@@ -241,7 +241,7 @@ impl SessionSources {
                             .map_err(|_| err("host_failure", "Could not query game status"))? })
                     } else {
                         encode(GameStopResponse { stopped: HomeModule::kill_game(&state, &name)
-                            .map_err(|_| err("host_failure", "Could not stop game"))? })
+                            .map_err(|_| err("host_failure", "Could not stop game"))? > 0 })
                     }
                 }
                 WORLDS_LIST => {
@@ -636,7 +636,12 @@ fn list_worlds(instance: &ManagedInstance) -> Result<Vec<WorldEntry>, NativeErro
     Ok(worlds)
 }
 
-pub(super) fn managed_instance_name(kernel: &KernelContext, id: &str) -> Result<String, NativeError> {
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn cli_instances(kernel: &KernelContext) -> Result<Vec<Instance>, NativeError> {
+    Ok(managed_instances(&kernel.versions_root())?.into_values().map(|instance| instance.info).collect())
+}
+
+pub(crate) fn managed_instance_name(kernel: &KernelContext, id: &str) -> Result<String, NativeError> {
     instance_action_target(kernel, id).map(|(_, name)| name)
 }
 

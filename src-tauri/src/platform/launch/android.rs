@@ -15,8 +15,12 @@ impl LaunchBackend for AndroidLauncher {
             dir,
             meta,
             quick_play,
+            extra_args,
             ..
         } = request;
+        if !extra_args.is_empty() {
+            return Err(KernelError::InvalidArgument("Android does not support raw game arguments; use Quick Play".into()));
+        }
         if meta.mode.as_deref() == Some("client") {
             return Err(KernelError::InvalidArgument(
                 "客户端注入仅支持 Windows".into(),

@@ -49,6 +49,7 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) meta: VersionMeta,
     pub(crate) check_running: bool,
     pub(crate) quick_play: Option<QuickPlayTarget>,
+    pub(crate) extra_args: Vec<String>,
 }
 
 pub(crate) trait LaunchBackend: Sync {

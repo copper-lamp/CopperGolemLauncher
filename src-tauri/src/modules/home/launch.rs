@@ -127,6 +127,19 @@ pub fn launch_game_with_quick_play(
     check_running: bool,
     quick_play: Option<QuickPlayTarget>,
 ) -> Result<LaunchOutcome, KernelError> {
+    launch_game_with_options(ctx, name, check_running, quick_play, Vec::new())
+}
+
+pub(crate) fn launch_game_with_options(
+    ctx: &LaunchCtx,
+    name: &str,
+    check_running: bool,
+    quick_play: Option<QuickPlayTarget>,
+    extra_args: Vec<String>,
+) -> Result<LaunchOutcome, KernelError> {
+    if extra_args.len() > 64 || extra_args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0')) {
+        return Err(KernelError::InvalidArgument("Invalid one-time game arguments".into()));
+    }
     let dir = resolve_launch_dir(&ctx.paths, &ctx.settings, name)?;
     let meta = VersionMeta::read(&dir)
         .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 元数据缺失")))?;
@@ -137,6 +150,7 @@ pub fn launch_game_with_quick_play(
         meta,
         check_running,
         quick_play,
+        extra_args,
     })?;
     Ok(LaunchOutcome::Spawned)
 }

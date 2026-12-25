@@ -8,6 +8,8 @@
 #![allow(dead_code)]
 
 mod commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod agent_cli;
 #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
 mod dev_module_deploy;
 pub mod pe;
@@ -194,6 +196,10 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        if agent_cli::is_cli(&argv) {
+            agent_cli::dispatch(app, &argv);
+            return;
+        }
         let base = std::path::PathBuf::from(cwd);
         if let Some(imports) = app.try_state::<commands::imports::ImportCoordinator>() {
             imports.receive(argv.into_iter().skip(1).map(|arg| { let path = std::path::PathBuf::from(arg); if path.is_absolute() { path } else { base.join(path) } }));
@@ -384,8 +390,12 @@ pub fn run() {
             // `manage` 之后发起，确保此时状态已注册、事件总线已绑定前端。
             let updater_for_boot = Arc::clone(kernel.updater());
             let imports = commands::imports::ImportCoordinator::default();
-            #[cfg(not(target_os = "android"))]
-            imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let cli_args = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !agent_cli::is_cli(&cli_args) {
+                imports.receive(std::env::args_os().skip(1).map(std::path::PathBuf::from));
+            }
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
             app.manage(registry::native_grants::NativeGrants::new(
@@ -408,6 +418,8 @@ pub fn run() {
             }
             app.manage(kernel);
             modules::recover_jobs(app.state::<KernelContext>().inner());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if agent_cli::is_cli(&cli_args) { agent_cli::dispatch(app.handle(), &cli_args); }
             log::info!("[kernel] 内置模块与 IPC 状态已就绪；附加模块将后台启动");
             #[cfg(all(debug_assertions, any(windows, target_os = "android")))]
             let boot_from_dev_inbox = dev_module_deploy::root(app.handle())
