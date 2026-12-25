@@ -71,6 +71,10 @@ pub struct PollEventsResponse {
 }
 pub const SETTINGS_GET: &str = "settings.get";
 pub const SETTINGS_SET: &str = "settings.set";
+pub const SETTINGS_DELETE: &str = "settings.delete";
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SettingDeleteResult { pub deleted: bool }
 pub const NET_FETCH: &str = "net.fetch";
 pub const LOCALE_GET: &str = "i18n.getLocale";
 pub const LOCALE_SET: &str = "i18n.setLocale";

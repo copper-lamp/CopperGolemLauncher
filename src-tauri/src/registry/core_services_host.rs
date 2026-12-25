@@ -11,7 +11,7 @@ const MAX_BODY: usize = 256 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
 
 pub(super) fn is_method(method: &str) -> bool {
-    matches!(method, SDK_DESCRIBE | SETTINGS_GET | SETTINGS_SET | NET_FETCH | LOCALE_GET | LOCALE_SET)
+    matches!(method, SDK_DESCRIBE | SETTINGS_GET | SETTINGS_SET | SETTINGS_DELETE | NET_FETCH | LOCALE_GET | LOCALE_SET)
 }
 
 fn invalid() -> NativeError { NativeError::new("invalid_arguments", "Invalid service request") }
@@ -54,8 +54,8 @@ pub(super) async fn dispatch(
         return fetch(serde_json::from_value(params).map_err(|_| invalid())?).await;
     }
     let (key, write) = match method {
-        SETTINGS_GET => {
-            require_capability(caps, SETTINGS_READ)?;
+        SETTINGS_GET | SETTINGS_DELETE => {
+            require_capability(caps, if method == SETTINGS_GET { SETTINGS_READ } else { SETTINGS_WRITE })?;
             let request: SettingKey = serde_json::from_value(params).map_err(|_| invalid())?;
             (request.key, None)
         }
@@ -70,10 +70,16 @@ pub(super) async fn dispatch(
     if key.is_empty() || key.len() > 128 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err(invalid());
     }
-    let key = format!("extension.settings/{owner}/{key}");
+    let delete = method == SETTINGS_DELETE;
+    let owner = owner.to_owned();
     let kernel = app.state::<KernelContext>().inner().clone();
     tokio::task::spawn_blocking(move || {
         let settings = kernel.settings();
+        if delete {
+            let deleted = settings.delete_extension_setting(&owner, &key).map_err(|_| failed())?;
+            return serde_json::to_value(SettingDeleteResult { deleted }).map_err(|_| failed());
+        }
+        let key = format!("extension.settings/{owner}/{key}");
         if let Some(value) = write {
             // Store an envelope so JSON null remains a valid configured value.
             settings.set(&key, &serde_json::json!({ "value": value })).map_err(|_| failed())?;
@@ -138,6 +144,7 @@ fn describe(caps: &[String]) -> SdkDescription {
         (LOG_WRITE, true, &[LOG_CAPABILITY]),
         (NOTICE_SHOW, true, &[NOTICE_CAPABILITY]),
         (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),
+        (SETTINGS_DELETE, true, &[SETTINGS_WRITE]),
         (NET_FETCH, true, &[NETWORK]), (POLL_EVENTS, true, &[OBSERVE]),
         (LOCALE_GET, true, &[LOCALE_READ]), (LOCALE_SET, true, &[LOCALE_WRITE]),
         (d::SUBMIT, true, &[d::SUBMIT_CAPABILITY, d::SUBMIT_NETWORK_CAPABILITY]),
