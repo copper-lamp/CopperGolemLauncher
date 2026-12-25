@@ -51,6 +51,21 @@ pub struct PollEventsResponse {
 pub const SETTINGS_GET: &str = "settings.get";
 pub const SETTINGS_SET: &str = "settings.set";
 pub const NET_FETCH: &str = "net.fetch";
+pub const LOCALE_GET: &str = "i18n.getLocale";
+pub const LOCALE_SET: &str = "i18n.setLocale";
+pub const LOCALE_READ: &str = "i18n.locale.read";
+pub const LOCALE_WRITE: &str = "i18n.locale.write";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetLocaleRequest { pub locale: String }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocaleInfo {
+    pub locale: String,
+    pub supported_locales: Vec<String>,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

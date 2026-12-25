@@ -52,6 +52,8 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "game:inject",
     copper_native_module_protocol::core_services::SETTINGS_READ,
     copper_native_module_protocol::core_services::SETTINGS_WRITE,
+    copper_native_module_protocol::core_services::LOCALE_READ,
+    copper_native_module_protocol::core_services::LOCALE_WRITE,
     copper_native_module_protocol::core_services::NETWORK,
     copper_native_module_protocol::core_services::OBSERVE,
     copper_native_module_protocol::providers::CALL_CAPABILITY,

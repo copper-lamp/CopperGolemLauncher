@@ -11,7 +11,7 @@ const MAX_BODY: usize = 256 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
 
 pub(super) fn is_method(method: &str) -> bool {
-    matches!(method, SDK_DESCRIBE | SETTINGS_GET | SETTINGS_SET | NET_FETCH)
+    matches!(method, SDK_DESCRIBE | SETTINGS_GET | SETTINGS_SET | NET_FETCH | LOCALE_GET | LOCALE_SET)
 }
 
 fn invalid() -> NativeError { NativeError::new("invalid_arguments", "Invalid service request") }
@@ -23,6 +23,31 @@ pub(super) async fn dispatch(
     if method == SDK_DESCRIBE {
         let _: PollEventsRequest = serde_json::from_value(params).map_err(|_| invalid())?;
         return serde_json::to_value(describe(caps)).map_err(|_| failed());
+    }
+    if matches!(method, LOCALE_GET | LOCALE_SET) {
+        let requested = if method == LOCALE_GET {
+            require_capability(caps, LOCALE_READ)?;
+            let _: PollEventsRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+            None
+        } else {
+            require_capability(caps, LOCALE_WRITE)?;
+            let request: SetLocaleRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+            Some(request.locale)
+        };
+        let kernel = app.state::<KernelContext>().inner().clone();
+        return tokio::task::spawn_blocking(move || {
+            let i18n = kernel.i18n();
+            if let Some(locale) = requested {
+                i18n.set_locale(&locale).map_err(|error| match error {
+                    crate::error::KernelError::InvalidArgument(_) => NativeError::new("unsupported_locale", "Locale is not supported by the launcher"),
+                    _ => failed(),
+                })?;
+                return Ok(Value::Null);
+            }
+            serde_json::to_value(LocaleInfo {
+                locale: i18n.current_locale(), supported_locales: i18n.supported_locales(),
+            }).map_err(|_| failed())
+        }).await.map_err(|_| failed())?;
     }
     if method == NET_FETCH {
         require_capability(caps, NETWORK)?;
@@ -67,6 +92,7 @@ fn describe(caps: &[String]) -> SdkDescription {
         (SDK_DESCRIBE, true, &[]),
         (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),
         (NET_FETCH, true, &[NETWORK]), (POLL_EVENTS, true, &[OBSERVE]),
+        (LOCALE_GET, true, &[LOCALE_READ]), (LOCALE_SET, true, &[LOCALE_WRITE]),
         (d::SUBMIT, true, &[d::SUBMIT_CAPABILITY, d::SUBMIT_NETWORK_CAPABILITY]),
         (d::GET, true, &[d::READ_CAPABILITY]), (d::LIST, true, &[d::READ_CAPABILITY]),
         (d::PAUSE, true, &[d::CONTROL_CAPABILITY]), (d::CANCEL, true, &[d::CONTROL_CAPABILITY]),
