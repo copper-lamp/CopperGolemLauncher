@@ -11,7 +11,7 @@ const MAX_BODY: usize = 256 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
 
 pub(super) fn is_method(method: &str) -> bool {
-    matches!(method, SETTINGS_GET | SETTINGS_SET | NET_FETCH)
+    matches!(method, SDK_DESCRIBE | SETTINGS_GET | SETTINGS_SET | NET_FETCH)
 }
 
 fn invalid() -> NativeError { NativeError::new("invalid_arguments", "Invalid service request") }
@@ -20,6 +20,10 @@ fn failed() -> NativeError { NativeError::new("host_failure", "Service request c
 pub(super) async fn dispatch(
     app: &AppHandle, owner: &str, caps: &[String], method: &str, params: Value,
 ) -> Result<Value, NativeError> {
+    if method == SDK_DESCRIBE {
+        let _: PollEventsRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+        return serde_json::to_value(describe(caps)).map_err(|_| failed());
+    }
     if method == NET_FETCH {
         require_capability(caps, NETWORK)?;
         return fetch(serde_json::from_value(params).map_err(|_| invalid())?).await;
@@ -52,6 +56,43 @@ pub(super) async fn dispatch(
         }
         Ok(settings.get::<Value>(&key).unwrap_or_else(|| serde_json::json!({})))
     }).await.map_err(|_| failed())?
+}
+
+fn describe(caps: &[String]) -> SdkDescription {
+    use copper_native_module_protocol::{downloads as d, instance_source as i, providers as p};
+    let windows = cfg!(target_os = "windows");
+    let game = cfg!(any(target_os = "windows", target_os = "android"));
+    let desktop_paths = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
+    let rows: &[(&str, bool, &[&str])] = &[
+        (SDK_DESCRIBE, true, &[]),
+        (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),
+        (NET_FETCH, true, &[NETWORK]), (POLL_EVENTS, true, &[OBSERVE]),
+        (d::SUBMIT, true, &[d::SUBMIT_CAPABILITY, d::SUBMIT_NETWORK_CAPABILITY]),
+        (d::GET, true, &[d::READ_CAPABILITY]), (d::LIST, true, &[d::READ_CAPABILITY]),
+        (d::PAUSE, true, &[d::CONTROL_CAPABILITY]), (d::CANCEL, true, &[d::CONTROL_CAPABILITY]),
+        (d::RESUME, true, &[d::CONTROL_CAPABILITY]), (d::RETRY, true, &[d::CONTROL_CAPABILITY]),
+        (d::INSTALL_CONTENT, true, &[d::INSTALL_CONTENT_CAPABILITY]),
+        (i::LIST, true, &[i::CAPABILITY]), (i::GET_SELECTED, true, &[i::CAPABILITY]),
+        (i::SELECT, true, &[i::SELECT_CAPABILITY]), (i::GAME_LAUNCH, game, &[i::GAME_LAUNCH_CAPABILITY]),
+        (i::GAME_STATUS, windows, &[i::GAME_STATUS]), (i::GAME_STOP, windows, &[i::GAME_STOP]),
+        (i::WORLDS_LIST, true, &[i::CAPABILITY]), (i::WORLDS_EXPORT, !cfg!(target_os = "ios"), &[i::WORLDS_EXPORT]),
+        (i::CONTENT_LIST, true, &[i::CAPABILITY]), (i::LOCATION_PATH, true, &[i::LOCATION_PATH_CAPABILITY]),
+        (i::LOCATION_RESOLVE, true, &[i::LOCATION_READ_CAPABILITY, i::INSTANCE_TREE_READ]),
+        (i::LOCATION_LIST, true, &[i::LOCATION_READ_CAPABILITY]), (i::LOCATION_BROWSE, true, &[i::INSTANCE_TREE_READ]),
+        (i::SCAN, true, &[i::CAPABILITY]), (i::SNAPSHOT, true, &[i::CAPABILITY]), (i::READ, true, &[i::CAPABILITY]),
+        (i::RECORDS_DESCRIBE, true, &[i::RECORDS_READ_CAPABILITY]),
+        (i::RECORDS_READ, true, &[i::RECORDS_READ_CAPABILITY]), (i::RECORDS_PATCH, true, &[i::RECORDS_WRITE_CAPABILITY]),
+        (p::CALL, true, &[p::CALL_CAPABILITY]), (p::DISCOVER, true, &[p::CALL_CAPABILITY]),
+    ];
+    let platform = crate::services::registry::model::Platform::current().map_or_else(|| std::env::consts::OS.to_owned(), |platform| platform.as_str().to_owned());
+    let mut location_path_kinds = vec!["instance".to_owned()];
+    if desktop_paths { location_path_kinds.extend(["data", "cache", "logs"].map(str::to_owned)); }
+    let methods = rows.iter().map(|&(method, supported, required)| SdkMethod {
+        method: method.into(), version: 1, supported,
+        authorized: required.is_empty() || caps.iter().any(|cap| required.contains(&cap.as_str())),
+        any_capability: required.iter().map(|value| (*value).to_owned()).collect(),
+    }).collect();
+    SdkDescription { ipc_version: copper_native_module_protocol::IPC_VERSION, platform, location_path_kinds, methods }
 }
 
 async fn fetch(request: FetchRequest) -> Result<Value, NativeError> {

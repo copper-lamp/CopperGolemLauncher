@@ -8,6 +8,27 @@ pub const SETTINGS_WRITE: &str = "settings.own.write";
 pub const NETWORK: &str = "net.http";
 pub const OBSERVE: &str = "events.observe";
 pub const POLL_EVENTS: &str = "events.poll";
+pub const SDK_DESCRIBE: &str = "sdk.describe";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SdkMethod {
+    pub method: String,
+    pub version: u32,
+    pub supported: bool,
+    pub authorized: bool,
+    /// Any one of these grants permits basic access. Individual arguments can require more.
+    pub any_capability: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SdkDescription {
+    pub ipc_version: u32,
+    pub platform: String,
+    pub location_path_kinds: Vec<String>,
+    pub methods: Vec<SdkMethod>,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
