@@ -138,6 +138,23 @@ pub(super) async fn control(
     }).await.map_err(|_| NativeError::new("host_failure", "Download control did not finish"))?
 }
 
+pub(super) async fn list(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+    use copper_native_module_protocol::downloads::ListRequest;
+    require_capability(caps, READ_CAPABILITY)?;
+    let invalid = || NativeError::new("invalid_arguments", "Expected a valid task cursor and a limit from 1 to 100");
+    let request: ListRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+    let before = request.before_task_id.as_deref().map(|raw| task_id(raw).ok_or_else(invalid)).transpose()?;
+    let limit = request.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) { return Err(invalid()); }
+    let kernel = app.state::<KernelContext>().inner().clone();
+    let owner = owner.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let result = kernel.download().extension_tasks(&owner, before, limit)
+            .map_err(|_| NativeError::new("host_failure", "Could not list download tasks"))?;
+        serde_json::to_value(result).map_err(|_| NativeError::new("host_failure", "Could not encode download tasks"))
+    }).await.map_err(|_| NativeError::new("host_failure", "Download list query did not finish"))?
+}
+
 pub(super) async fn get(app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
     require_capability(caps, READ_CAPABILITY)?;
     let id = parse_task_id(params)?;

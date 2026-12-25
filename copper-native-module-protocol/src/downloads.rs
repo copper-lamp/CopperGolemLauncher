@@ -2,6 +2,21 @@
 use serde::{Deserialize, Serialize};
 
 pub const GET: &str = "downloads.get";
+pub const LIST: &str = "downloads.list";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListRequest {
+    pub before_task_id: Option<String>,
+    pub limit: Option<u16>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListResponse {
+    pub tasks: Vec<TaskStatus>,
+    pub next_before_task_id: Option<String>,
+}
 pub const INSTALL_CONTENT: &str = "content.installDownload";
 pub const INSTALL_CONTENT_CAPABILITY: &str = "content.install";
 

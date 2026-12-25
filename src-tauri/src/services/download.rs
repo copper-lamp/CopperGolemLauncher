@@ -203,6 +203,36 @@ impl DownloadService {
         })
     }
 
+    pub(crate) fn extension_tasks(
+        &self, owner: &str, before: Option<u64>, limit: u16,
+    ) -> Result<copper_native_module_protocol::downloads::ListResponse, KernelError> {
+        use copper_native_module_protocol::downloads::{ListResponse, TaskStatus};
+        let limit = limit.clamp(1, 100);
+        let rows = self.db.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, status, downloaded_bytes, total_bytes, created_at
+                 FROM core_download_task WHERE extension_owner = ?1 AND id <= ?2
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let max_id = before.map_or(i64::MAX, |id| id.saturating_sub(1) as i64);
+            let rows = statement.query_map(rusqlite::params![owner, max_id, u32::from(limit) + 1], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?, row.get::<_, u64>(3)?, row.get::<_, u64>(4)?))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+        let limit = usize::from(limit);
+        let next_before_task_id = (rows.len() > limit).then(|| rows[limit - 1].0.to_string());
+        let tasks = rows.into_iter().take(limit).map(|(id, mut status, mut downloaded_bytes, mut total_bytes, created_at)| {
+            if let Some(active) = self.task(id).filter(|task| !task.internal && task.created_at_ms == created_at) {
+                status = status_str(active.status).to_owned();
+                downloaded_bytes = active.downloaded_bytes;
+                total_bytes = active.total_bytes;
+            }
+            TaskStatus { task_id: id.to_string(), status, downloaded_bytes, total_bytes }
+        }).collect();
+        Ok(ListResponse { tasks, next_before_task_id })
+    }
+
     /// Return a completed, still-available payload owned by a native session.
     pub(crate) fn completed_extension_payload(&self, owner: &str, id: u64) -> Result<PathBuf, KernelError> {
         let row = self.history_row(id)?.filter(|row| row.extension_owner.as_deref() == Some(owner))
