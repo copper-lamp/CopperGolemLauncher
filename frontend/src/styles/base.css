@@ -174,6 +174,11 @@ html :is(button, a, [role="button"], [role="tab"], [role="option"], summary):act
   background-image: linear-gradient(var(--copper-press), var(--copper-press));
 }
 
+/* 深色实心强调面保持同一底色和白字；按压反馈由控件自身提供。 */
+html[data-theme="dark"] :is(.co-btn--primary, .co-pager__circle--current, .co-pager__num--current, .launch__play:not(.is-stop), .list-page__back-to-top, .list-page__filters-toggle):active {
+  background-image: none;
+}
+
 /* 键盘聚焦环：使用经明暗表面对比度校验的独立主题色。
  * 触屏点按不会触发 `:focus-visible`，所以它只在键盘 / 辅助设备下出现。 */
 :focus-visible {

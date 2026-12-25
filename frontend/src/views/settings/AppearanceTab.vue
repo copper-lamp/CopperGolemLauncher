@@ -62,7 +62,7 @@ function normalize(hex: string): string {
 
 /** 色块上的对勾颜色：按亮度选黑/白，浅色块上白勾会看不见。 */
 function swatchInk(hex: string): string {
-  return accentInk(displayAccent(hex, themeState.resolvedMode));
+  return themeState.resolvedMode === "dark" ? "#ffffff" : accentInk(displayAccent(hex, "light"));
 }
 
 function applyAccent(value: string): void {

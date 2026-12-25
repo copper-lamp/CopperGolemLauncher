@@ -28,7 +28,9 @@ export const accentPresets = Object.keys(darkAccents);
 
 export function displayAccent(base: string, mode: "dark" | "light"): string {
   const key = base.toLowerCase() as keyof typeof darkAccents;
-  return mode === "dark" && Object.prototype.hasOwnProperty.call(darkAccents, key) ? darkAccents[key] : base;
+  if (mode === "light") return base;
+  const preferred = Object.prototype.hasOwnProperty.call(darkAccents, key) ? darkAccents[key] : base;
+  return whiteAccent(accentRgb(preferred));
 }
 
 function luminance([r, g, b]: number[]): number {
@@ -63,7 +65,7 @@ function whiteAccent(rgb: number[]): string {
     }
     channels = rgb.map(value => Math.floor(value * low));
   }
-  return `rgb(${channels.join(", ")})`;
+  return `#${channels.map(value => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -120,10 +122,13 @@ function applyMode(mode: ThemeMode) {
 function applyAccent(accent: string) {
   const value = accent.replace(/^#/, "");
   const hex = /^[0-9a-f]{6}$/i.test(value) ? value : "c97b3d";
-  const color = displayAccent(`#${hex}`, themeState.resolvedMode);
+  const mode = themeState.resolvedMode;
+  const color = displayAccent(`#${hex}`, mode);
+  const whiteBackground = mode === "dark" ? color : whiteAccent(accentRgb(color));
   root.style.setProperty("--copper-accent", color);
-  root.style.setProperty("--copper-accent-foreground", accentInk(color));
-  root.style.setProperty("--copper-accent-white-bg", whiteAccent(accentRgb(color)));
+  root.style.setProperty("--copper-accent-foreground", mode === "dark" ? "#ffffff" : accentInk(color));
+  if (mode === "dark") root.style.removeProperty("--copper-accent-white-bg");
+  else root.style.setProperty("--copper-accent-white-bg", whiteBackground);
 }
 
 /** 把当前状态渲染到 document。 */

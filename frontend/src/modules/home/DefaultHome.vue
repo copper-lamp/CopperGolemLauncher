@@ -343,7 +343,7 @@ watch(
 }
 
 .launch__play:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--copper-accent) 88%, #fff);
+  box-shadow: var(--copper-shadow-raised);
 }
 
 .launch__play:active:not(:disabled) {

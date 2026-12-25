@@ -569,7 +569,7 @@ onUnmounted(() => {
                 :class="{ 'world__title--marquee': titleOverflow }"
                 :style="{ '--wc-marquee': marqueeShift }"
               >
-                <span class="world__title-inner"><McText :text="entry.name" on-dark /></span>
+                <span class="world__title-inner"><McText :text="entry.name" inherit-color /></span>
               </span>
               <span class="world__source">
                 {{ entry.kind === "world" ? t("module.home.default.world") : t("module.home.default.server") }}
@@ -886,15 +886,14 @@ onUnmounted(() => {
   background: var(--copper-surface-3);
 }
 
-/* 只从底往上压一点点黑：底部 68%，到 55% 处完全透明。 */
+/* 底部操作区保持足够遮罩，亮图也能读清白字。 */
 .world__shade {
   position: absolute;
   inset: 0;
   background: linear-gradient(
     to top,
-    rgba(0, 0, 0, 0.68) 0%,
-    rgba(0, 0, 0, 0.42) 20%,
-    rgba(0, 0, 0, 0) 55%
+    var(--copper-image-scrim) 0 64px,
+    transparent max(128px, 55%)
   );
   pointer-events: none;
 }
@@ -912,7 +911,7 @@ onUnmounted(() => {
 
 .world__title {
   overflow: hidden;
-  color: var(--copper-accent-foreground);
+  color: var(--copper-image-foreground);
   font-size: 24px;
   font-weight: 800;
   line-height: 1.15;
@@ -939,7 +938,7 @@ onUnmounted(() => {
 
 .world__source {
   overflow: hidden;
-  color: color-mix(in srgb, var(--copper-accent-foreground) 76%, transparent);
+  color: var(--copper-image-foreground);
   font-size: var(--copper-font-size-xs);
   line-height: 1.4;
   text-overflow: ellipsis;
@@ -969,7 +968,7 @@ onUnmounted(() => {
   border: 0;
   border-radius: var(--copper-radius-full);
   background: rgba(0, 0, 0, 0.38);
-  color: var(--copper-accent-foreground);
+  color: var(--copper-image-foreground);
   cursor: pointer;
   backdrop-filter: blur(8px);
   transition:
@@ -1028,24 +1027,25 @@ onUnmounted(() => {
   padding: 0 var(--copper-space-4);
   border: 0;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
+  background: var(--copper-accent-white-bg);
+  color: var(--copper-accent-white-fg);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
   font-weight: 600;
   cursor: pointer;
   box-shadow: var(--copper-shadow-subtle);
   transition:
-    filter var(--copper-duration-fast) var(--copper-easing),
+    box-shadow var(--copper-duration-fast) var(--copper-easing),
     transform var(--copper-duration-fast) var(--copper-easing);
 }
 
 .world__play:hover:not(:disabled) {
-  filter: brightness(1.08);
+  box-shadow: var(--copper-shadow-raised);
   transform: translateY(-1px);
 }
 
 .world__play:active:not(:disabled) {
+  background-image: none;
   transform: translateY(0) scale(0.98);
 }
 
