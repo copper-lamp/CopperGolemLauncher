@@ -7,6 +7,17 @@ pub const SETTINGS_READ: &str = "settings.own.read";
 pub const SETTINGS_WRITE: &str = "settings.own.write";
 pub const NETWORK: &str = "net.http";
 pub const OBSERVE: &str = "events.observe";
+pub const NOTICE_SHOW: &str = "notifications.show";
+pub const NOTICE_CAPABILITY: &str = "notifications.show";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeKind { Info, Success, Error }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeRequest { pub message: String, pub kind: Option<NoticeKind> }
+
 pub const LOG_WRITE: &str = "logs.write";
 pub const LOG_CAPABILITY: &str = "logs.own.write";
 

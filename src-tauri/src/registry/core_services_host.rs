@@ -2,7 +2,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use copper_native_module_protocol::core_services::*;
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::{download_host::network_download_url, native_backend::NativeError, native_grants::require_capability};
 use crate::state::KernelContext;
@@ -93,6 +93,21 @@ impl Default for LogBudget {
 }
 
 impl LogBudget {
+    pub(super) fn notify(&mut self, app: &AppHandle, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
+        require_capability(caps, NOTICE_CAPABILITY)?;
+        let request: NoticeRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+        let message = request.message.trim();
+        if message.is_empty() || message.len() > 512 || message.chars().any(char::is_control) { return Err(invalid()); }
+        if self.window.elapsed() >= std::time::Duration::from_secs(60) { *self = Self::default(); }
+        if self.count >= 6 { return Err(NativeError::new("rate_limited", "Extension notification budget exhausted")); }
+        self.count += 1;
+        if app.get_webview_window("main").is_none() { return Err(failed()); }
+        app.emit_to("main", "sdk-extension-notice", serde_json::json!({
+            "source": owner, "message": message, "kind": request.kind.unwrap_or(NoticeKind::Info),
+        })).map_err(|_| failed())?;
+        Ok(Value::Null)
+    }
+
     pub(super) fn write(&mut self, owner: &str, caps: &[String], params: Value) -> Result<Value, NativeError> {
         require_capability(caps, LOG_CAPABILITY)?;
         let request: LogRequest = serde_json::from_value(params).map_err(|_| invalid())?;
@@ -121,6 +136,7 @@ fn describe(caps: &[String]) -> SdkDescription {
     let rows: &[(&str, bool, &[&str])] = &[
         (SDK_DESCRIBE, true, &[]),
         (LOG_WRITE, true, &[LOG_CAPABILITY]),
+        (NOTICE_SHOW, true, &[NOTICE_CAPABILITY]),
         (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),
         (NET_FETCH, true, &[NETWORK]), (POLL_EVENTS, true, &[OBSERVE]),
         (LOCALE_GET, true, &[LOCALE_READ]), (LOCALE_SET, true, &[LOCALE_WRITE]),
