@@ -6,13 +6,13 @@
 
 :root {
   /* 强调色（默认铜色；运行时由主题服务覆盖） */
-  --copper-accent: #b45f16;
-  --copper-accent-preview: #e08325;
+  --copper-accent: #e08325;
+  --copper-accent-preview: var(--copper-accent);
   --copper-accent-text: var(--copper-accent-preview);
-  --copper-accent-foreground: #ffffff;
+  --copper-accent-foreground: #241a06;
   --copper-on-accent: var(--copper-accent-foreground);
   --copper-accent-action-bg: var(--copper-accent);
-  --copper-accent-action-fg: #ffffff;
+  --copper-accent-action-fg: var(--copper-accent-foreground);
   --copper-accent-white-bg: var(--copper-accent-action-bg);
   --copper-accent-white-fg: var(--copper-accent-action-fg);
   --copper-image-foreground: #ffffff;
@@ -259,10 +259,7 @@
 }
 
 html[data-theme="light"] {
-  --copper-accent: #ad5814;
-  --copper-accent-preview: #e08325;
-  --copper-accent-text: var(--copper-accent);
-  --copper-accent-foreground: #ffffff;
+  --copper-accent-text: #95470c;
   --copper-bg: #f6f7f9;
   --copper-surface: #ffffff;
   --copper-surface-2: #eceff2;
