@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "instance.source.read";
 pub const LIST: &str = "instance.source.list";
+pub const GET: &str = "instances.get";
 pub const GET_SELECTED: &str = "instances.getSelected";
 pub const SELECT: &str = "instances.select";
 pub const SELECT_CAPABILITY: &str = "instances.selection.write";

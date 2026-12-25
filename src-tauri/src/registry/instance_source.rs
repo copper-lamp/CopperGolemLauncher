@@ -93,7 +93,7 @@ struct FileRecord {
     digest: FileDigest,
 }
 
-pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
+pub(crate) fn is_method(method: &str) -> bool { matches!(method, LIST | GET | GET_SELECTED | SELECT | GAME_LAUNCH | GAME_STATUS | GAME_STOP | WORLDS_LIST | WORLDS_EXPORT | CONTENT_LIST | RECORDS_DESCRIBE | RECORDS_READ | RECORDS_PATCH | LOCATION_PATH | LOCATION_RESOLVE | LOCATION_LIST | LOCATION_BROWSE | SCAN | SNAPSHOT | READ) }
 
 impl SessionSources {
     pub(crate) async fn dispatch(self: Arc<Self>, app: AppHandle, caps: &[String], method: &str, params: Value) -> Result<Value, NativeError> {
@@ -146,6 +146,12 @@ impl SessionSources {
                     let _: ListRequest = decode(params)?;
                     let instances = managed_instances(&state.versions_root())?.into_values().map(|x| x.info).collect();
                     encode(ListResponse { instances })
+                }
+                GET => {
+                    let request: InstanceRef = decode(params)?;
+                    if !valid_id(&request.instance_id) { return Err(arguments()); }
+                    let instance = managed_instance_for_publish(&state.versions_root(), &request.instance_id, Instant::now() + Duration::from_secs(3))?;
+                    encode(instance.info)
                 }
                 GET_SELECTED => {
                     let _: ListRequest = decode(params)?;
