@@ -1,4 +1,16 @@
 //! Typed module-to-host calls, independent of the desktop or Android transport.
+//!
+//! ```rust
+//! use copper_native_module_protocol::{client::DESCRIBE_SDK, core_services::PollEventsRequest};
+//! let request = DESCRIBE_SDK.request("session", "describe-1", &PollEventsRequest {}).unwrap();
+//! # let _ = request;
+//! ```
+//!
+//! Write the request with `crate::write_frame` on desktop, or pass a frame
+//! from `crate::encode_frame` to the Android host callback. Route the eventual
+//! `HostResponse` to `DESCRIBE_SDK.response(session, id, frame)`. Never wait
+//! for the response inside the Android callback. Release pending IDs on
+//! timeout, cancellation, and shutdown.
 use crate::{core_services as c, downloads as d, instance_source as i, providers as p, Outcome, WireMessage};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -67,3 +79,25 @@ pub const LAUNCH_GAME: Method<i::LaunchInstanceRequest, i::LaunchInstanceRespons
 pub const READ_INSTANCE_FIELDS: Method<i::InstanceRef, i::InstanceFields> = Method::new(i::RECORDS_READ);
 pub const PATCH_INSTANCE_FIELDS: Method<i::InstanceFieldsPatch, i::InstanceFields> = Method::new(i::RECORDS_PATCH);
 pub const CALL_PROVIDER: Method<p::CallRequest, Value> = Method::new(p::CALL);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn describe_round_trip_checks_session_and_request_id() {
+        let request = DESCRIBE_SDK.request("session-a", "request-1", &c::PollEventsRequest {}).unwrap();
+        assert_eq!(request, WireMessage::HostRequest {
+            session: "session-a".into(), id: "request-1".into(), method: "sdk.describe".into(), params: json!({}),
+        });
+        let response = WireMessage::HostResponse {
+            session: "session-a".into(), id: "request-1".into(), outcome: Outcome::Ok {
+                value: json!({"ipcVersion": 1, "platform": "android", "locationPathKinds": ["instance"], "methods": []}),
+            },
+        };
+        assert!(matches!(DESCRIBE_SDK.response("session-b", "request-1", response.clone()), Err(CallError::UnexpectedResponse)));
+        assert!(matches!(DESCRIBE_SDK.response("session-a", "request-2", response.clone()), Err(CallError::UnexpectedResponse)));
+        assert_eq!(DESCRIBE_SDK.response("session-a", "request-1", response).unwrap().platform, "android");
+    }
+}
