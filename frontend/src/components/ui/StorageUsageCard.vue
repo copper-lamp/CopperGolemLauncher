@@ -295,7 +295,7 @@ h2{margin:0;font-size:var(--copper-font-size-md);font-weight:600}
 .usage-card__name>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--copper-text)}
 .usage-card__name small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--copper-font-size-xs);color:var(--copper-text-secondary);opacity:.82}
 .usage-card__group li.is-pending .usage-card__name>span{color:var(--copper-text-secondary)}
-.usage-card__value{font-variant-numeric:tabular-nums;font-weight:550}
+.usage-card__value{font-family:var(--copper-font-data);font-variant-numeric:tabular-nums;font-weight:var(--copper-weight-semibold)}
 .usage-card__percent{font-size:var(--copper-font-size-xs);color:var(--copper-text-secondary);font-variant-numeric:tabular-nums;text-align:right;min-width:44px}
 .usage-card__placeholder{justify-self:end;display:block;width:56px;height:8px;border-radius:var(--copper-radius-full);background:var(--copper-surface-3)}
 .usage-card__empty{color:var(--copper-text-secondary);font-size:var(--copper-font-size-sm)}

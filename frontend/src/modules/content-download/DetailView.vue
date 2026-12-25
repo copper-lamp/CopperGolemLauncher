@@ -1289,9 +1289,11 @@ onUnmounted(() => {
 }
 
 .cd-info__name {
-  font-size: var(--copper-font-size-xl);
-  font-weight: 700;
-  line-height: 1.25;
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-page-title);
+  font-weight: var(--copper-weight-bold);
+  line-height: var(--copper-leading-tight);
+  overflow-wrap: anywhere;
 }
 
 .cd-info__desc {
@@ -2222,10 +2224,12 @@ html[data-form-factor="mobile"] .cd-detail-page {
 }
 
 .cd-doc {
-  max-width: 78ch;
+  max-width: min(70ch, 38em);
   color: var(--copper-text);
-  font-size: 14px;
-  line-height: 1.75;
+  font-family: var(--copper-font-reading);
+  font-size: var(--copper-type-reading);
+  line-height: var(--copper-leading-reading);
+  overflow-wrap: anywhere;
 }
 
 .cd-doc :where(p, ul, ol, blockquote, table, pre, figure) {
@@ -2240,10 +2244,10 @@ html[data-form-factor="mobile"] .cd-detail-page {
   scroll-margin-top: 96px;
 }
 
-.cd-doc h1 { font-size: 24px; }
-.cd-doc h2 { font-size: 20px; }
-.cd-doc h3 { font-size: 16px; }
-.cd-doc h4 { font-size: 14px; }
+.cd-doc h1 { font-size: var(--copper-type-display); }
+.cd-doc h2 { font-size: var(--copper-type-page-title); }
+.cd-doc h3 { font-size: var(--copper-type-section-title); }
+.cd-doc h4 { font-size: var(--copper-type-card-title); }
 
 .cd-doc a {
   color: var(--copper-accent);

@@ -19,7 +19,7 @@ body,
 
 html {
   font-family: var(--copper-font-family);
-  font-size: var(--copper-font-size-md);
+  font-size: 100%;
   color: var(--copper-text);
   background-color: var(--copper-bg);
   -webkit-font-smoothing: antialiased;
@@ -33,7 +33,12 @@ html {
 }
 
 body {
-  line-height: 1.5;
+  font-size: var(--copper-type-body);
+  line-height: var(--copper-leading-body);
+}
+
+code, kbd, samp, pre {
+  font-family: var(--copper-font-mono);
 }
 
 /* 应用区域默认透明以显示无边框窗口圆角 */
@@ -45,7 +50,7 @@ body {
   height: 100%;
   display: flex;
   background: var(--copper-bg);
-  border-radius: 8px;
+  border-radius: var(--copper-radius-window);
   overflow: hidden;
 }
 
@@ -169,11 +174,11 @@ html :is(button, a, [role="button"], [role="tab"], [role="option"], summary):act
   background-image: linear-gradient(var(--copper-press), var(--copper-press));
 }
 
-/* 键盘聚焦环：浏览器默认环是蓝色，与主题无关，统一收敛到强调色。
+/* 键盘聚焦环：使用经明暗表面对比度校验的独立主题色。
  * 触屏点按不会触发 `:focus-visible`，所以它只在键盘 / 辅助设备下出现。 */
 :focus-visible {
-  outline: 2px solid var(--copper-accent);
-  outline-offset: 2px;
+  outline: var(--copper-focus-width) solid var(--copper-focus-ring);
+  outline-offset: var(--copper-focus-offset);
 }
 
 /* 视图切换统一由 visual.css 的页面动画时长与果冻曲线控制。 */

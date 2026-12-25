@@ -7,7 +7,7 @@
 :root {
   /* 强调色（默认铜色；运行时由主题服务覆盖） */
   --copper-accent: #c97b3d;
-  --copper-accent-foreground: #ffffff;
+  --copper-accent-foreground: #000000;
 
   /* 语义色（深色） */
   --copper-success: #3fb950;
@@ -19,7 +19,8 @@
      刻意不随主题强调色变化：更新是**产品级动作**，必须与普通交互控件在视觉上
      区分开，且在两种主题下都保持同一个识别色。 */
   --copper-update-blue: #002fa7;
-  --copper-update-blue-hover: #0a3fc7;
+  --copper-update-blue-hover: #1646bc;
+  --copper-update-foreground: #ffffff;
 
   /* 中性灰阶（深色）：主页面 --copper-bg 最深，surface 逐级提亮一档 */
   --copper-bg: #0d1117;
@@ -80,6 +81,17 @@
   --copper-radius-lg: 14px;
   --copper-radius-full: 999px;
 
+  --copper-radius-card: 16px;
+  --copper-radius-control: var(--copper-radius-card);
+  --radius-card: var(--copper-radius-card);
+  --radius-control: var(--copper-radius-control);
+  --copper-shadow-card: 0 8px 30px rgb(0 0 0 / .22),0 2px 8px rgb(0 0 0 / .12);
+  --shadow-card: var(--copper-shadow-card);
+  --copper-radius-window: 8px;
+  --copper-focus-ring: #f4a965;
+  --copper-focus-width: 2px;
+  --copper-focus-offset: 2px;
+
   /* 间距步进 */
   --copper-space-1: 4px;
   --copper-space-2: 8px;
@@ -121,101 +133,120 @@
   --copper-safe-right: env(safe-area-inset-right, 0px);
   --copper-android-safe-compensation: 20px;
 
-  /* 字体 */
-  --copper-font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei",
-    system-ui, -apple-system, sans-serif;
-  --copper-font-size-xs: 11px;
-  --copper-font-size-sm: 12px;
-  --copper-font-size-md: 13px;
-  --copper-font-size-lg: 15px;
-  --copper-font-size-xl: 18px;
+  /* 前景材质：默认实色；只有背景已可用且支持背板模糊时才启用半透明。 */
+  --copper-material-card-solid: var(--copper-surface);
+  --copper-material-card-tint: rgb(22 27 34 / 94%);
+  --copper-material-card-blur: 12px;
+  --copper-material-popover-solid: var(--copper-surface);
+  --copper-material-popover-tint: rgb(22 27 34 / 97%);
+  --copper-material-popover-blur: 18px;
 
-  /* 动效 */
+  /* 字体：使用平台已安装字族，不下载字体。角色代表用途，不绑定某一页面。 */
+  --copper-font-ui: "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --copper-font-display: Bahnschrift, "Avenir Next", "Roboto Condensed", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --copper-font-reading: Georgia, "Noto Serif", "Songti SC", SimSun, "Noto Serif CJK SC", serif;
+  --copper-font-data: var(--copper-font-ui);
+  --copper-font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", "Roboto Mono", "Noto Sans Mono", monospace;
+
+  /* 等比阶梯：1rem × 1.125^n。用预计算比率兼容旧 WebView，保留系统根字号。 */
+  --copper-type-step-neg-2: 0.790123rem;
+  --copper-type-step-neg-1: 0.888889rem;
+  --copper-type-step-0: 1rem;
+  --copper-type-step-1: 1.125rem;
+  --copper-type-step-2: 1.265625rem;
+  --copper-type-step-3: 1.423828rem;
+  --copper-type-step-4: 1.601807rem;
+  --copper-type-step-5: 1.802032rem;
+  --copper-type-caption: var(--copper-type-step-neg-2);
+  --copper-type-label: var(--copper-type-step-neg-1);
+  --copper-type-body: var(--copper-type-step-0);
+  --copper-type-control: var(--copper-type-step-0);
+  --copper-type-reading: var(--copper-type-step-1);
+  --copper-type-card-title: var(--copper-type-step-1);
+  --copper-type-section-title: var(--copper-type-step-2);
+  --copper-type-page-title: var(--copper-type-step-3);
+  --copper-type-display: var(--copper-type-step-5);
+  --copper-type-code: var(--copper-type-step-neg-1);
+  --copper-weight-regular: 400;
+  --copper-weight-medium: 500;
+  --copper-weight-semibold: 600;
+  --copper-weight-bold: 700;
+  --copper-leading-tight: 1.25;
+  --copper-leading-control: 1.35;
+  --copper-leading-body: 1.5;
+  --copper-leading-reading: 1.65;
+
+  /* 旧变量名保留；新组件直接使用语义角色。 */
+  --copper-font-family: var(--copper-font-ui);
+  --copper-font-size-xs: var(--copper-type-caption);
+  --copper-font-size-sm: var(--copper-type-label);
+  --copper-font-size-md: var(--copper-type-body);
+  --copper-font-size-lg: var(--copper-type-card-title);
+  --copper-font-size-xl: var(--copper-type-section-title);
+
+  /* 动效：保留设置写入的时长名称，附加统一退出缓动。 */
   --copper-duration-fast: 120ms;
   --copper-duration: 200ms;
   --copper-easing: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --copper-easing-exit: cubic-bezier(0.42, 0, 1, 1);
+  --copper-easing-jelly: cubic-bezier(.22,1.28,.42,1);
+  --copper-motion-component-enter: 180ms;
+  --copper-motion-component-exit: 120ms;
+  --copper-motion-component-press: 80ms;
+  --copper-motion-page-enter: 220ms;
+  --copper-motion-page-exit: 140ms;
+  --copper-motion-loading-enter: 160ms;
+  --copper-motion-loading-exit: 120ms;
 
-  /* 徽标配色（全站唯一一组，两个主题共用）。
-   *
-   * 方案：**高饱和深底 + 同色相淡亮字**，胶囊形、扁平无描边无阴影。
-   *
-   * 为什么不是纯白字：纯白字 + 对比度 ≥ 4.5:1 会把底色明度锁死在 L≈0.18，
-   * 12 个色调只能落进一整片暗绿/暗蓝/土黄之间，鲜艳度无从谈起（这正是上一版
-   * 「低纯度实色底」方案的实际观感）。改为「同色相淡亮字」后，字有富余的明度
-   * 空间去保留色相（不再是死白），省下的对比度预算全部让给底色，鲜艳度由此而来。
-   *
-   * 选值由脚本逐组求解并校验，标准：
-   * - 底色 HSL 饱和度 0.78（高纯度，鲜艳）；明度取**仍能满足 4.5:1 的最大值**；
-   * - 文字 HSL 饱和度 0.55 / 明度 0.89（淡色相亮字）；
-   * - 12 组实测对比度 4.50 ~ 6.51，全部 ≥ 4.5:1（WCAG AA）。改色请重跑校验，
-   *   不要凭肉眼估。
-   *
-   * 色相在 H 环上**跨维度错开**是关键约束：一条内容会同时显示「类型 + 来源」两枚
-   * 徽标，一个版本会同时显示「发布类型 + LeviLamina + 已下载」三枚，撞色即失去
-   * 区分意义。三个维度的色相区间分别是：发布 352~162、类型 190~296、来源 88~338。
-   *
-   * 两个主题共用同一组值：实心色块不是表面色，跟着主题变浅变深只会在深色主题下
-   * 变成一块发灰的补丁。
-   *
-   * 业务组件统一走 `--copper-badge-<tone>`（底）与 `--copper-badge-<tone>-fg`（字），
-   * 禁止写颜色字面量。 */
-  --copper-badge-release: #0f7959;
-  --copper-badge-release-fg: #d4f2e9;
-  --copper-badge-beta: #896a0b;
-  --copper-badge-beta-fg: #f6f2e4;
-  --copper-badge-alpha: #bd172e;
-  --copper-badge-alpha-fg: #f2d4d8;
-  /* 游戏清单里的「测试版」与内容侧的 alpha 同色：两者语义一致（都不是稳定版）。 */
-  --copper-badge-preview: #bd172e;
-  --copper-badge-preview-fg: #f2d4d8;
-
-  --copper-badge-ll-mod: #a64a15;
-  --copper-badge-ll-mod-fg: #f2dfd4;
-  --copper-badge-downloaded: #1861c1;
-  --copper-badge-downloaded-fg: #d4e1f2;
-
-  /* 内容类型（内容下载模块）。刻意与发布渠道错开色相：同一条内容会同时显示
-   * 「行为包 + LIP + 正式版」三枚徽标，三个维度撞成同一个颜色就失去区分意义。 */
-  --copper-badge-behavior-pack: #107285;
-  --copper-badge-behavior-pack-fg: #d4edf2;
-  --copper-badge-texture-pack: #1931cc;
-  --copper-badge-texture-pack-fg: #d4d8f2;
-  --copper-badge-shader: #a816b2;
-  --copper-badge-shader-fg: #f0d4f2;
-
-  /* 来源。CurseForge 刻意给柠檬绿而非中性灰：灰色徽标在一屏彩色标签里就是一块
-   * 脏斑，而且「不用灰色」是明确要求。 */
-  --copper-badge-source-curseforge: #47780f;
-  --copper-badge-source-curseforge-fg: #e4f2d4;
-  --copper-badge-source-lip: #bc1754;
-  --copper-badge-source-lip-fg: #f2d4df;
-  --copper-badge-source-lla: #0f7b25;
-  --copper-badge-source-lla-fg: #d4f2da;
-  --copper-badge-pack: #8a5a1e;
-  --copper-badge-pack-fg: #fbf1e6;
-  --copper-badge-source-bedrockmod: #2f5aa8;
-  --copper-badge-source-bedrockmod-fg: #e6eefb;
+  /* 徽标底色与前景色按主题成对声明。 */
+  --copper-badge-release: #173d33;
+  --copper-badge-release-fg: #9fe5c8;
+  --copper-badge-beta: #41371c;
+  --copper-badge-beta-fg: #ecd184;
+  --copper-badge-alpha: #46252e;
+  --copper-badge-alpha-fg: #f6b0c0;
+  --copper-badge-preview: #3f2945;
+  --copper-badge-preview-fg: #e0b9ec;
+  --copper-badge-ll-mod: #442e20;
+  --copper-badge-ll-mod-fg: #f2c097;
+  --copper-badge-downloaded: #203651;
+  --copper-badge-downloaded-fg: #a9cfff;
+  --copper-badge-behavior-pack: #183c43;
+  --copper-badge-behavior-pack-fg: #91dce9;
+  --copper-badge-texture-pack: #2b3052;
+  --copper-badge-texture-pack-fg: #bdc6ff;
+  --copper-badge-shader: #422747;
+  --copper-badge-shader-fg: #e8b4ed;
+  --copper-badge-source-curseforge: #303c1e;
+  --copper-badge-source-curseforge-fg: #c5e594;
+  --copper-badge-source-lip: #44273a;
+  --copper-badge-source-lip-fg: #f1b0d2;
+  --copper-badge-source-lla: #203c2b;
+  --copper-badge-source-lla-fg: #a2dfb5;
   --copper-badge-pack: #7a4a12;
   --copper-badge-pack-fg: #f4e3d2;
   --copper-badge-source-bedrockmod: #2a4d8f;
   --copper-badge-source-bedrockmod-fg: #d7e2f5;
-
-  /* 通用状态（模块管理、设置等）。neutral 也不再是灰：靛紫、低饱和，
-   * 既不抢眼又不读成一块脏斑。 */
-  --copper-badge-success: #0f7959;
-  --copper-badge-success-fg: #d4f2e9;
-  --copper-badge-warning: #896a0b;
-  --copper-badge-warning-fg: #f6f2e4;
-  --copper-badge-danger: #bd172e;
-  --copper-badge-danger-fg: #f2d4d8;
-  --copper-badge-accent: #a64a15;
-  --copper-badge-accent-fg: #f2dfd4;
-  --copper-badge-neutral: #6837be;
-  --copper-badge-neutral-fg: #e5def2;
+  --copper-badge-success: #173d33;
+  --copper-badge-success-fg: #9fe5c8;
+  --copper-badge-warning: #41371c;
+  --copper-badge-warning-fg: #ecd184;
+  --copper-badge-danger: #46252e;
+  --copper-badge-danger-fg: #f6b0c0;
+  --copper-badge-accent: #442e20;
+  --copper-badge-accent-fg: #f2c097;
+  --copper-badge-neutral: #303044;
+  --copper-badge-neutral-fg: #ccc6ed;
 
   /* 实心色块上的通用前景色。仅供没有专属 `-fg` 令牌的场景回退；
    * 徽标一律走自己的 `-fg`，否则同色相淡色字的质感就丢了。 */
   --copper-on-solid: #ffffff;
+}
+
+@media (max-width: 40em), (max-height: 30em) {
+  :root {
+    --copper-type-display: var(--copper-type-step-4);
+  }
 }
 
 html[data-theme="light"] {
@@ -259,5 +290,44 @@ html[data-theme="light"] {
   --copper-success: #1a7f37;
   --copper-warning: #9a6700;
   --copper-danger: #d1242f;
---copper-info: #0969da;
+  --copper-info: #0969da;
+  --copper-focus-ring: #8a4318;
+  --copper-material-card-tint: rgb(255 255 255 / 94%);
+  --copper-material-popover-tint: rgb(255 255 255 / 97%);
+
+  --copper-shadow-card: 0 8px 30px rgb(45 53 65 / .09),0 2px 8px rgb(45 53 65 / .05);
+  --copper-badge-release: #e1f3eb;
+  --copper-badge-release-fg: #22664c;
+  --copper-badge-beta: #f7efd4;
+  --copper-badge-beta-fg: #795d12;
+  --copper-badge-alpha: #f9e6eb;
+  --copper-badge-alpha-fg: #9d354d;
+  --copper-badge-preview: #f1e7f5;
+  --copper-badge-preview-fg: #7f428f;
+  --copper-badge-ll-mod: #f8eadf;
+  --copper-badge-ll-mod-fg: #8e4c20;
+  --copper-badge-downloaded: #e4eefb;
+  --copper-badge-downloaded-fg: #2c60a3;
+  --copper-badge-behavior-pack: #dff1f4;
+  --copper-badge-behavior-pack-fg: #226774;
+  --copper-badge-texture-pack: #e9ecfc;
+  --copper-badge-texture-pack-fg: #46569e;
+  --copper-badge-shader: #f4e5f6;
+  --copper-badge-shader-fg: #8c4096;
+  --copper-badge-source-curseforge: #edf3dc;
+  --copper-badge-source-curseforge-fg: #566f25;
+  --copper-badge-source-lip: #f8e4ef;
+  --copper-badge-source-lip-fg: #973c70;
+  --copper-badge-source-lla: #e3f2e7;
+  --copper-badge-source-lla-fg: #356e46;
+  --copper-badge-success: #e1f3eb;
+  --copper-badge-success-fg: #22664c;
+  --copper-badge-warning: #f7efd4;
+  --copper-badge-warning-fg: #795d12;
+  --copper-badge-danger: #f9e6eb;
+  --copper-badge-danger-fg: #9d354d;
+  --copper-badge-accent: #f8eadf;
+  --copper-badge-accent-fg: #8e4c20;
+  --copper-badge-neutral: #eeebf7;
+  --copper-badge-neutral-fg: #635385;
 }

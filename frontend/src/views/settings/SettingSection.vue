@@ -16,7 +16,7 @@ withDefaults(
 <template>
   <section class="setting-section">
     <h2 v-if="titleKey" class="setting-section__title">{{ t(titleKey) }}</h2>
-    <div class="setting-section__card">
+    <div class="setting-section__card co-material-card">
       <slot />
     </div>
   </section>
@@ -28,19 +28,16 @@ withDefaults(
 }
 
 .setting-section__title {
-  font-size: var(--copper-font-size-sm);
-  font-weight: 600;
-  color: var(--copper-text-secondary);
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-section-title);
+  font-weight: var(--copper-weight-semibold);
+  line-height: var(--copper-leading-tight);
+  color: var(--copper-text);
   margin-bottom: var(--copper-space-2);
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  overflow-wrap: anywhere;
 }
 
 .setting-section__card {
   padding: var(--copper-space-1) var(--copper-space-4);
-  background: var(--copper-surface);
-  border: 0;
-  border-radius: var(--copper-radius-card);
-  box-shadow: var(--copper-shadow-card);
 }
 </style>

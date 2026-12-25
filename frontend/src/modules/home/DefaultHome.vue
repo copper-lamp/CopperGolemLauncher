@@ -429,8 +429,11 @@ watch(
 }
 
 .list__title {
-  font-size: var(--copper-font-size-lg);
-  font-weight: 600;
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-section-title);
+  font-weight: var(--copper-weight-semibold);
+  line-height: var(--copper-leading-tight);
+  overflow-wrap: anywhere;
 }
 
 .list__hint {
