@@ -155,7 +155,7 @@ fn describe(caps: &[String]) -> SdkDescription {
         (i::LIST, true, &[i::CAPABILITY]), (i::GET, true, &[i::CAPABILITY]),
         (i::GET_SELECTED, true, &[i::CAPABILITY]),
         (i::SELECT, true, &[i::SELECT_CAPABILITY]), (i::GAME_LAUNCH, game, &[i::GAME_LAUNCH_CAPABILITY]),
-        (i::GAME_STATUS, windows, &[i::GAME_STATUS]), (i::GAME_STOP, windows, &[i::GAME_STOP]),
+        (i::GAME_STATUS, game, &[i::GAME_STATUS]), (i::GAME_STOP, windows, &[i::GAME_STOP]),
         (i::WORLDS_LIST, true, &[i::CAPABILITY]), (i::WORLDS_EXPORT, !cfg!(target_os = "ios"), &[i::WORLDS_EXPORT]),
         (d::RESTORE_BACKUP, cfg!(target_os = "android"), &[d::RESTORE_BACKUP]),
         (i::BACKUP_EXPORT, cfg!(target_os = "android"), &[i::BACKUP_EXPORT]),

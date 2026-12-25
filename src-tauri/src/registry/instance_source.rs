@@ -216,6 +216,17 @@ impl SessionSources {
                     encode(LaunchInstanceResponse { instance_id: request.instance_id, accepted: true })
                 }
                 GAME_STATUS | GAME_STOP => {
+                    #[cfg(target_os = "android")]
+                    if method == GAME_STATUS {
+                        let request: InstanceRef = decode(params)?;
+                        let (instance, name) = instance_action_target(&state, &request.instance_id)?;
+                        if instance.meta.android.is_none() {
+                            return Err(err("platform_unsupported", "Game status requires an Android instance"));
+                        }
+                        let running = crate::platform::android::game_session_running(state.paths().android_bridge_dir(), &name)
+                            .map_err(|_| err("host_failure", "Could not query game status"))?;
+                        return encode(GameStatusResponse { running });
+                    }
                     if !cfg!(target_os = "windows") {
                         return Err(err("platform_unsupported", "Game process controls are not available on this platform"));
                     }
