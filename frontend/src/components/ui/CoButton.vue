@@ -10,7 +10,7 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
 .co-btn:active:not(:disabled) { transform:scale(.97); }
 .co-btn:disabled { opacity:.5;cursor:not-allowed; }
 .co-btn--primary { background:var(--copper-accent);color:var(--copper-accent-foreground); }
-.co-btn--primary:hover:not(:disabled) { filter:brightness(1.06); }
+.co-btn--primary:hover:not(:disabled) { box-shadow:var(--copper-shadow-card); }
 .co-btn--secondary { background:var(--copper-surface-2);color:var(--copper-text); }
 .co-btn--secondary:hover:not(:disabled) { background:var(--copper-surface-3); }
 .co-btn--ghost { background:transparent;color:var(--copper-text-secondary);box-shadow:none; }

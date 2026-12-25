@@ -360,7 +360,7 @@ function pickAccent(event: Event): void {
 }
 
 .accent__custom {
-  color: #ffffff;
+  color: var(--copper-accent-foreground);
   background: var(--copper-accent);
 }
 

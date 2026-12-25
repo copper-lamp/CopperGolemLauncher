@@ -1811,7 +1811,7 @@ onUnmounted(() => {
 .cd-btn--primary {
   border-color: var(--copper-accent);
   background: var(--copper-accent);
-  color: var(--copper-on-accent, #fff);
+  color: var(--copper-accent-foreground);
 }
 
 .cd-btn--primary:hover {
@@ -1930,7 +1930,7 @@ onUnmounted(() => {
 .cd-modal__btn--primary {
   border-color: var(--copper-accent);
   background: var(--copper-accent);
-  color: var(--copper-on-accent, #fff);
+  color: var(--copper-accent-foreground);
 }
 
 .cd-modal__btn--primary:hover:not(:disabled) {

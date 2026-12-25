@@ -596,8 +596,8 @@ function occurrenceLabel(day: DayKey): string {
 }
 textarea.calendar__input { resize: vertical; }
 .calendar__form-actions { display: flex; justify-content: flex-end; }
-.calendar__save { background: var(--copper-accent); color: var(--copper-surface); }
-.calendar__save:hover, .calendar__save:focus-visible { background: var(--copper-accent); color: var(--copper-surface); filter: brightness(.92); }
+.calendar__save { background: var(--copper-accent); color: var(--copper-accent-foreground); }
+.calendar__save:hover, .calendar__save:focus-visible { background: var(--copper-accent); color: var(--copper-accent-foreground); box-shadow: var(--copper-shadow-raised); }
 .calendar__validation { margin: 0; color: var(--copper-danger); font-size: 12px; }
 .calendar-month-enter-active, .calendar-caption-enter-active, .calendar-sheet-enter-active {
   transition: transform var(--copper-motion-component-enter) var(--copper-easing), opacity var(--copper-motion-component-enter) var(--copper-easing);
