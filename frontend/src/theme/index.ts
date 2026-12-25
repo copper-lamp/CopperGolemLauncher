@@ -19,7 +19,7 @@ export type { ThemeMode } from "../api/theme";
 const root = document.documentElement;
 
 const palettes = {
-  "#c97b3d": { name: "orange", light: "#ad532e", preview: "#efa17c", dark: "#b55932", ink: "#ffffff" },
+  "#c97b3d": { name: "orange", light: "#ad5814", preview: "#e08325", dark: "#b45f16", ink: "#ffffff", lightPreview: "#e08325" },
   "#d9a441": { name: "gold", light: "#ffbd23", preview: "#ffdc66", dark: "#ffc941", ink: "#241a06", lightText: "#6c4800" },
   "#c2554f": { name: "red", light: "#bf243a", preview: "#ff7584", dark: "#c32f43", ink: "#ffffff" },
   "#b8557f": { name: "pink", light: "#cb1476", preview: "#ff78cb", dark: "#c92379", ink: "#ffffff" },
@@ -138,8 +138,8 @@ function applyAccent(accent: string) {
   const palette = accentPreset(base);
   const color = displayAccent(base, mode);
   const ink = palette?.ink ?? (mode === "dark" ? "#ffffff" : accentInk(color));
-  const preview = mode === "dark" ? palette?.preview ?? color : color;
-  const text = mode === "light" && palette && "lightText" in palette ? palette.lightText : preview;
+  const preview = mode === "dark" ? palette?.preview ?? color : palette && "lightPreview" in palette ? palette.lightPreview : color;
+  const text = mode === "light" ? palette && "lightText" in palette ? palette.lightText : color : preview;
   root.style.setProperty("--copper-accent", color);
   root.style.setProperty("--copper-accent-foreground", ink);
   root.style.setProperty("--copper-accent-preview", preview);

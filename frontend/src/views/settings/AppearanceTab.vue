@@ -115,7 +115,7 @@ function pickAccent(event: Event): void {
           :key="color.value"
           type="button"
           class="accent__swatch"
-          :style="{ '--swatch-color': themeState.resolvedMode === 'dark' ? color.preview : color.light }"
+          :style="{ '--swatch-color': themeState.resolvedMode === 'dark' ? color.preview : 'lightPreview' in color ? color.lightPreview : color.light }"
           :aria-pressed="normalize(themeState.accent) === color.value"
           @click="applyAccent(color.value)"
         >
