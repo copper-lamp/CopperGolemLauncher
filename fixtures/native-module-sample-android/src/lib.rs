@@ -25,7 +25,9 @@
 //! ```
 
 use copper_native_module_protocol::{
-    encode_frame,
+    client::{CallError, DESCRIBE_SDK},
+    core_services::PollEventsRequest,
+    decode_len, decode_payload, encode_frame,
     inprocess::{EntryV1, HostV1, ModuleV1, ABI_VERSION, ENTRY_SYMBOL},
     Outcome, WireMessage, IPC_VERSION,
 };
@@ -39,7 +41,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Mutex,
     },
     thread,
@@ -114,6 +116,8 @@ struct Session {
     session: String,
     data_dir: PathBuf,
     delays: Delays,
+    next_host_id: AtomicU64,
+    pending_describe: Mutex<HashMap<String, String>>,
     closed: AtomicBool,
 }
 
@@ -164,9 +168,32 @@ impl Session {
         Ok(())
     }
 
+    fn describe_host(&self, id: &str, params: Value) -> Result<(), Outcome> {
+        let request: PollEventsRequest = serde_json::from_value(params)
+            .map_err(|_| failure("sample_invalid_params", "Expected an empty object"))?;
+        let seq = self.next_host_id.fetch_add(1, Ordering::Relaxed);
+        let host_id = format!("{:08x}-0000-4000-8000-{:012x}", seq >> 48, seq & 0xffff_ffff_ffff);
+        let frame = DESCRIBE_SDK.request(&self.session, &host_id, &request)
+            .map_err(|_| failure("sample_host_failed", "Could not encode capability query"))?;
+        {
+            let mut pending = self.pending_describe.lock().map_err(|_| failure("sample_busy", "Sample state is poisoned"))?;
+            if pending.len() >= copper_native_module_protocol::MAX_IN_FLIGHT {
+                return Err(failure("sample_busy", "Too many pending capability queries"));
+            }
+            pending.insert(host_id.clone(), id.to_owned());
+        }
+        if self.send(&frame) { return Ok(()); }
+        if let Ok(mut pending) = self.pending_describe.lock() { pending.remove(&host_id); }
+        Err(failure("sample_host_failed", "Could not send capability query"))
+    }
+
     fn handle_request(self: &Arc<Self>, id: String, method: String, params: Value) {
         let outcome = match method.as_str() {
             "sample.echo" => success(params),
+            "sample.sdk.describe" => match self.describe_host(&id, params) {
+                Ok(()) => return,
+                Err(error) => error,
+            },
             "sample.data.write" => match params.get("note").and_then(Value::as_str) {
                 Some(note) if note.len() <= MAX_NOTE_BYTES => match write_note(&self.data_dir, &id, note) {
                     Ok(()) => success(json!({ "stored": true })),
@@ -201,7 +228,9 @@ impl Session {
     }
 
     fn handle_frame(self: &Arc<Self>, frame: &[u8]) -> bool {
-        let Ok(message) = copper_native_module_protocol::decode_payload(frame) else { return false };
+        let Some(prefix) = frame.first_chunk::<4>() else { return false; };
+        if decode_len(*prefix).ok() != Some(frame.len() - 4) { return false; }
+        let Ok(message) = decode_payload(&frame[4..]) else { return false; };
         match message {
             WireMessage::Hello { version, module_id, session } => {
                 if version != IPC_VERSION || module_id != MODULE_ID || session.is_empty() {
@@ -213,7 +242,28 @@ impl Session {
                 self.handle_request(id, method, params);
                 true
             }
+            reply @ WireMessage::HostResponse { .. } => {
+                let WireMessage::HostResponse { session, id, .. } = &reply else { unreachable!() };
+                if session != &self.session { return false; }
+                let host_id = id.clone();
+                let outer_id = self.pending_describe.lock().ok().and_then(|mut pending| pending.remove(&host_id));
+                if let Some(outer_id) = outer_id {
+                    let outcome = match DESCRIBE_SDK.response(&self.session, &host_id, reply) {
+                        Ok(description) => match serde_json::to_value(description) {
+                            Ok(value) => success(value),
+                            Err(_) => failure("sample_host_failed", "Could not encode capability description"),
+                        },
+                        Err(CallError::Host { code, message }) => Outcome::Error { code, message },
+                        Err(_) => failure("sample_host_failed", "Invalid capability reply"),
+                    };
+                    self.respond(outer_id, outcome);
+                }
+                true
+            }
             WireMessage::Cancel { session, id } if session == self.session => {
+                if let Ok(mut pending) = self.pending_describe.lock() {
+                    pending.retain(|_, caller| caller != &id);
+                }
                 // Dropping the sender wakes only this request's delay thread.
                 if let Ok(mut pending) = self.delays.lock() {
                     pending.remove(&id);
@@ -284,6 +334,8 @@ unsafe extern "C" fn entry(host: *const HostV1, out: *mut ModuleV1) -> c_int {
             session: session_id,
             data_dir,
             delays: Delays::default(),
+            next_host_id: AtomicU64::new(1),
+            pending_describe: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
         // One strong reference belongs to the host handle; delay threads keep

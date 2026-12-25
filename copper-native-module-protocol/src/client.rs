@@ -2,7 +2,7 @@
 //!
 //! ```rust
 //! use copper_native_module_protocol::{client::DESCRIBE_SDK, core_services::PollEventsRequest};
-//! let request = DESCRIBE_SDK.request("session", "describe-1", &PollEventsRequest {}).unwrap();
+//! let request = DESCRIBE_SDK.request("session", "00000001-0000-4000-8000-000000000001", &PollEventsRequest {}).unwrap();
 //! # let _ = request;
 //! ```
 //!
@@ -34,7 +34,7 @@ impl<Q: Serialize, R: DeserializeOwned> Method<Q, R> {
         Self { name, types: PhantomData }
     }
 
-    /// The caller must allocate a unique in-flight ID and route responses by it.
+    /// The caller must allocate a unique in-flight UUID and route responses by it.
     pub fn request(&self, session: &str, id: &str, params: &Q) -> Result<WireMessage, CallError> {
         Ok(WireMessage::HostRequest {
             session: session.into(), id: id.into(), method: self.name.into(),
