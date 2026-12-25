@@ -1,0 +1,69 @@
+//! Typed module-to-host calls, independent of the desktop or Android transport.
+use crate::{core_services as c, downloads as d, instance_source as i, providers as p, Outcome, WireMessage};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
+use std::marker::PhantomData;
+
+#[derive(Debug)]
+pub enum CallError {
+    Encode(serde_json::Error),
+    UnexpectedResponse,
+    Host { code: String, message: String },
+    Decode(serde_json::Error),
+}
+
+pub struct Method<Q, R> {
+    pub name: &'static str,
+    types: PhantomData<fn(Q) -> R>,
+}
+
+impl<Q: Serialize, R: DeserializeOwned> Method<Q, R> {
+    pub const fn new(name: &'static str) -> Self {
+        Self { name, types: PhantomData }
+    }
+
+    /// The caller must allocate a unique in-flight ID and route responses by it.
+    pub fn request(&self, session: &str, id: &str, params: &Q) -> Result<WireMessage, CallError> {
+        Ok(WireMessage::HostRequest {
+            session: session.into(), id: id.into(), method: self.name.into(),
+            params: serde_json::to_value(params).map_err(CallError::Encode)?,
+        })
+    }
+
+    pub fn response(&self, session: &str, id: &str, message: WireMessage) -> Result<R, CallError> {
+        match message {
+            WireMessage::HostResponse { session: actual_session, id: actual_id, outcome }
+                if actual_session == session && actual_id == id => match outcome {
+                    Outcome::Ok { value } => serde_json::from_value(value).map_err(CallError::Decode),
+                    Outcome::Error { code, message } => Err(CallError::Host { code, message }),
+                },
+            _ => Err(CallError::UnexpectedResponse),
+        }
+    }
+}
+
+pub const DESCRIBE_SDK: Method<c::PollEventsRequest, c::SdkDescription> = Method::new(c::SDK_DESCRIBE);
+pub const POLL_EVENTS: Method<c::PollEventsRequest, c::PollEventsResponse> = Method::new(c::POLL_EVENTS);
+pub const GET_LOCALE: Method<c::PollEventsRequest, c::LocaleInfo> = Method::new(c::LOCALE_GET);
+pub const SET_LOCALE: Method<c::SetLocaleRequest, ()> = Method::new(c::LOCALE_SET);
+pub const WRITE_LOG: Method<c::LogRequest, ()> = Method::new(c::LOG_WRITE);
+pub const SHOW_NOTICE: Method<c::NoticeRequest, ()> = Method::new(c::NOTICE_SHOW);
+pub const GET_SETTING: Method<c::SettingKey, Value> = Method::new(c::SETTINGS_GET);
+pub const SET_SETTING: Method<c::SettingWrite, ()> = Method::new(c::SETTINGS_SET);
+pub const DELETE_SETTING: Method<c::SettingKey, c::SettingDeleteResult> = Method::new(c::SETTINGS_DELETE);
+pub const FETCH: Method<c::FetchRequest, c::FetchResponse> = Method::new(c::NET_FETCH);
+pub const GET_DOWNLOAD: Method<d::GetRequest, Option<d::TaskStatus>> = Method::new(d::GET);
+pub const LIST_DOWNLOADS: Method<d::ListRequest, d::ListResponse> = Method::new(d::LIST);
+pub const SUBMIT_DOWNLOAD: Method<d::SubmitRequest, d::SubmitResponse> = Method::new(d::SUBMIT);
+pub const PAUSE_DOWNLOAD: Method<d::GetRequest, ()> = Method::new(d::PAUSE);
+pub const CANCEL_DOWNLOAD: Method<d::GetRequest, ()> = Method::new(d::CANCEL);
+pub const RESUME_DOWNLOAD: Method<d::GetRequest, ()> = Method::new(d::RESUME);
+pub const RETRY_DOWNLOAD: Method<d::GetRequest, ()> = Method::new(d::RETRY);
+pub const LIST_INSTANCES: Method<i::ListRequest, i::ListResponse> = Method::new(i::LIST);
+pub const DISCOVER_PROVIDERS: Method<p::DiscoverRequest, Vec<p::ProviderMatch>> = Method::new(p::DISCOVER);
+pub const GET_INSTANCE: Method<i::InstanceRef, i::Instance> = Method::new(i::GET);
+pub const GET_SELECTED_INSTANCE: Method<i::ListRequest, Option<i::Instance>> = Method::new(i::GET_SELECTED);
+pub const LAUNCH_GAME: Method<i::LaunchInstanceRequest, i::LaunchInstanceResponse> = Method::new(i::GAME_LAUNCH);
+pub const READ_INSTANCE_FIELDS: Method<i::InstanceRef, i::InstanceFields> = Method::new(i::RECORDS_READ);
+pub const PATCH_INSTANCE_FIELDS: Method<i::InstanceFieldsPatch, i::InstanceFields> = Method::new(i::RECORDS_PATCH);
+pub const CALL_PROVIDER: Method<p::CallRequest, Value> = Method::new(p::CALL);
