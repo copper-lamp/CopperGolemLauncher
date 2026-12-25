@@ -37,6 +37,7 @@ pub struct Subscription(pub u64);
 /// 事件总线。
 pub struct EventBus {
     subscribers: RwLock<HashMap<String, Vec<Subscriber>>>,
+    internal: RwLock<HashMap<String, Vec<Subscriber>>>,
     replay: Mutex<VecDeque<(String, Value)>>,
     next_id: AtomicU64,
     app: Mutex<Option<AppHandle>>,
@@ -46,6 +47,7 @@ impl EventBus {
     pub fn new() -> Self {
         Self {
             subscribers: RwLock::new(HashMap::new()),
+            internal: RwLock::new(HashMap::new()),
             replay: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
             app: Mutex::new(None),
@@ -119,15 +121,14 @@ impl EventBus {
 
     /// 退订。
     pub fn unsubscribe(&self, sub: Subscription) {
-        let mut map = self.subscribers.write();
-        for subs in map.values_mut() {
-            subs.retain(|s| s.id != sub.0);
+        for registry in [&self.subscribers, &self.internal] {
+            let mut map = registry.write();
+            for subs in map.values_mut() { subs.retain(|s| s.id != sub.0); }
+            map.retain(|_, v| !v.is_empty());
         }
-        map.retain(|_, v| !v.is_empty());
     }
 
-    /// 发布事件：同步分发 + 入重放缓冲 + 桥接前端。
-    pub fn publish(&self, name: &str, payload: Value) {
+    fn dispatch(&self, name: &str, payload: &Value) {
         let matched: Vec<Handler> = self
             .subscribers
             .read()
@@ -136,9 +137,28 @@ impl EventBus {
             .flat_map(|(_, subs)| subs.iter().map(|s| s.handler.clone()))
             .collect();
         for h in matched {
-            h(name, &payload);
+            h(name, payload);
         }
+    }
 
+    pub(crate) fn subscribe_internal(&self, name: &str, handler: impl Fn(&str, &Value) + Send + Sync + 'static) -> Subscription {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.internal.write().entry(name.to_owned()).or_default().push(Subscriber {
+            id, pattern: name.to_owned(), handler: Arc::new(handler),
+        });
+        Subscription(id)
+    }
+
+    /// Internal exact-match notification: no wildcard delivery, replay, or WebView bridge.
+    pub(crate) fn publish_internal(&self, name: &str, payload: Value) {
+        let matched: Vec<Handler> = self.internal.read().get(name).into_iter()
+            .flatten().map(|sub| sub.handler.clone()).collect();
+        for handler in matched { handler(name, &payload); }
+    }
+
+    /// 发布事件：同步分发 + 入重放缓冲 + 桥接前端。
+    pub fn publish(&self, name: &str, payload: Value) {
+        self.dispatch(name, &payload);
         {
             let mut replay = self.replay.lock();
             replay.push_back((name.to_string(), payload.clone()));

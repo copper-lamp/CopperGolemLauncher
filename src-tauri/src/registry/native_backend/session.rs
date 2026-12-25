@@ -246,7 +246,9 @@ impl Session {
         let mut tasks = tokio::task::JoinSet::new();
         let instance_source = Arc::new(crate::registry::instance_source::SessionSources::default());
         let observations = if !probe && caps.iter().any(|cap| cap == copper_native_module_protocol::core_services::OBSERVE) {
-            Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone())))
+            let download_owner = caps.iter().any(|cap| cap == copper_native_module_protocol::downloads::READ_CAPABILITY)
+                .then(|| module_id.clone());
+            Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone(), download_owner)))
         } else { None };
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));

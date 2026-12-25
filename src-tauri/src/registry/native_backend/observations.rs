@@ -22,12 +22,13 @@ pub(super) struct Observations {
 }
 
 impl Observations {
-    pub(super) fn new(events: Arc<EventBus>) -> Self {
+    pub(super) fn new(events: Arc<EventBus>, download_owner: Option<String>) -> Self {
         let queue = Arc::new(Mutex::new(Queue::default()));
-        let subscriptions = ["settings.changed", "instances.fields.changed", "game.launched", "game.exited", "sdk.game.launchAccepted"]
+        let subscriptions = ["settings.changed", "instances.fields.changed", "game.launched", "game.exited", "sdk.game.launchAccepted", "sdk.downloads.changed"]
             .into_iter().map(|name| {
                 let queue = queue.clone();
-                events.subscribe_from_now(name, move |name, value| {
+                let download_owner = download_owner.clone();
+                let handler = move |name: &str, value: &Value| {
                     let (topic, payload) = match name {
                         "settings.changed" if value.get("launch.default_version").is_some() => ("instances.selection.changed", Value::Null),
                         "instances.fields.changed" => {
@@ -43,6 +44,16 @@ impl Observations {
                             let Some(id) = short_string(value, "instanceId") else { return; };
                             ("game.launchAccepted", json!({"instanceId": id}))
                         }
+                        "sdk.downloads.changed" => {
+                            if download_owner.is_none() || short_string(value, "owner") != download_owner.as_deref() { return; }
+                            let Some(id) = short_string(value, "taskId") else { return; };
+                            let Some(status) = short_string(value, "status") else { return; };
+                            ("downloads.changed", json!({
+                                "taskId": id, "status": status,
+                                "downloadedBytes": value.get("downloadedBytes").and_then(Value::as_u64).unwrap_or(0),
+                                "totalBytes": value.get("totalBytes").and_then(Value::as_u64).unwrap_or(0),
+                            }))
+                        }
                         _ => return,
                     };
                     let mut queue = queue.lock();
@@ -53,7 +64,9 @@ impl Observations {
                     }
                     let sequence = queue.sequence.to_string();
                     queue.items.push_back(ObservedEvent { sequence, topic: topic.into(), payload });
-                })
+                };
+                if name == "sdk.downloads.changed" { events.subscribe_internal(name, handler) }
+                else { events.subscribe_from_now(name, handler) }
             }).collect();
         Self { events, subscriptions, queue }
     }

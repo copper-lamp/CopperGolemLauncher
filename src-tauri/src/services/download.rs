@@ -100,6 +100,20 @@ impl DownloadService {
             }
             if !matches!(name, "download.progress") {
                 persist_snapshot(&db_for_events, &snapshot);
+                let owner = db_for_events.with_conn(|conn| {
+                    use rusqlite::OptionalExtension;
+                    Ok(conn.query_row(
+                        "SELECT extension_owner FROM core_download_task WHERE id = ?1 AND created_at = ?2",
+                        rusqlite::params![snapshot.id, snapshot.created_at_ms],
+                        |row| row.get::<_, Option<String>>(0),
+                    ).optional()?.flatten())
+                });
+                if let Ok(Some(owner)) = owner {
+                    events.publish_internal("sdk.downloads.changed", serde_json::json!({
+                        "owner": owner, "taskId": snapshot.id.to_string(), "status": status_str(snapshot.status),
+                        "downloadedBytes": snapshot.downloaded_bytes, "totalBytes": snapshot.total_bytes,
+                    }));
+                }
             }
             events.publish(name, serde_json::to_value(&snapshot).unwrap_or(Value::Null));
         });
