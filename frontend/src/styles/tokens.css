@@ -9,7 +9,7 @@
   --copper-accent: #e08325;
   --copper-accent-preview: var(--copper-accent);
   --copper-accent-text: var(--copper-accent-preview);
-  --copper-accent-foreground: #241a06;
+  --copper-accent-foreground: #ffffff;
   --copper-on-accent: var(--copper-accent-foreground);
   --copper-accent-action-bg: var(--copper-accent);
   --copper-accent-action-fg: var(--copper-accent-foreground);

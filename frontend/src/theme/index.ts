@@ -19,7 +19,7 @@ export type { ThemeMode } from "../api/theme";
 const root = document.documentElement;
 
 const palettes = {
-  "#c97b3d": { name: "orange", light: "#e08325", preview: "#e08325", dark: "#e08325", ink: "#241a06", lightText: "#95470c" },
+  "#c97b3d": { name: "orange", light: "#e08325", preview: "#e08325", dark: "#e08325", ink: "#ffffff", lightText: "#95470c" },
   "#d9a441": { name: "gold", light: "#ffbd23", preview: "#ffdc66", dark: "#ffc941", ink: "#241a06", lightText: "#6c4800" },
   "#c2554f": { name: "red", light: "#bf243a", preview: "#ff7584", dark: "#c32f43", ink: "#ffffff" },
   "#b8557f": { name: "pink", light: "#cb1476", preview: "#ff78cb", dark: "#c92379", ink: "#ffffff" },
