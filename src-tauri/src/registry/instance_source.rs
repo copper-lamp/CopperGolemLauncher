@@ -237,7 +237,10 @@ impl SessionSources {
                     let _: ListRequest = decode(params)?;
                     encode(serde_json::json!({"record":"instance", "fields":[
                         {"name":"enableEditorMode", "type":"boolean", "writable":true, "effectiveOn":["windows"]},
-                        {"name":"enableConsole", "type":"boolean", "writable":true, "effectiveOn":["windows"]}
+                        {"name":"enableConsole", "type":"boolean", "writable":true, "effectiveOn":["windows"]},
+                        {"name":"notes", "type":"string", "writable":true},
+                        {"name":"tags", "type":"string[]", "writable":true},
+                        {"name":"group", "type":"string", "writable":true}
                     ]}))
                 }
                 RECORDS_READ => {
@@ -248,7 +251,9 @@ impl SessionSources {
                 RECORDS_PATCH => {
                     use crate::modules::home::{HomeModule, VersionMetaUpdate};
                     let request: InstanceFieldsPatch = decode(params)?;
-                    if request.fields.enable_editor_mode.is_none() && request.fields.enable_console.is_none() {
+                    if request.fields.enable_editor_mode.is_none() && request.fields.enable_console.is_none()
+                        && request.fields.notes.is_none() && request.fields.tags.is_none() && request.fields.group.is_none()
+                    {
                         return Err(arguments());
                     }
                     let _guard = INSTANCE_RECORD_WRITES.lock();
@@ -259,10 +264,16 @@ impl SessionSources {
                     let update = VersionMetaUpdate {
                         enable_editor_mode: request.fields.enable_editor_mode,
                         enable_console: request.fields.enable_console,
+                        notes: request.fields.notes,
+                        tags: request.fields.tags,
+                        group: request.fields.group,
                         ..Default::default()
                     };
                     HomeModule::save_meta(&state, &name, &update)
-                        .map_err(|_| err("host_failure", "Could not save instance fields"))?;
+                        .map_err(|error| match error {
+                            crate::error::KernelError::InvalidArgument(_) => arguments(),
+                            _ => err("host_failure", "Could not save instance fields"),
+                        })?;
                     instance.meta = VersionMeta::read(&instance.dir)
                         .ok_or_else(|| err("host_failure", "Could not read saved instance fields"))?;
                     let fields = instance_fields(&instance);
@@ -547,8 +558,12 @@ fn instance_fields(instance: &ManagedInstance) -> InstanceFields {
     let instance_id = instance.info.id.clone();
     let enable_editor_mode = instance.meta.enable_editor_mode;
     let enable_console = instance.meta.enable_console;
-    let revision = format!("instance-flags-v1:{}:{}:{}", instance_id, u8::from(enable_editor_mode), u8::from(enable_console));
-    InstanceFields { instance_id, revision, enable_editor_mode, enable_console }
+    let notes = instance.meta.notes.clone();
+    let tags = instance.meta.tags.clone();
+    let group = instance.meta.group.clone();
+    let visible = serde_json::json!([&instance_id, enable_editor_mode, enable_console, &notes, &tags, &group]);
+    let revision = format!("instance-fields-v2:{:x}", Sha256::digest(visible.to_string().as_bytes()));
+    InstanceFields { instance_id, revision, enable_editor_mode, enable_console, notes, tags, group }
 }
 
 fn world_folder(folder: &str) -> bool {

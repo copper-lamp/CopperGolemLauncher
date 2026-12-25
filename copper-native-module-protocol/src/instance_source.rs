@@ -50,6 +50,9 @@ pub struct InstanceFieldsPatch {
 pub struct InstanceFieldsUpdate {
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -59,6 +62,12 @@ pub struct InstanceFields {
     pub revision: String,
     pub enable_editor_mode: bool,
     pub enable_console: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub group: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

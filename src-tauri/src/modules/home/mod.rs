@@ -75,6 +75,9 @@ use crate::services::instance_query::{self, to_view};
 pub struct VersionMetaUpdate {
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub group: Option<String>,
     /// 实例模式切换。
     pub mode: Option<String>,
     /// 客户端库记录 id；空串表示清除。
@@ -211,6 +214,16 @@ impl HomeModule {
         let mut meta = VersionMeta::read(&dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
         if compatibility::is_bound(&dir) { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); }
+        let valid_label = |label: &str| label.len() <= 128 && !label.chars().any(char::is_control);
+        if update.notes.as_ref().is_some_and(|notes| notes.len() > 8192 || notes.contains('\0'))
+            || update.group.as_ref().is_some_and(|group| !valid_label(group))
+            || update.tags.as_ref().is_some_and(|tags| tags.len() > 64 || tags.iter().any(|tag| tag.trim().is_empty() || !valid_label(tag)))
+        {
+            return Err(KernelError::InvalidArgument("Invalid instance notes, tags or group".into()));
+        }
+        if let Some(value) = &update.notes { meta.notes.clone_from(value); }
+        if let Some(value) = &update.tags { meta.tags.clone_from(value); }
+        if let Some(value) = &update.group { meta.group.clone_from(value); }
         if let Some(v) = update.enable_editor_mode {
             meta.enable_editor_mode = v;
         }
