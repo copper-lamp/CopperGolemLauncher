@@ -399,6 +399,8 @@ async function backToCategories() {
 .settings__search { display: flex; flex-direction: column; min-height: 0; max-height: 60%; gap: var(--copper-space-2); padding: 3px; }
 .settings__search-field { display: flex; flex-shrink: 0; align-items: center; gap: var(--copper-space-2); padding: 0 var(--copper-space-2); background: var(--copper-surface); box-shadow: var(--copper-shadow-card); border-radius: var(--copper-radius-control); }
 .settings__search-field input { width: 100%; min-width: 0; min-height: 38px; border: 0; background: transparent; color: var(--copper-text); font: inherit; }
+.settings__search-field:focus-within { background: var(--copper-surface-2); }
+.settings__search-field input:focus-visible { outline: none; }
 .settings__search-field input::placeholder { color: var(--copper-text-secondary); }
 .settings__clear { display: grid; place-items: center; border: 0; background: transparent; color: var(--copper-text-secondary); min-width: 28px; min-height: 28px; border-radius: var(--copper-radius-control); cursor: pointer; }
 .settings__clear:hover { background: var(--copper-hover); }

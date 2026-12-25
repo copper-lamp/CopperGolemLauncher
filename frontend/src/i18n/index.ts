@@ -113,54 +113,16 @@ function deepOverlay(
   return result;
 }
 
-/** 合并模块语言包：逐模块、逐键覆盖，远程缺失的键保留本地文案。 */
-function mergeModulePacks(
-  local: Record<string, JsonValue>,
-  remote: Record<string, JsonValue>,
-): Record<string, JsonValue> {
-  const result: Record<string, JsonValue> = { ...local };
-  for (const [moduleId, pack] of Object.entries(remote)) {
-    const current = result[moduleId];
-    result[moduleId] =
-      current && typeof current === "object" && !Array.isArray(current) &&
-      pack && typeof pack === "object" && !Array.isArray(pack)
-        ? deepOverlay(
-            current as Record<string, JsonValue>,
-            pack as Record<string, JsonValue>,
-          )
-        : pack;
-  }
-  return result;
-}
-
-/** 加载某语言目录（本地兜底 + 内核覆盖）。 */
+/** 内核目录可能先于前端构建；缺失的核心与模块键都使用当前语言的本地文案。 */
 async function loadCatalog(locale: string): Promise<void> {
-  const base: Record<string, JsonValue> = {
-    ...(LOCAL_CATALOGS[locale] ?? LOCAL_CATALOGS[FALLBACK_LOCALE]),
-  };
+  const base = LOCAL_CATALOGS[locale] ?? LOCAL_CATALOGS[FALLBACK_LOCALE];
+  // 先同步切到本地包，避免目录请求期间显示上一种语言。
+  catalog.value = base;
   try {
     const remote = await i18nCatalog(locale);
-    const merged: Record<string, JsonValue> = { ...base };
-    // `module` 命名空间按模块逐键合并：模块语言包被内核 `include_str!` 编进二进制，
-    // dev 下改了 JSON 而内核没重编时，远程包会比本地包旧。若整包覆盖，新增键会掉到
-    // en-US 兜底（中文界面冒出英文），所以这里逐层合并、本地包补远程缺失的键。
-    const remoteModule = remote?.module;
-    if (remoteModule && typeof remoteModule === "object") {
-      merged.module = mergeModulePacks(
-        base.module && typeof base.module === "object"
-          ? (base.module as Record<string, JsonValue>)
-          : {},
-        remoteModule as Record<string, JsonValue>,
-      );
-    }
-    // 其余顶层键用内核目录覆盖。
-    for (const key of Object.keys(remote)) {
-      if (key !== "module") merged[key] = remote[key];
-    }
-    catalog.value = merged;
+    if (currentLocale.value === locale) catalog.value = deepOverlay(base, remote);
   } catch {
-    // 内核不可用时用本地语言包。
-    catalog.value = base;
+    // 内核不可用时保留当前本地包。
   }
 }
 
