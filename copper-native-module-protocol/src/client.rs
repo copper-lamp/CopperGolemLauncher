@@ -24,6 +24,12 @@ pub enum CallError {
     Decode(serde_json::Error),
 }
 
+/// Format a session-local sequence as a host request UUID. Use one sequence for
+/// all host requests in the session and never reuse a sequence number.
+pub fn host_request_id(sequence: u64) -> String {
+    format!("{:08x}-0000-4000-8000-{:012x}", sequence >> 48, sequence & 0xffff_ffff_ffff)
+}
+
 pub struct Method<Q, R> {
     pub name: &'static str,
     types: PhantomData<fn(Q) -> R>,
@@ -84,6 +90,12 @@ pub const CALL_PROVIDER: Method<p::CallRequest, Value> = Method::new(p::CALL);
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn request_id_preserves_all_sequence_bits() {
+        assert_eq!(host_request_id(0), "00000000-0000-4000-8000-000000000000");
+        assert_eq!(host_request_id(u64::MAX), "0000ffff-0000-4000-8000-ffffffffffff");
+    }
 
     #[test]
     fn describe_round_trip_checks_session_and_request_id() {

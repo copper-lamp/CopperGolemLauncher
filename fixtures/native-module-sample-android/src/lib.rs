@@ -25,7 +25,7 @@
 //! ```
 
 use copper_native_module_protocol::{
-    client::{CallError, DESCRIBE_SDK},
+    client::{host_request_id, CallError, DESCRIBE_SDK},
     core_services::PollEventsRequest,
     decode_len, decode_payload, encode_frame,
     inprocess::{EntryV1, HostV1, ModuleV1, ABI_VERSION, ENTRY_SYMBOL},
@@ -172,7 +172,7 @@ impl Session {
         let request: PollEventsRequest = serde_json::from_value(params)
             .map_err(|_| failure("sample_invalid_params", "Expected an empty object"))?;
         let seq = self.next_host_id.fetch_add(1, Ordering::Relaxed);
-        let host_id = format!("{:08x}-0000-4000-8000-{:012x}", seq >> 48, seq & 0xffff_ffff_ffff);
+        let host_id = host_request_id(seq);
         let frame = DESCRIBE_SDK.request(&self.session, &host_id, &request)
             .map_err(|_| failure("sample_host_failed", "Could not encode capability query"))?;
         {
