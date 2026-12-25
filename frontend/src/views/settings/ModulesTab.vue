@@ -559,7 +559,7 @@ const availableEmptyText = computed(() =>
       </div>
     </SettingSection>
 
-    <section class="extension-market" aria-labelledby="extension-market-title">
+    <section data-settings-anchor="extension-market" tabindex="-1" class="extension-market" aria-labelledby="extension-market-title">
       <h2 id="extension-market-title">{{ t(M + ".available_section") }}</h2>
       <div v-if="phase === 'loading' || localLoading" class="modules-tab__empty">{{ t(M + ".loading_metadata") }}</div>
       <div v-else-if="installableRows.length === 0" class="modules-tab__empty">{{ availableEmptyText }}</div>

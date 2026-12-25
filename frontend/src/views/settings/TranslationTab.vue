@@ -47,13 +47,13 @@ onMounted(load);
     <h2>{{ m.title }}</h2><p class="hint">{{ m.description }}</p>
     <CoSkeleton v-if="loading" variant="settings" :rows="3" :label="m.loading" />
     <form v-else-if="config" @submit.prevent="action('save')">
-      <label>{{ m.target }}<CoSelect v-model="config.target_language" :options="languageOptions" :disabled="busy" /></label>
-      <label>{{ m.cache }}<input v-model.number="config.cache_days" class="number" type="number" min="0" max="365" :disabled="busy" /><small>{{ m.cacheHint }}</small></label>
+      <label data-settings-anchor="translation-target" tabindex="-1">{{ m.target }}<CoSelect v-model="config.target_language" :options="languageOptions" :disabled="busy" /></label>
+      <label data-settings-anchor="translation-cache" tabindex="-1">{{ m.cache }}<input v-model.number="config.cache_days" class="number" type="number" min="0" max="365" :disabled="busy" /><small>{{ m.cacheHint }}</small></label>
       <p class="hint">{{ m.defaultHint }}</p>
       <p v-if="routing" class="hint" role="status">{{ m.routing }}：{{ routing.operations }} / {{ routing.required_operations }}<span v-if="routing.selected.length"> · {{ m.selected }}：{{ routing.selected.join(', ') }}</span></p>
       <p v-if="routingError" class="hint">{{ m.routingUnavailable }} · {{ routingError }}</p>
       <p class="hint">{{ m.notice }}</p>
-      <div class="actions"><CoButton type="submit" :disabled="busy">{{ m.save }}</CoButton><CoButton variant="secondary" :disabled="busy" @click="action('test')">{{ m.test }}</CoButton><CoButton variant="secondary" :disabled="busy" @click="action('clear')">{{ m.clear }}</CoButton></div>
+      <div class="actions"><CoButton type="submit" :disabled="busy">{{ m.save }}</CoButton><CoButton data-settings-anchor="translation-test" variant="secondary" :disabled="busy" @click="action('test')">{{ m.test }}</CoButton><CoButton data-settings-anchor="translation-clear" variant="secondary" :disabled="busy" @click="action('clear')">{{ m.clear }}</CoButton></div>
     </form>
     <p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="status" role="status" class="hint">{{ status }}</p>
     <CoButton v-if="!config && !loading" variant="secondary" @click="load">{{ m.retry }}</CoButton>

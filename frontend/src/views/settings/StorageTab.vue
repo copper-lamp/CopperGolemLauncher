@@ -120,11 +120,11 @@ onMounted(() => {
 
     <AndroidStorageNotice v-if="androidStorageStatus?.mode === 'legacy'" placement="settings" />
 
-    <StorageUsageCard />
+    <StorageUsageCard data-settings-anchor="storage-usage" tabindex="-1" :aria-label="t('settings.storage.usage.title')" />
 
     <div class="storage-tab__footer">
       <p class="storage-tab__note">{{ t("settings.storage.cleanup.lead") }}</p>
-      <CoButton variant="primary" @click="openCleanup">
+      <CoButton data-settings-anchor="storage-cleanup" variant="primary" @click="openCleanup">
         <Trash2 :size="16" /><span>{{ t("settings.storage.cleanup.title") }}</span>
       </CoButton>
     </div>

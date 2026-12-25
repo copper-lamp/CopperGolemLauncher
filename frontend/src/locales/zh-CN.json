@@ -101,6 +101,30 @@
     "resize": "调整导航栏宽度"
   },
   "settings": {
+    "search": {
+      "label": "搜索设置",
+      "clear": "清空搜索",
+      "empty": "未找到匹配的设置",
+      "results": "设置搜索结果",
+      "back": "返回分类",
+      "terms": {
+        "language": "语言 界面 本地化 locale",
+        "proxy": "GitHub 镜像 代理 网络",
+        "llm": "LLM AI 人工智能 大语言模型 服务商",
+        "theme": "主题 外观 深色 暗色 浅色 跟随系统 模式",
+        "accent": "强调色 颜色 色板 取色 自定义",
+        "motion": "动画 动效 速度 时长",
+        "directory": "存储 储存 游戏位置 文件夹 路径",
+        "usage": "磁盘 存储 储存 占用 空间 大小",
+        "cleanup": "清理 清空 释放空间 删除 缓存 存储 储存",
+        "arguments": "命令行 启动参数 args",
+        "environment": "环境变量 env",
+        "cache": "缓存 保留 时间",
+        "privacy": "分析 遥测 使用统计 数据收集",
+        "agreements": "协议 条款 EULA 许可证",
+        "logs": "诊断 启动器 日志 输出"
+      }
+    },
     "title": "设置",
     "tabs": {
       "general": "通用",

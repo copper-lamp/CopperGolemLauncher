@@ -101,6 +101,30 @@
     "resize": "Resize navigation sidebar"
   },
   "settings": {
+    "search": {
+      "label": "Search settings",
+      "clear": "Clear search",
+      "empty": "No matching settings",
+      "results": "Settings search results",
+      "back": "Back to categories",
+      "terms": {
+        "language": "locale UI interface language",
+        "proxy": "GitHub mirror proxy network",
+        "llm": "LLM AI language model provider",
+        "theme": "appearance color scheme light dark system mode",
+        "accent": "accent color palette custom color",
+        "motion": "animation motion speed duration",
+        "directory": "storage game location folder path",
+        "usage": "disk usage space size",
+        "cleanup": "clear clean cleanup free space delete cache",
+        "arguments": "command line args arguments flags",
+        "environment": "environment variables env",
+        "cache": "cache retention duration",
+        "privacy": "analytics telemetry usage statistics data collection",
+        "agreements": "terms EULA license agreement",
+        "logs": "diagnostics launcher log output"
+      }
+    },
     "title": "Settings",
     "tabs": {
       "general": "General",

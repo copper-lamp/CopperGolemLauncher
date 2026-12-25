@@ -14,7 +14,7 @@ withDefaults(
 </script>
 
 <template>
-  <section class="setting-section">
+  <section :data-settings-anchor="titleKey ? 'section-' + titleKey : undefined" :tabindex="titleKey ? -1 : undefined" :aria-label="titleKey ? t(titleKey) : undefined" class="setting-section">
     <h2 v-if="titleKey" class="setting-section__title">{{ t(titleKey) }}</h2>
     <div class="setting-section__card co-material-card">
       <slot />

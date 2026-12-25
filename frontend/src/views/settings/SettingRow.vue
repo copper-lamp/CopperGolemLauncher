@@ -16,7 +16,7 @@ withDefaults(
 </script>
 
 <template>
-  <div class="setting-row" :class="{ 'setting-row--wide': wide }">
+  <div :data-settings-anchor="'row-' + labelKey" tabindex="-1" :aria-label="t(labelKey)" class="setting-row" :class="{ 'setting-row--wide': wide }">
     <div class="setting-row__text">
       <div class="setting-row__label">{{ t(labelKey) }}</div>
       <div v-if="hintKey" class="setting-row__hint">{{ t(hintKey) }}</div>
