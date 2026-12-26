@@ -1,0 +1,12 @@
+name: Android extensions v5
+on:
+  push:
+    branches: [ci/android-v5-check]
+permissions:
+  contents: read
+jobs:
+  android:
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      artifact-name: android-v5-debug
+      release-build: false

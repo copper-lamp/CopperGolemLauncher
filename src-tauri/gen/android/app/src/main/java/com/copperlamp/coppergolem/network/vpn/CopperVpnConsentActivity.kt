@@ -22,6 +22,7 @@ class CopperVpnConsentActivity : Activity() {
             finish()
             return
         }
+        CopperVpnService.attachConsent(request, this)
         waitingForSystem = savedInstanceState?.getBoolean("waiting") == true
         approved = savedInstanceState?.getBoolean("approved") == true
         if (!waitingForSystem && !approved) {
@@ -78,6 +79,7 @@ class CopperVpnConsentActivity : Activity() {
     }
 
     override fun onDestroy() {
+        CopperVpnService.detachConsent(this)
         dialog?.dismiss()
         if (isFinishing) id?.let { CopperVpnService.resolveConsent(this, it, false) }
         super.onDestroy()

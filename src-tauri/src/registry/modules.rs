@@ -14,6 +14,27 @@ use serde::Serialize;
 use crate::error::KernelError;
 use crate::state::KernelContext;
 
+use super::manifest::ModuleManifest;
+
+pub(crate) const ANDROID_LEGACY_SCHEMA: &str = "android_legacy_schema";
+const ANDROID_LEGACY_SCHEMA_MESSAGE: &str =
+    "Android 只支持新版（清单 v5）扩展。请安装兼容的新版；现有扩展及其数据已保留。";
+
+/// Runtime/admission policy only. Do not use while identifying or removing old
+/// installs or verifying a rollback slot. Installed views may report the result
+/// but must not omit or modify incompatible installs.
+pub(crate) fn validate_host_schema(manifest: &ModuleManifest) -> Result<(), KernelError> {
+    validate_host_schema_for(manifest, cfg!(target_os = "android"))
+}
+
+fn validate_host_schema_for(manifest: &ModuleManifest, android: bool) -> Result<(), KernelError> {
+    if android && !manifest.is_v5() {
+        return Err(KernelError::Module(ANDROID_LEGACY_SCHEMA_MESSAGE.into())
+            .with_code("module", ANDROID_LEGACY_SCHEMA));
+    }
+    Ok(())
+}
+
 /// 模块后端契约。
 ///
 /// 生命周期：`init`（注册命令 / 订阅 / 声明意图 / schema 迁移）→ `start`（开始工作）→ `stop`（清理）。
@@ -240,7 +261,9 @@ impl ModuleRegistry {
         if !self.is_running(id) || !self.is_enabled(kernel, id) || !kernel.sandbox().knows(id) || kernel.sandbox().is_suspended(id) {
             return None;
         }
-        self.addon_manifests.read().get(id).cloned()
+        self.addon_manifests.read().get(id)
+            .filter(|manifest| validate_host_schema(manifest).is_ok())
+            .cloned()
     }
 
     /// Snapshot enabled manifests without starting any native backend.
@@ -355,11 +378,17 @@ impl ModuleRegistry {
     pub fn set_enabled(&self, kernel: &KernelContext, id: &str, enabled: bool) -> Result<(), KernelError> {
         if !self.is_registered(id) {
             let dir = resolve_addon_dir(kernel.paths().modules_dir(), id)?;
-            let manifest = crate::registry::manifest::ModuleManifest::parse_and_validate(
-                &std::fs::read(dir.join("module.json"))?,
-            )?;
+            let manifest = ModuleManifest::parse(&std::fs::read(dir.join("module.json"))?)?;
             if manifest.id != id {
                 return Err(KernelError::Module(format!("目录与模块清单 id {id:?} 不一致")));
+            }
+            if enabled {
+                validate_host_schema(&manifest)?;
+            }
+            manifest.validate()?;
+        } else if enabled {
+            if let Some(manifest) = self.addon_manifests.read().get(id) {
+                validate_host_schema(manifest)?;
             }
         }
         kernel
@@ -444,12 +473,15 @@ impl ModuleRegistry {
             if self.is_registered(name) {
                 continue;
             }
-            use crate::registry::manifest::{ModuleManifest, NODE_BACKEND_REMOVED, NODE_MIGRATION_MESSAGE};
+            use crate::registry::manifest::{NODE_BACKEND_REMOVED, NODE_MIGRATION_MESSAGE};
             let manifest = std::fs::read(path.join("module.json")).ok()
                 .and_then(|raw| ModuleManifest::parse(&raw).ok())
                 .filter(|m| m.id == name);
+            let incompatible = manifest.as_ref().is_some_and(|m| validate_host_schema(m).is_err());
             let retired = manifest.as_ref().is_some_and(ModuleManifest::is_retired_node);
-            let error = if retired {
+            let error = if incompatible {
+                Some(ANDROID_LEGACY_SCHEMA_MESSAGE.to_string())
+            } else if retired {
                 Some(NODE_MIGRATION_MESSAGE.to_string())
             } else {
                 self.errors.read().get(name).cloned()
@@ -461,7 +493,7 @@ impl ModuleRegistry {
             };
             out.push(ModuleInfo {
                 id: name.to_string(),
-                enabled: !retired && self.is_enabled(kernel, name),
+                enabled: !incompatible && !retired && self.is_enabled(kernel, name),
                 is_builtin: false,
                 source: ModuleOrigin::Addon.as_str().to_string(),
                 version: manifest.as_ref().map(|m| m.version.clone()),
@@ -469,7 +501,7 @@ impl ModuleRegistry {
                 dir: Some(path.to_string_lossy().into_owned()),
                 state,
                 error,
-                error_code: retired.then_some(NODE_BACKEND_REMOVED),
+                error_code: if incompatible { Some(ANDROID_LEGACY_SCHEMA) } else { retired.then_some(NODE_BACKEND_REMOVED) },
                 native_install: super::native_install::install_view(kernel, name),
                 suspended: kernel.sandbox().is_suspended(name),
                 market_update_allowed: super::install::market_update_allowed(kernel, name),
@@ -547,7 +579,7 @@ impl ModuleRegistry {
     pub(crate) fn mark_dev_frontend_stopped(&self, id: &str) {
         let _lifecycle = self.lifecycle.lock();
         if self.addon_manifests.read().get(id).is_some_and(|manifest| {
-            !manifest.is_native() && manifest.backend.is_none() && manifest.frontend.sdk_version == Some(1)
+            manifest.is_frontend_only() && manifest.backend.is_none()
         }) {
             self.states.write().insert(id.to_owned(), ModuleState::Stopped);
         }
@@ -555,7 +587,7 @@ impl ModuleRegistry {
 
     pub(crate) fn mark_native_stopped(&self, id: &str) {
         let _lifecycle = self.lifecycle.lock();
-        if self.addon_manifests.read().get(id).is_some_and(|manifest| manifest.is_native()) {
+        if self.addon_manifests.read().get(id).is_some_and(|manifest| super::native_install::requires_receipt(manifest)) {
             self.states.write().insert(id.to_owned(), ModuleState::Stopped);
         }
     }
@@ -663,6 +695,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("创建测试目录");
         dir
+    }
+
+    #[test]
+    fn android_schema_policy_rejects_all_legacy_generations_without_changing_desktop_policy() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap();
+        let mut example = schema["examples"][1].clone();
+        for version in ["1", "2", "3", "4"] {
+            example["schema_version"] = serde_json::json!(version);
+            // Structural parsing stays available for the installed view and explicit removal.
+            let manifest = ModuleManifest::parse(&serde_json::to_vec(&example).unwrap()).unwrap();
+            assert!(matches!(validate_host_schema_for(&manifest, true),
+                Err(KernelError::Coded { domain: "module", code: ANDROID_LEGACY_SCHEMA, .. })),
+                "schema {version} must not be admitted on Android");
+            assert!(validate_host_schema_for(&manifest, false).is_ok());
+        }
+        example["schema_version"] = serde_json::json!("5");
+        let manifest = ModuleManifest::parse(&serde_json::to_vec(&example).unwrap()).unwrap();
+        assert!(validate_host_schema_for(&manifest, true).is_ok());
     }
 
     // ------------------------------------------------------------ id 形态校验

@@ -1,11 +1,8 @@
 //! Lazy, per-module native sessions. The WebView is a trusted shared realm;
 //! activation tokens scope host APIs, not an OS sandbox for installed code.
 //!
-//! Two hosting shapes share one session loop: desktop supervises a child process
-//! (`session.rs` over `transport::process`), Android loads the backend into the
-//! launcher itself (`transport` over `android_inprocess`). The Android shape has
-//! no crash isolation, cannot force termination and cannot unload, so callers that
-//! replace or re-enable a module must ask [`NativeBackends::requires_restart`].
+//! Desktop supervises a child process; Android binds a private process for each
+//! generation. Neither path loads an extension into the launcher itself.
 use crate::state::KernelContext;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -14,6 +11,9 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
 mod transport;
+
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub(crate) mod v5;
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod windows_process;
@@ -24,7 +24,7 @@ mod unix_process;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use unix_process::NativeChild;
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-mod android_inprocess;
+mod android_service;
 
 // Native sessions exist where a backend can actually be hosted: desktop spawns a
 // child process, Android maps the library into this process. Keep the platform
@@ -117,7 +117,7 @@ impl NativeBackends {
 
     fn manifest(kernel: &KernelContext, id: &str) -> Result<Arc<super::manifest::ModuleManifest>, NativeError> {
         kernel.modules().active_addon_manifest(kernel, id)
-            .filter(|m| m.is_native())
+            .filter(|m| m.is_native() && !m.is_v5())
             .ok_or_else(NativeError::inactive)
     }
 
@@ -159,15 +159,13 @@ impl NativeBackends {
         Ok(())
     }
 
-    /// Whether this process already mapped the module's backend. A mapped library
-    /// stays resident, so replacing, re-enabling or removing such a module must
-    /// wait for a launcher restart instead of loading a second image.
+    /// All supported backends now have an external process boundary.
     pub(crate) fn requires_restart(&self, id: &str) -> bool {
         Self::mapped_in_process(id)
     }
 
-    pub(crate) fn mapped_in_process(id: &str) -> bool {
-        transport::already_loaded(id)
+    pub(crate) fn mapped_in_process(_id: &str) -> bool {
+        false
     }
 
     #[cfg(all(debug_assertions, any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64"))))]
