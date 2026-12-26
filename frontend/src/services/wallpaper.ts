@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from "vue";
-import { call } from "../api/core";
+import { call, isKernelApiError } from "../api/core";
 import { usePlatform } from "../composables/usePlatform";
 import { useSettings } from "../composables/useSettings";
 import { showToast } from "../composables/useToast";
@@ -59,9 +59,10 @@ export type WallpaperDirectory = { path: string | null; count: number };
 export const wallpaperDirectory = ref<WallpaperDirectory>({ path: null, count: 0 });
 export const wallpaperUrl = ref("");
 export const wallpaperBusy = ref(false);
-const { isMobile } = usePlatform();
+const { isMobile, isAndroid } = usePlatform();
 export const wallpaperDirectoryAvailable = computed(() => !isMobile.value);
 export const wallpaperDirectoryOpenAvailable = wallpaperDirectoryAvailable;
+export const wallpaperImportAvailable = isAndroid;
 
 const rgb = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
 const luminance = (channels: number[]) => channels.reduce((total, c, i) => total + [0.2126, 0.7152, 0.0722][i]! * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4), 0);
@@ -79,19 +80,29 @@ export function effectiveSurfaceOpacity(mode: WallpaperMode, material: Wallpaper
   }
   return 100;
 }
-function report(error: unknown): void { showToast(t("settings.wallpaper.operation_failed"), "error"); console.warn("Wallpaper operation failed", error); }
+function report(error: unknown): void {
+  const invalidImage = isKernelApiError(error) && error.context.code === "wallpaper_invalid_image";
+  showToast(t(invalidImage ? "settings.wallpaper.image_invalid" : "settings.wallpaper.operation_failed"), "error");
+  console.warn("Wallpaper operation failed", error);
+}
 async function decodeNext(): Promise<void> {
   const next = await call<{ url: string } | null>("wallpaper_next", { order: wallpaperConfig.value.order });
   if (!next) throw new Error("No readable wallpaper in the selected folder");
-  if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|avif);base64,/i.test(next.url)) throw new Error("Unexpected wallpaper format");
+  await displayWallpaper(next.url);
+}
+async function displayWallpaper(url: string): Promise<void> {
+  if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|avif);base64,/i.test(url)) throw new Error("Unexpected wallpaper format");
+  await validateWallpaperPreview(url);
+  wallpaperUrl.value = url;
+}
+async function validateWallpaperPreview(url: string): Promise<void> {
   const candidate = new Image();
-  candidate.src = next.url;
+  candidate.src = url;
   await candidate.decode();
   const { naturalWidth: width, naturalHeight: height } = candidate;
   if (!width || !height || width > 8192 || height > 8192 || width * height * 4 > 96 * 1024 * 1024) {
     throw new Error("Wallpaper dimensions exceed the supported limits");
   }
-  wallpaperUrl.value = next.url;
 }
 async function run(action: () => Promise<void>, notify = true): Promise<void> {
   if (wallpaperBusy.value) return;
@@ -113,6 +124,28 @@ export function chooseWallpaperDirectory(): Promise<void> {
       wallpaperUrl.value = "";
       if (wallpaperDirectory.value.count) await decodeNext();
     }
+  });
+}
+export function importWallpaper(file: File): Promise<void> {
+  if (!wallpaperImportAvailable.value) return Promise.resolve();
+  return run(async () => {
+    if (!file.size || file.size > 16 * 1024 * 1024) {
+      showToast(t("settings.wallpaper.image_invalid"), "error");
+      return;
+    }
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reader.onabort = () => reject(reader.error ?? new Error("Wallpaper read was interrupted"));
+      reader.readAsDataURL(file);
+    });
+    // Check the actual WebView decoder before asking the host to replace the old file.
+    try { await validateWallpaperPreview(data); }
+    catch { showToast(t("settings.wallpaper.image_invalid"), "error"); return; }
+    const image = data.slice(data.indexOf(",") + 1);
+    const saved = await call<{ url: string }>("wallpaper_import", { image }, { timeoutMs: 120_000 });
+    wallpaperDirectory.value = { path: null, count: 1 };
+    wallpaperUrl.value = saved.url;
   });
 }
 export function clearWallpaperDirectory(): Promise<void> {

@@ -506,6 +506,7 @@ pub fn run() {
             commands::settings::settings_set_many,
             commands::wallpaper::wallpaper_status,
             commands::wallpaper::wallpaper_choose,
+            commands::wallpaper::wallpaper_import,
             commands::wallpaper::wallpaper_open,
             commands::wallpaper::wallpaper_clear,
             commands::wallpaper::wallpaper_next,

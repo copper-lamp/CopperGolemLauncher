@@ -58,6 +58,11 @@
     "restore": "Restore",
     "close": "Close"
   },
+  "module": {
+    "worker": { "loading": "Starting extension…", "failed": "The extension did not respond. Check its status before retrying.", "retry": "Retry" },
+    "registry": { "block": { "cglm_schema": "This extension package uses a format not supported by this launcher or platform." } },
+    "android_legacy_schema": "This Android extension uses an older package format. Install an updated package to enable it. Its existing data has been kept."
+  },
   "boot": {
     "error": {
       "title": "Startup did not finish",
@@ -333,6 +338,13 @@
       "motion_silky": "Silky"
     },
     "wallpaper": {
+      "managed_image": "Custom wallpaper image",
+      "managed_image_hint": "Choose one image. The launcher keeps only the current wallpaper copy.",
+      "managed_image_saved": "The launcher manages this copy. Replacing or removing it does not delete the original.",
+      "import_image": "Import image",
+      "replace_image": "Replace image",
+      "remove_image": "Remove image",
+      "image_invalid": "Cannot import this image. Choose a PNG, JPEG, WebP, GIF, or BMP image up to 16 MB.",
       "title": "Launcher wallpaper",
       "directory": "Wallpaper folder",
       "directory_unselected": "Not selected",

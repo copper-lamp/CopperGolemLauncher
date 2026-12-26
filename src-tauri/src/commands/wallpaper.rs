@@ -1,4 +1,4 @@
-//! Wallpaper IPC is deliberately limited to the launcher window and native folder picker.
+//! Launcher-only wallpaper IPC. Desktop uses folders; Android owns one imported file.
 use parking_lot::Mutex;
 use tauri::{State, WebviewWindow};
 
@@ -42,10 +42,24 @@ fn unavailable() -> KernelError {
 #[tauri::command]
 pub(crate) async fn wallpaper_status(window: WebviewWindow) -> CommandResult<DirectoryStatus> {
     permitted(&window).map_err(into_command_error)?;
-    if !desktop() {
-        return Ok(DirectoryStatus::default());
+    #[cfg(target_os = "android")]
+    return managed_operation(window, |store| store.status()).await;
+    #[cfg(target_os = "ios")]
+    return Ok(DirectoryStatus::default());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return wallpaper_operation(window, |session, settings| Ok(session.status(settings))).await;
+}
+
+#[tauri::command]
+pub(crate) async fn wallpaper_import(window: WebviewWindow, image: String) -> CommandResult<WallpaperImage> {
+    permitted(&window).map_err(into_command_error)?;
+    #[cfg(target_os = "android")]
+    return managed_operation(window, move |store| store.import(&image)).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = image;
+        Err(into_command_error(unavailable()))
     }
-    wallpaper_operation(window, |session, settings| Ok(session.status(settings))).await
 }
 
 #[tauri::command]
@@ -117,10 +131,12 @@ pub(crate) async fn wallpaper_open(window: WebviewWindow) -> CommandResult<()> {
 #[tauri::command]
 pub(crate) async fn wallpaper_clear(window: WebviewWindow) -> CommandResult<DirectoryStatus> {
     permitted(&window).map_err(into_command_error)?;
-    if !desktop() {
-        return Ok(DirectoryStatus::default());
-    }
-    wallpaper_operation(window, WallpaperSession::clear).await
+    #[cfg(target_os = "android")]
+    return managed_operation(window, |store| store.clear()).await;
+    #[cfg(target_os = "ios")]
+    return Ok(DirectoryStatus::default());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return wallpaper_operation(window, WallpaperSession::clear).await;
 }
 
 #[tauri::command]
@@ -129,13 +145,32 @@ pub(crate) async fn wallpaper_next(
     order: WallpaperOrder,
 ) -> CommandResult<Option<WallpaperImage>> {
     permitted(&window).map_err(into_command_error)?;
-    if !desktop() {
+    #[cfg(target_os = "android")]
+    {
+        let _ = order;
+        return managed_operation(window, |store| store.next()).await;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = order;
         return Ok(None);
     }
-    wallpaper_operation(window, move |session, settings| {
-        Ok(session.next(settings, order))
-    })
-    .await
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return wallpaper_operation(window, move |session, settings| Ok(session.next(settings, order))).await;
+}
+
+#[cfg(target_os = "android")]
+async fn managed_operation<T: Send + 'static>(
+    window: WebviewWindow,
+    operation: impl FnOnce(crate::services::wallpaper::managed::ManagedWallpaper) -> Result<T, KernelError> + Send + 'static,
+) -> CommandResult<T> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = window.state::<WallpaperState>();
+        let _guard = state.session.lock();
+        let root = window.path().app_data_dir().map_err(|e| into_command_error(KernelError::Config(e.to_string())))?;
+        operation(crate::services::wallpaper::managed::ManagedWallpaper::new(&root)).map_err(into_command_error)
+    }).await.map_err(|_| into_command_error(KernelError::Config("The wallpaper operation did not finish".into())))?
 }
 
 async fn wallpaper_operation<T: Send + 'static>(

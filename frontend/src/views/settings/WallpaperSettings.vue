@@ -7,9 +7,9 @@ import CoSelect from "../../components/ui/CoSelect.vue";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import { useI18n } from "../../i18n";
 import {
-  chooseWallpaperDirectory, clearWallpaperDirectory, effectiveSurfaceOpacity, materialPreset,
+  chooseWallpaperDirectory, clearWallpaperDirectory, effectiveSurfaceOpacity, importWallpaper, materialPreset,
   nextWallpaper, openWallpaperDirectory, updateWallpaper, wallpaperBusy, wallpaperConfig,
-  wallpaperDirectory, wallpaperDirectoryAvailable, wallpaperDirectoryOpenAvailable,
+  wallpaperDirectory, wallpaperDirectoryAvailable, wallpaperDirectoryOpenAvailable, wallpaperImportAvailable,
 } from "../../services/wallpaper";
 import { themeState } from "../../theme";
 import SettingRow from "./SettingRow.vue";
@@ -28,6 +28,13 @@ const base = computed(() => wallpaperConfig.value[baseMode.value]);
 const material = computed(() => wallpaperConfig.value[materialMode.value].material);
 const directoryPath = computed(() => wallpaperDirectory.value?.path || "");
 const imageCount = computed(() => wallpaperDirectory.value?.count ?? 0);
+const imageInput = ref<HTMLInputElement>();
+function onImageSelected(event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file) void importWallpaper(file);
+}
 const effectiveOpacity = computed(() => effectiveSurfaceOpacity(materialMode.value, material.value));
 const supportsBlur = typeof CSS !== "undefined" &&
   (CSS.supports("backdrop-filter", "blur(1px)") || CSS.supports("-webkit-backdrop-filter", "blur(1px)"));
@@ -99,7 +106,19 @@ function selectPreset(preset: (typeof presets)[number]) {
 
 <template>
   <SettingSection :title-key="w + 'title'">
-    <SettingRow wide class="wallpaper-directory" :label-key="w + 'directory'">
+    <SettingRow v-if="wallpaperImportAvailable" wide :label-key="w + 'managed_image'">
+      <template #hint>{{ t(w + (imageCount ? 'managed_image_saved' : 'managed_image_hint')) }}</template>
+      <div class="wallpaper-controls">
+        <input ref="imageInput" type="file" accept="image/*" hidden @change="onImageSelected" />
+        <CoButton v-if="imageCount" :disabled="wallpaperBusy" @click="clearWallpaperDirectory()">
+          {{ t(w + 'remove_image') }}
+        </CoButton>
+        <CoButton variant="primary" :disabled="wallpaperBusy" @click="imageInput?.click()">
+          {{ t(w + (imageCount ? 'replace_image' : 'import_image')) }}
+        </CoButton>
+      </div>
+    </SettingRow>
+    <SettingRow v-else wide class="wallpaper-directory" :label-key="w + 'directory'">
       <template #hint>
         <div role="status">
           <span v-if="directoryPath" class="wallpaper-directory__path" tabindex="0" :title="directoryPath">{{ directoryPath }}</span>
@@ -122,8 +141,8 @@ function selectPreset(preset: (typeof presets)[number]) {
       </div>
     </SettingRow>
 
-    <template v-if="directoryPath">
-      <SettingRow wide :label-key="w + 'order'">
+    <template v-if="directoryPath || (wallpaperImportAvailable && imageCount)">
+      <SettingRow v-if="directoryPath" wide :label-key="w + 'order'">
         <div class="wallpaper-controls">
           <CoSegmented
             role="group"

@@ -58,6 +58,11 @@
     "restore": "还原",
     "close": "关闭"
   },
+  "module": {
+    "worker": { "loading": "正在启动扩展…", "failed": "扩展未能响应。重试前请检查扩展状态。", "retry": "重试" },
+    "registry": { "block": { "cglm_schema": "此扩展包格式不受当前启动器或平台支持。" } },
+    "android_legacy_schema": "此 Android 扩展使用旧版包格式。请安装新版扩展包后再启用；现有数据已保留。"
+  },
   "boot": {
     "error": {
       "title": "启动未完成",
@@ -333,6 +338,13 @@
       "motion_silky": "丝滑"
     },
     "wallpaper": {
+      "managed_image": "自定义壁纸图片",
+      "managed_image_hint": "请选择一张图片，启动器只保留当前壁纸的副本。",
+      "managed_image_saved": "当前图片由启动器托管。替换或移除时会清理旧副本，不会删除原图。",
+      "import_image": "导入图片",
+      "replace_image": "替换图片",
+      "remove_image": "移除图片",
+      "image_invalid": "无法导入此图片。请选择不超过 16 MB 的 PNG、JPEG、WebP、GIF 或 BMP 图片。",
       "title": "启动器壁纸",
       "directory": "壁纸目录",
       "directory_unselected": "未选择",

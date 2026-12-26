@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, watchEffect, type CSSProperties } from "vue";
 import { themeState } from "../theme";
-import { effectiveSurfaceOpacity, initWallpaper, wallpaperConfig, wallpaperDirectoryAvailable, wallpaperUrl, type WallpaperFit } from "../services/wallpaper";
+import { effectiveSurfaceOpacity, initWallpaper, wallpaperConfig, wallpaperDirectoryAvailable, wallpaperImportAvailable, wallpaperUrl, type WallpaperFit } from "../services/wallpaper";
 
 const mode = computed(() => themeState.resolvedMode);
 const profile = computed(() => wallpaperConfig.value[mode.value]);
@@ -36,7 +36,7 @@ watchEffect(() => {
   root.dataset.wallpaperMaterial = "active";
 });
 let frame = 0;
-onMounted(() => { frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { if (wallpaperDirectoryAvailable.value) void initWallpaper(); }); }); });
+onMounted(() => { frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { if (wallpaperDirectoryAvailable.value || wallpaperImportAvailable.value) void initWallpaper(); }); }); });
 onUnmounted(() => { cancelAnimationFrame(frame); clear(); });
 </script>
 

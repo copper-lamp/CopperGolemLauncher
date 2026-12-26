@@ -270,33 +270,34 @@ fn load_image(dir: &Directory, name: &OsString) -> Option<WallpaperImage> {
     if image::guess_format(&bytes).ok()? != format {
         return None;
     }
-    // AVIF is decoded by the WebView sandbox. Avoid requiring native dav1d on every host.
-    if format == ImageFormat::Avif {
-        return Some(WallpaperImage {
-            url: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
-        });
+    // AVIF is decoded by the WebView sandbox on desktop.
+    if format != ImageFormat::Avif && !valid_raster(&bytes, format) {
+        return None;
     }
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+    Some(image_url(&bytes, mime))
+}
+
+fn image_url(bytes: &[u8], mime: &str) -> WallpaperImage {
+    WallpaperImage { url: format!("data:{mime};base64,{}", STANDARD.encode(bytes)) }
+}
+
+fn valid_raster(bytes: &[u8], format: ImageFormat) -> bool {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
-    let decoder = reader.into_decoder().ok()?;
+    let Ok(decoder) = reader.into_decoder() else { return false };
     let (width, height) = decoder.dimensions();
-    if width == 0
-        || height == 0
-        || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_BYTES
-        || decoder.total_bytes() > MAX_DECODE_BYTES
-    {
-        return None;
-    }
-    // Validate actual pixel decode before handing off bytes to the WebView.
-    image::DynamicImage::from_decoder(decoder).ok()?;
-    Some(WallpaperImage {
-        url: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
-    })
+    width > 0 && height > 0
+        && u64::from(width) * u64::from(height) * 4 <= MAX_DECODE_BYTES
+        && decoder.total_bytes() <= MAX_DECODE_BYTES
+        && image::DynamicImage::from_decoder(decoder).is_ok()
 }
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod managed;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn verify_open_file(file: &File, path: &Path) -> io::Result<()> {
