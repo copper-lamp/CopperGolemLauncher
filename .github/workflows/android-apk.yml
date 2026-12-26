@@ -41,8 +41,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      # BLoader 是 Windows 专用；Android 只检出原有的 PreLoader。
+      - name: 检出 Android PreLoader 子模块
+        run: git submodule update --init --recursive -- native/preloader-android
 
       - name: 准备 Android SDK 与 NDK
         uses: android-actions/setup-android@v4
