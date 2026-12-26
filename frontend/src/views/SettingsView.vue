@@ -100,8 +100,8 @@ watch([query, results], () => { selected.value = -1; });
 
 watchPostEffect(() => {
   if (!split.value) return;
-  const scroller = nav.value;
-  const button = scroller?.querySelector<HTMLElement>(`[data-category="${active.value}"]`);
+  const scroller = isAndroid.value ? shell.value?.railScroll : nav.value;
+  const button = nav.value?.querySelector<HTMLElement>(`[data-category="${active.value}"]`);
   if (!scroller || !button || !scroller.clientHeight) return;
   const rail = scroller.getBoundingClientRect();
   const item = button.getBoundingClientRect();
@@ -281,7 +281,7 @@ async function backToCategories() {
       </div>
     </template>
     <template #navigation>
-      <nav ref="nav" class="settings__nav" :aria-label="t('settings.title')">
+      <nav ref="nav" class="settings__nav" :class="{ 'settings__nav--android': isAndroid }" :aria-label="t('settings.title')">
         <button
           v-for="tab in tabs"
           :key="tab.id"
@@ -411,14 +411,14 @@ async function backToCategories() {
 .settings__clear { display: grid; place-items: center; border: 0; background: transparent; color: var(--copper-text-secondary); min-width: 28px; min-height: 28px; border-radius: var(--copper-radius-control); cursor: pointer; }
 .settings__clear:hover { background: var(--copper-hover); }
 .settings__search-results { display: contents; }
-.settings__search--android { position: relative; max-height: none; }
+.settings__nav--android { flex-shrink: 0; overflow: visible; }
+.settings__search--android { flex-shrink: 0; max-height: none; }
+.settings__search--android .settings__search-field { gap: 4px; padding-inline: 6px; }
+.settings__search--android .settings__search-field > svg { flex: none; width: 14px; }
 .settings__search--android .settings__search-results {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  position: absolute;
-  inset: 100% 3px auto;
-  z-index: 2;
   max-height: 38vh;
   max-height: min(38dvh, 14rem);
   border-radius: var(--copper-radius-control);

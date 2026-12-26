@@ -11,9 +11,10 @@ const props = defineProps<{
 
 const wide = defineModel<boolean>("wide", { required: true });
 const layout = ref<HTMLElement>();
+const railScroll = ref<HTMLElement>();
 const contentScroll = ref<HTMLElement>();
 const body = ref<HTMLElement>();
-defineExpose({ contentScroll, body });
+defineExpose({ railScroll, contentScroll, body });
 
 watch(() => props.resetKey, () => {
   if (contentScroll.value) contentScroll.value.scrollTop = 0;
@@ -51,9 +52,8 @@ watchEffect((onCleanup) => {
 <template>
   <CoPage :scroll="false" :width="android ? 'default' : 'full'">
     <div ref="layout" class="settings-layout" :class="{ 'settings-layout--android': android, 'settings-layout--wide': !android && wide }">
-      <div v-if="android" class="settings__top-search"><slot name="search" /></div>
-      <aside v-show="android || wide || !detail" class="settings__rail">
-        <slot v-if="!android" name="search" />
+      <aside v-show="android || wide || !detail" ref="railScroll" class="settings__rail">
+        <slot name="search" />
         <slot name="navigation" />
       </aside>
       <div v-show="android || wide || detail" class="settings__detail">
@@ -146,14 +146,16 @@ watchEffect((onCleanup) => {
 
 .settings-layout:not(.settings-layout--android) .settings__body > :deep(*) { max-width: none; }
 
-/* Restore the pre-search Android proportions; only the search spans both columns. */
+/* The Android rail scrolls as one unit, including its search field. */
 .settings-layout--android {
   grid-template-columns: clamp(min(104px, 36%), 25%, var(--copper-subnav-w)) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--copper-space-2) clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
+  column-gap: clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
 }
 
-.settings__top-search { grid-column: 1 / -1; min-width: 0; }
+.settings-layout--android .settings__rail {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .settings-layout--android .settings__content-scroll { padding: 2px; }
 .settings-layout--android .settings__body { max-width: 840px; }
 
