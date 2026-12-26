@@ -54,6 +54,8 @@ tempfile = "3"
 # 内置 LIP 的 git 客户端：解压 packfile 对象与 delta 流。
 flate2 = "1"
 png = "0.17"
+# Wallpaper raster decoding with explicit format and allocation limits.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 base64 = "0.21"
 quick-xml = "0.41"
 async-trait = "0.1"

@@ -51,6 +51,7 @@ pub mod theme;
 pub mod tips;
 pub mod updater;
 pub mod window;
+pub(crate) mod wallpaper;
 pub(crate) mod game_install_state;
 
 pub(crate) mod telemetry;

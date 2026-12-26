@@ -12,6 +12,7 @@ import { computed } from "vue";
 import { Check, Monitor, Moon, Palette, Sun, SunMoon } from "@lucide/vue";
 
 import SettingSection from "./SettingSection.vue";
+import WallpaperSettings from "./WallpaperSettings.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
@@ -137,6 +138,8 @@ function pickAccent(event: Event): void {
       </div>
       <p class="appearance-tab__hint">{{ t("settings.appearance.accent_hint") }}</p>
     </SettingSection>
+
+    <WallpaperSettings />
 
     <SettingSection title-key="settings.appearance.motion">
       <div class="motion">

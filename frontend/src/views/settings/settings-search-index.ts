@@ -28,6 +28,18 @@ const catalog = {
   appearance: [
     section("settings.appearance.theme_section", "theme"),
     section("settings.general.accent_color", "accent"),
+    section("settings.wallpaper.title", "wallpaper"),
+    row("settings.wallpaper.directory", undefined, undefined, "wallpaper_directory"),
+    custom("section-settings.wallpaper.title", "settings.wallpaper.order", "wallpaper_order"),
+    custom("section-settings.wallpaper.title", "settings.wallpaper.fit", "wallpaper_fit"),
+    custom("section-settings.wallpaper.title", "settings.wallpaper.image_adjustments", "wallpaper_adjustments"),
+    row("settings.wallpaper.base", undefined, undefined, "wallpaper_base"),
+    section("settings.material.title", "material"),
+    row("settings.material.presets", undefined, undefined, "material_presets"),
+    row("settings.material.surface_opacity"),
+    row("settings.material.surface_blur"),
+    row("settings.material.overlay_opacity"),
+    row("settings.material.readability", "settings.material.readability_hint"),
     section("settings.appearance.motion", "motion"),
   ],
   storage: [

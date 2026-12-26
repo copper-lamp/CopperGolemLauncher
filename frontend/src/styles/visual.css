@@ -11,25 +11,23 @@
   box-shadow: var(--copper-shadow-card);
 }
 
+html[data-wallpaper-material="active"] :is(.co-material-card, .side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail) { background-color: var(--copper-material-card-tint); }
+html[data-wallpaper-material="active"] :is(.co-material-popover, .titlebar__search-popover) { background-color: var(--copper-material-popover-tint); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  html[data-wallpaper-material="active"] .co-material-card {
-    background-color: var(--copper-material-card-tint);
+  html[data-wallpaper-material="active"] :is(.side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail) {
     -webkit-backdrop-filter: blur(var(--copper-material-card-blur));
     backdrop-filter: blur(var(--copper-material-card-blur));
   }
-
-  html[data-wallpaper-material="active"] .co-material-popover {
-    background-color: var(--copper-material-popover-tint);
+  html[data-wallpaper-material="active"] :is(.co-material-popover, .titlebar__search-popover) {
     -webkit-backdrop-filter: blur(var(--copper-material-popover-blur));
     backdrop-filter: blur(var(--copper-material-popover-blur));
   }
-
-  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-    html[data-wallpaper-material="active"] :is(.co-material-card, .co-material-popover) {
-      background-color: var(--copper-surface);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  html[data-wallpaper-material="active"] :is(.co-material-card, .side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail, .co-material-popover, .titlebar__search-popover) {
+    background-color: var(--copper-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

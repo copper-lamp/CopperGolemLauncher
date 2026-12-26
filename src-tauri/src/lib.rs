@@ -224,6 +224,7 @@ pub fn run() {
         if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
     }));
     builder
+        .manage(commands::wallpaper::WallpaperState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // 附加模块前端产物经自定义协议暴露（Windows/安卓映射为 http://cglmod.localhost）。
@@ -503,6 +504,11 @@ pub fn run() {
             commands::settings::settings_get,
             commands::settings::settings_set,
             commands::settings::settings_set_many,
+            commands::wallpaper::wallpaper_status,
+            commands::wallpaper::wallpaper_choose,
+            commands::wallpaper::wallpaper_open,
+            commands::wallpaper::wallpaper_clear,
+            commands::wallpaper::wallpaper_next,
             commands::translation::translation_routing,
             commands::translation::translation_providers,
             commands::translation::translation_config,

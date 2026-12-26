@@ -19,7 +19,7 @@ withDefaults(
   <div :data-settings-anchor="'row-' + labelKey" tabindex="-1" :aria-label="t(labelKey)" class="setting-row" :class="{ 'setting-row--wide': wide }">
     <div class="setting-row__text">
       <div class="setting-row__label">{{ t(labelKey) }}</div>
-      <div v-if="hintKey" class="setting-row__hint">{{ t(hintKey) }}</div>
+      <div v-if="hintKey || $slots.hint" class="setting-row__hint"><slot name="hint">{{ t(hintKey) }}</slot></div>
     </div>
     <div class="setting-row__control">
       <slot />

@@ -53,7 +53,7 @@ pub fn settings_get(
     kernel: State<'_, KernelContext>,
     key: String,
 ) -> CommandResult<Option<Value>> {
-    if key == crate::services::telemetry::EPOCH { return Ok(None); }
+    if key == crate::services::telemetry::EPOCH || key == crate::services::wallpaper::DIRECTORY_KEY { return Ok(None); }
     Ok(kernel.settings().get::<Value>(&key))
 }
 
