@@ -2181,12 +2181,18 @@ onUnmounted(() => {
 }
 
 .cd-doc-switch__control {
-  --copper-segment-track: var(--copper-material-panel);
+  /* 壁纸材质允许无底色；切换入口仍需有一层可读的轨道。 */
+  --copper-segment-track: var(--copper-material-card-solid);
   display: flex;
   inline-size: max-content;
   max-inline-size: none;
-  -webkit-backdrop-filter: var(--copper-material-panel-filter);
-  backdrop-filter: var(--copper-material-panel-filter);
+  min-block-size: var(--copper-control-h);
+}
+
+@supports (background-color: color-mix(in srgb, black, white)) {
+  .cd-doc-switch__control {
+    --copper-segment-track: color-mix(in srgb, var(--copper-material-panel) 10%, var(--copper-material-card-solid));
+  }
 }
 
 .cd-detail-page {
