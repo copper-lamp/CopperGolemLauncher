@@ -25,7 +25,7 @@ export function installCommands(router: Router, d: WorkerDescriptor, current: ()
         controller.signal.throwIfAborted();
         if (path && router.currentRoute.value.path !== path) throw new Error("inactive_route");
         const generation = current(); if (!generation) throw new Error("inactive");
-        const result = await generation.call("command", cmd.id, "ui.command", { name: cmd.id, params: null, slot: action.slot }, controller.signal);
+        const result = await generation.dispatchCommand(cmd.id, { name: cmd.id, params: null, slot: action.slot }, controller.signal);
         if (current() !== generation || controller.signal.aborted) return;
         if (result && typeof result === "object" && !Array.isArray(result) && typeof result.navigate === "string") {
           const target = d.contributions.routes.find(r => r.id === result.navigate);

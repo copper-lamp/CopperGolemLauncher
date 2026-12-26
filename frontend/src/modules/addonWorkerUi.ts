@@ -159,7 +159,7 @@ export function registerWorkerUi(router: Router, descriptor: WorkerDescriptor, c
             const selected: typeof originals = [];
             for (let start = 0; start < originals.length; start += 64) {
               const page = originals.slice(start, start + 64);
-              const ids = await owner.call("command", source, "ui.command", { name: source, params: { refresh, kind, start,
+              const ids = await owner.dispatchCommand(source, { name: source, params: { refresh, kind, start,
                 rows: page.map(row => ({ id: row.id, kind: row.kind, packageType: row.packageType, gameVersion: row.gameVersion, hasLoader: row.hasLoader, downloaded: row.downloaded })) } }, lifetime.signal);
               if (!Array.isArray(ids) || ids.length > page.length || new Set(ids).size !== ids.length) throw new Error("invalid_catalog");
               for (const id of ids) {

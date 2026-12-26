@@ -31,7 +31,7 @@ export function dualView(router: Router, d: WorkerDescriptor, kind: WorkerUiKind
     watch(() => router.currentRoute.value.query.entity, () => {
       if (kind === "route" && started && state.value === "custom" && router.currentRoute.value.meta.addonModuleId === d.id) void open();
     });
-    const call = async (method: ViewMethod, params: Data, signal = controller.signal) => {
+    const sendView = async (method: ViewMethod, params: Data, signal = controller.signal) => {
       signal.throwIfAborted();
       const generation = publication; const owned = controller.signal;
       if (!generation || current() !== generation || owned.aborted) throw new WorkerSdkError("generation_revoked");
@@ -50,7 +50,7 @@ export function dualView(router: Router, d: WorkerDescriptor, kind: WorkerUiKind
       if (busy.value || !tree.value) return false;
       const generation = serial, previous = tree.value; busy.value = true;
       try {
-        const out = await call("ui.event", { nodeId, event, payload, revision: previous.revision, operationKey: uid() });
+        const out = await sendView("ui.event", { nodeId, event, payload, revision: previous.revision, operationKey: uid() });
         if (generation !== serial) return false;
         if (out && typeof out === "object" && !Array.isArray(out) && typeof out.navigate === "string") {
           const route = d.contributions.routes.find(r => r.id === out.navigate);
@@ -69,14 +69,14 @@ export function dualView(router: Router, d: WorkerDescriptor, kind: WorkerUiKind
           if (resyncPending) { resyncPending = false; void sync(); }
         }
       }
-    }, (params, signal) => call("ui.range", { ...params, revision: tree.value?.revision ?? 0 }, signal), name => {
+    }, (params, signal) => sendView("ui.range", { ...params, revision: tree.value?.revision ?? 0 }, signal), name => {
       const descriptor = publication?.descriptor ?? d;
       return new URL(`/v5/${descriptor.id}/${descriptor.install_id}/${name}`, descriptor.entry_url).href;
     });
     async function sync() {
       const turn = ++refresh, id = viewId;
       try {
-        const next = await call("ui.open", { environment: context() });
+        const next = await sendView("ui.open", { environment: context() });
         if (turn === refresh && id === viewId) { tree.value = validateTree(next, id); state.value = "host"; }
       } catch { if (turn === refresh && id === viewId) state.value = "error"; }
     }
@@ -135,13 +135,13 @@ export function dualView(router: Router, d: WorkerDescriptor, kind: WorkerUiKind
             });
             clearCrumbs?.(); clearCrumbs = setAddonBreadcrumbs(d.id, crumbs); return null;
           }
-          if (method === "snapshot") return call("ui.snapshot", { entity: typeof entity === "string" ? entity : null }, abort);
+          if (method === "snapshot") return sendView("ui.snapshot", { entity: typeof entity === "string" ? entity : null }, abort);
           if (method !== "command" || !args || typeof args !== "object" || Array.isArray(args) || typeof args.name !== "string"
             || !v.commands.includes(args.name)) throw new WorkerSdkError("command_denied");
           const cmd = d.contributions.commands?.find(c => c.id === args.name);
           if (paused && !cmd?.allow_suspended) throw new WorkerSdkError("view_paused");
           if (!cmd || cmd.dangerous) throw new WorkerSdkError("host_confirmation_required");
-          return call("ui.command", { name: args.name, params: args.params ?? null, operationKey: uid() }, abort);
+          return sendView("ui.command", { name: args.name, params: args.params ?? null, operationKey: uid() }, abort);
         }, signal, () => { if (serial === attempt) { close(); state.value = "error"; } });
         signal.throwIfAborted(); push = send;
         watchEnvironment(() => send("environment", context()), signal);
@@ -150,7 +150,7 @@ export function dualView(router: Router, d: WorkerDescriptor, kind: WorkerUiKind
     function pause(value: boolean) {
       paused = value; if (!publication) return;
       push?.("visibility", !value);
-      void call(value ? "ui.suspend" : "ui.resume", {}).catch(() => {});
+      void sendView(value ? "ui.suspend" : "ui.resume", {}).catch(() => {});
       if (!value && state.value === "host") { if (busy.value) resyncPending = true; else void sync(); }
     }
     onDeactivated(() => pause(true)); onActivated(() => { if (paused) pause(false); });

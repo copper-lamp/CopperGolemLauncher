@@ -12,7 +12,7 @@ export function attachHooks(d: WorkerDescriptor, current: () => WorkerPublicatio
     if (!current()) await activate();
     if (signal.aborted || !hooks.has(hook)) return;
     const owner = current(); if (!owner) return;
-    await owner.call("command", id, "ui.command", { name: id, params: { topic, instanceName: name } }, signal);
+    await owner.dispatchCommand(id, { name: id, params: { topic, instanceName: name } }, signal);
   };
   hooks.add(hook);
   if (!listening) {

@@ -39,6 +39,7 @@ export interface WorkerPublication {
   packs: WorkerPacks | undefined;
   retain(): () => void;
   idle(): Promise<boolean>;
+  dispatchCommand(id: string, params: Record<string, WorkerJson>, signal: AbortSignal): Promise<WorkerJson>;
   subscribe(topic: string, listener: (value: WorkerJson) => void): () => void;
   call(kind: WorkerUiKind, id: string, method: ViewMethod, params: Record<string, WorkerJson>, signal: AbortSignal): Promise<WorkerJson>;
 }
@@ -137,8 +138,13 @@ export function createWorkerAddonHost(deps: WorkerRuntimeDeps, changed: (value?:
         async idle() {
           if (!quiet()) return false;
           const session = await backend;
-          const idle = await session.call("lifecycle.idle", {}, session.stopped);
+          const idleMethod = "lifecycle.idle";
+          const idle = await session.call(idleMethod, {}, session.stopped);
           return idle === true && quiet() && slot.active?.contributions === publication;
+        },
+        dispatchCommand(id, params, signal) {
+          const kind: WorkerUiKind = "command";
+          return publication.call(kind, id, "ui.command", params, signal);
         },
         subscribe(topic, listener) {
           if (revoked || slot.active?.contributions !== publication) throw new WorkerSdkError("generation_revoked");
