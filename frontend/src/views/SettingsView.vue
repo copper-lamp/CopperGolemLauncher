@@ -64,8 +64,9 @@ const active = computed<TabId>(() => {
 
 const activeTab = computed(() => tabs.find(tab => tab.id === active.value));
 const wide = ref(false);
+const split = computed(() => isAndroid.value || wide.value);
 const detail = computed(() => childPage.value || tabs.some(tab => tab.id === route.query.tab) || !!route.hash);
-const scrollResetKey = computed(() => childPage.value ? route.path : active.value);
+const scrollResetKey = computed(() => childPage.value ? (isAndroid.value ? "storage-child" : route.path) : active.value);
 const isCleanup = computed(() => route.name === "settings-storage-cleanup");
 const shell = ref<InstanceType<typeof SettingsPageShell>>();
 const nav = ref<HTMLElement>();
@@ -98,7 +99,7 @@ const showResults = computed(() => expanded.value && !!normalizedQuery.value);
 watch([query, results], () => { selected.value = -1; });
 
 watchPostEffect(() => {
-  if (!wide.value) return;
+  if (!split.value) return;
   const scroller = nav.value;
   const button = scroller?.querySelector<HTMLElement>(`[data-category="${active.value}"]`);
   if (!scroller || !button || !scroller.clientHeight) return;
@@ -111,13 +112,13 @@ watchPostEffect(() => {
 function categoryRoute(id: TabId, hash = "") {
   return id === "storage"
     ? { name: "settings-storage", hash }
-    : { name: "settings", query: id === "general" && wide.value ? {} : { tab: id }, hash };
+    : { name: "settings", query: id === "general" && split.value ? {} : { tab: id }, hash };
 }
 
 async function selectTab(id: TabId) {
   expanded.value = false;
   await router.push(categoryRoute(id));
-  if (!wide.value && active.value === id) shell.value?.contentScroll?.focus({ preventScroll: true });
+  if (!split.value && active.value === id) shell.value?.contentScroll?.focus({ preventScroll: true });
 }
 
 function navigateTab(event: KeyboardEvent, id: TabId) {
@@ -128,7 +129,7 @@ function navigateTab(event: KeyboardEvent, id: TabId) {
   if (next < 0) return;
   event.preventDefault();
   const target = tabs[next]!.id;
-  if (wide.value) void selectTab(target);
+  if (split.value) void selectTab(target);
   nav.value?.querySelector<HTMLElement>(`[data-category="${target}"]`)?.focus();
 }
 
@@ -181,7 +182,7 @@ async function openResult(entry: SettingsSearchEntry) {
     if (unchanged) focusAnchor();
   } else {
     await selectTab(entry.category);
-    if (wide.value) shell.value?.contentScroll?.focus({ preventScroll: true });
+    if (split.value) shell.value?.contentScroll?.focus({ preventScroll: true });
   }
 }
 
@@ -233,9 +234,9 @@ async function backToCategories() {
 </script>
 
 <template>
-  <SettingsPageShell ref="shell" v-model:wide="wide" :detail="detail" :content-label="st(active)" :reset-key="scrollResetKey">
-    <template #navigation>
-      <div class="settings__search" @focusout="onSearchFocusOut">
+  <SettingsPageShell ref="shell" v-model:wide="wide" :android="isAndroid" :detail="detail" :content-label="st(active)" :reset-key="scrollResetKey">
+    <template #search>
+      <div class="settings__search" :class="{ 'settings__search--android': isAndroid }" @focusout="onSearchFocusOut">
         <div class="settings__search-field">
           <Search :size="17" aria-hidden="true" />
           <input
@@ -259,7 +260,7 @@ async function backToCategories() {
             <X :size="16" aria-hidden="true" />
           </button>
         </div>
-        <template v-if="showResults">
+        <div v-if="showResults" class="settings__search-results">
           <div v-if="!results.length" class="settings__empty" role="status">{{ t('settings.search.empty') }}</div>
           <ul id="settings-search-results" ref="resultsList" class="settings__results" role="listbox" :aria-label="t('settings.search.results')">
             <li
@@ -276,22 +277,24 @@ async function backToCategories() {
               <small v-if="result.entry.titleKey">{{ result.category }}</small>
             </li>
           </ul>
-        </template>
+        </div>
       </div>
+    </template>
+    <template #navigation>
       <nav ref="nav" class="settings__nav" :aria-label="t('settings.title')">
         <button
           v-for="tab in tabs"
           :key="tab.id"
           :data-category="tab.id"
           type="button"
-          :aria-current="(wide || detail) && active === tab.id ? 'page' : undefined"
+          :aria-current="(split || detail) && active === tab.id ? 'page' : undefined"
           @keydown="navigateTab($event,tab.id)"
-          :class="['settings__nav-item', { 'settings__nav-item--active': (wide || detail) && active === tab.id }]"
+          :class="['settings__nav-item', { 'settings__nav-item--active': (split || detail) && active === tab.id }]"
           @click="selectTab(tab.id)"
         >
           <component :is="tab.icon" :size="15" class="settings__nav-icon" />
           <span class="settings__nav-label">{{ st(tab.id) }}</span>
-          <ChevronRight v-if="!wide" :size="15" aria-hidden="true" />
+          <ChevronRight v-if="!split" :size="15" aria-hidden="true" />
         </button>
       </nav>
     </template>
@@ -308,7 +311,7 @@ async function backToCategories() {
 
     <!-- Storage loads independently of the main settings snapshot. -->
     <RouterView v-if="childPage" />
-    <div v-else :key="loaded ? active : 'loading'" class="settings__panel">
+    <div v-else :key="loaded ? active : 'loading'" class="settings__panel" :class="{ 'settings__panel--android': isAndroid }">
       <CoSkeleton v-if="!loaded" variant="settings" :label="t('common.loading')" />
       <GeneralTab v-else-if="active === 'general'" />
       <DownloadTab v-else-if="active === 'download'" />
@@ -337,6 +340,9 @@ async function backToCategories() {
   width: 100%;
   min-width: 0;
   margin-inline: auto;
+}
+
+.settings__panel:not(.settings__panel--android) > * {
   max-width: none;
 }
 
@@ -404,6 +410,21 @@ async function backToCategories() {
 .settings__search-field input::placeholder { color: var(--copper-text-secondary); }
 .settings__clear { display: grid; place-items: center; border: 0; background: transparent; color: var(--copper-text-secondary); min-width: 28px; min-height: 28px; border-radius: var(--copper-radius-control); cursor: pointer; }
 .settings__clear:hover { background: var(--copper-hover); }
+.settings__search-results { display: contents; }
+.settings__search--android { position: relative; max-height: none; }
+.settings__search--android .settings__search-results {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: absolute;
+  inset: 100% 3px auto;
+  z-index: 2;
+  max-height: 38vh;
+  max-height: min(38dvh, 14rem);
+  border-radius: var(--copper-radius-control);
+  background: var(--copper-material-popover);
+  box-shadow: var(--copper-shadow-card);
+}
 .settings__results { overflow: auto; overscroll-behavior: contain; min-height: 0; margin: 0; padding: 0; list-style: none; }
 .settings__result, .settings__empty { padding: var(--copper-space-2) var(--copper-space-3); border-radius: var(--copper-radius-md); overflow-wrap: anywhere; }
 .settings__result { display: grid; gap: 2px; cursor: pointer; }

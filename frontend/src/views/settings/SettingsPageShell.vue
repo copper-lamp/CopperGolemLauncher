@@ -3,6 +3,7 @@ import { ref, watch, watchEffect } from "vue";
 import CoPage from "../../components/layout/CoPage.vue";
 
 const props = defineProps<{
+  android: boolean;
   detail: boolean;
   contentLabel: string;
   resetKey: string;
@@ -20,6 +21,10 @@ watch(() => props.resetKey, () => {
 
 // Observe the usable page width (rather than viewport size), including on old Android WebViews.
 watchEffect((onCleanup) => {
+  if (props.android) {
+    wide.value = false;
+    return;
+  }
   const element = layout.value;
   if (!element) return;
   const update = () => { wide.value = element.clientWidth >= 760; };
@@ -44,13 +49,15 @@ watchEffect((onCleanup) => {
 </script>
 
 <template>
-  <CoPage :scroll="false" width="full">
-    <div ref="layout" class="settings-layout" :class="{ 'settings-layout--wide': wide }">
-      <aside v-show="wide || !detail" class="settings__rail">
+  <CoPage :scroll="false" :width="android ? 'default' : 'full'">
+    <div ref="layout" class="settings-layout" :class="{ 'settings-layout--android': android, 'settings-layout--wide': !android && wide }">
+      <div v-if="android" class="settings__top-search"><slot name="search" /></div>
+      <aside v-show="android || wide || !detail" class="settings__rail">
+        <slot v-if="!android" name="search" />
         <slot name="navigation" />
       </aside>
-      <div v-show="wide || detail" class="settings__detail">
-        <div class="settings__detail-header"><slot name="detail-header" /></div>
+      <div v-show="android || wide || detail" class="settings__detail">
+        <div v-if="!android" class="settings__detail-header"><slot name="detail-header" /></div>
         <div ref="contentScroll" class="settings__content-scroll" tabindex="0" role="region" :aria-label="contentLabel">
           <div
             ref="body"
@@ -134,9 +141,21 @@ watchEffect((onCleanup) => {
 .settings__body > :deep(*) {
   width: 100%;
   min-width: 0;
-  max-width: none;
   margin-inline: auto;
 }
+
+.settings-layout:not(.settings-layout--android) .settings__body > :deep(*) { max-width: none; }
+
+/* Restore the pre-search Android proportions; only the search spans both columns. */
+.settings-layout--android {
+  grid-template-columns: clamp(min(104px, 36%), 25%, var(--copper-subnav-w)) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--copper-space-2) clamp(var(--copper-space-2), 3%, var(--copper-split-gap));
+}
+
+.settings__top-search { grid-column: 1 / -1; min-width: 0; }
+.settings-layout--android .settings__content-scroll { padding: 2px; }
+.settings-layout--android .settings__body { max-width: 840px; }
 
 .settings__body :deep([data-settings-anchor]) {
   scroll-margin-block: var(--copper-space-3);

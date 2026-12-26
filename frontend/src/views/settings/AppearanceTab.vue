@@ -162,7 +162,8 @@ function pickAccent(event: Event): void {
   padding: var(--copper-space-3) 0 var(--copper-space-2);
 }
 
-.settings-body--stack-controls .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-body--stack-controls .theme-grid,
+.settings-layout--android .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .theme-card {
   display: flex;
