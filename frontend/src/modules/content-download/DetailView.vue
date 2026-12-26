@@ -40,7 +40,7 @@ import TipsRotator from "../../components/TipsRotator.vue";
 import CoPage from "../../components/layout/CoPage.vue";
 import CoSplitLayout from "../../components/layout/CoSplitLayout.vue";
 import CoBadge from "../../components/ui/CoBadge.vue";
-import CoTabStrip from "../../components/ui/CoTabStrip.vue";
+import CoSegmented from "../../components/ui/CoSegmented.vue";
 import {
   sourceBadgeLabel,
   sourceBadgeTone,
@@ -452,27 +452,40 @@ function normalizeDocuments(value: unknown): DetailDocument[] {
 const documentItems = computed<DetailDocument[]>(() => documents.value.map((item) => item.key === "readme" ? { ...item, html: displayedReadme.value ?? item.html } : item));
 const activeDocument = computed(() => documentItems.value.find((item) => item.key === activeDetailTab.value) ?? null);
 /**
- * 标签项：版本永远排第一，其后才是文档。
+ * 分段选项：版本永远排第一，其后才是文档。
  *
- * 不用消息计数或文档数量做徽标：数量随加载变化会推挤文字，而标签条需要稳定。
+ * 不用消息计数或文档数量做徽标，避免加载时推挤选项。
  */
-const documentTabItems = computed(() => [
-  { value: "versions", label: t(`${KB}.versions`), panelId: "cd-sec-versions" },
-  { value: "readme", label: t(`${KB}.readme`), panelId: "cd-panel-readme" },
+const documentOptions = computed(() => [
+  { value: "versions", label: t(`${KB}.versions`) },
+  { value: "readme", label: t(`${KB}.readme`) },
   ...documentItems.value.filter(({ key }) => key !== "readme" && key !== "versions").map(({ key, label }) => ({
     value: key,
     label,
-    panelId: "cd-panel-" + key,
   })),
 ]);
 /** 当前标签的显示名（面板 aria-label 与标题共用）。 */
 const activeTabLabel = computed(() =>
-  documentTabItems.value.find((item) => item.value === activeDetailTab.value)?.label ?? "",
+  documentOptions.value.find((item) => item.value === activeDetailTab.value)?.label ?? "",
 );
 // 主文档标签始终可用，只有动态扩展标签消失时才回到版本页。
-watch(documentTabItems, (items) => {
+watch(documentOptions, (items) => {
   if (!items.some((item) => item.value === activeDetailTab.value)) activeDetailTab.value = "versions";
 });
+
+function onDocumentSwitchKeydown(event: KeyboardEvent) {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  if (!(event.currentTarget instanceof HTMLElement)) return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll("button:not(:disabled)"));
+  const current = buttons.findIndex((button) => button === event.target);
+  if (current < 0) return;
+  const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+  const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (current + step + buttons.length) % buttons.length;
+  const next = buttons[index] as HTMLButtonElement;
+  event.preventDefault();
+  next.focus();
+  next.click();
+}
 
 function readmeFormat(src: string): ReadmeFormat {
   return src === "lip" || src === "lla" ? "markdown" : "html";
@@ -955,15 +968,20 @@ onUnmounted(() => {
         </section>
 
         <section id="cd-sec-intro" class="cd-doc-section">
-          <!-- 标签条常驻：详情到手即可切换，文档加载状态只影响文档面板 -->
-          <div class="cd-doc-tabs">
-            <CoTabStrip v-model="activeDetailTab" :items="documentTabItems" scrollable />
+          <!-- 切换器常驻；文档加载状态只影响文档面板。 -->
+          <div class="cd-doc-switch" @keydown="onDocumentSwitchKeydown">
+            <CoSegmented
+              v-model="activeDetailTab"
+              :options="documentOptions"
+              class="cd-doc-switch__control"
+              role="group"
+              :aria-label="[t(`${KB}.versions`), t(`${KB}.readme`)].join(' / ')"
+            />
           </div>
           <section
             v-if="activeDetailTab === 'versions'"
             id="cd-sec-versions"
             class="cd-versions cd-detail-tab-panel"
-            role="tabpanel"
             :aria-label="activeTabLabel"
           >
               <p v-if="isLip" class="cd-doc__state">{{ t(`${KB}.installTarget`, { target: targetLabel }) }}</p>
@@ -1012,7 +1030,6 @@ onUnmounted(() => {
             v-else
             :id="'cd-panel-' + activeDetailTab"
             class="cd-doc-panel-wrap cd-detail-tab-panel"
-            role="tabpanel"
             :aria-label="activeTabLabel"
           >
             <CoSkeleton v-if="readmeLoading" variant="document" :viewport="scrollEl" :label="t(`${KB}.docLoading`)" />
@@ -2153,16 +2170,21 @@ onUnmounted(() => {
   margin-top: var(--copper-space-6);
 }
 
-/* 吸顶底板只包住标签；窄窗仍由 CoTabStrip 横向滚动。 */
-.cd-doc-tabs {
+/* 只给分段控件铺材质；选项放不下时仅切换区横向滚动。 */
+.cd-doc-switch {
   position: sticky;
   top: 0;
   z-index: 3;
   inline-size: fit-content;
   max-inline-size: 100%;
-  padding-inline: var(--copper-space-3);
-  border-radius: var(--copper-radius-control);
-  background: var(--copper-material-panel);
+  overflow-x: auto;
+}
+
+.cd-doc-switch__control {
+  --copper-segment-track: var(--copper-material-panel);
+  display: flex;
+  inline-size: max-content;
+  max-inline-size: none;
   -webkit-backdrop-filter: var(--copper-material-panel-filter);
   backdrop-filter: var(--copper-material-panel-filter);
 }
@@ -2198,10 +2220,13 @@ html[data-form-factor="mobile"] .cd-detail-page {
   pointer-events: none;
 }
 
-/* 概览文字和吸顶标签可延伸到按钮左侧，保持各自独立的点击区。 */
-.cd-detail--drawer .cd-info__head,
-.cd-detail--drawer .cd-doc-tabs {
+/* 为抽屉目录按钮留出独立点击区。 */
+.cd-detail--drawer .cd-info__head {
   padding-inline-end: var(--cd-toc-clearance);
+}
+
+.cd-detail--drawer .cd-doc-switch {
+  max-inline-size: calc(100% - var(--cd-toc-clearance));
 }
 
 .cd-detail__toc-toggle {
