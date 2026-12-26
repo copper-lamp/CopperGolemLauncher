@@ -661,21 +661,21 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   <CoPage ref="pageRef" :scroll="false" width="full">
     <Teleport defer to="#copper-titlebar-inline-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="visibleLoading || !visibleItems.length" @toggle="toggleTranslation" />
+      <button
+        v-if="drawerMode"
+        class="list-page__filters-toggle"
+        type="button"
+        :aria-label="t(MB_KEY + '.filterTitle')"
+        :title="t(MB_KEY + '.filterTitle')"
+        aria-haspopup="dialog"
+        :aria-expanded="filtersOpen"
+        aria-controls="content-filter-rail"
+        @click="filtersOpen = true"
+      ><SlidersHorizontal :size="22" /></button>
     </Teleport>
 
     <div class="list-page" :class="{ 'list-page--drawer': drawerMode }">
       <div class="list-page__grid" :class="{ 'list-page__grid--drawer': drawerMode }">
-        <button
-          v-if="drawerMode"
-          class="list-page__filters-toggle"
-          type="button"
-          :aria-label="t(MB_KEY + '.filterTitle')"
-          :title="t(MB_KEY + '.filterTitle')"
-          aria-haspopup="dialog"
-          :aria-expanded="filtersOpen"
-          aria-controls="content-filter-rail"
-          @click="filtersOpen = true"
-        ><SlidersHorizontal :size="22" /></button>
       <!-- 左：结果列表 -->
       <div class="list-page__result-pane">
       <section ref="resultsRef" class="list-page__results" :class="{ 'list-page__results--back-to-top': showBackToTop }" @scroll="onResultsScroll">
@@ -1191,39 +1191,54 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   position: relative;
   z-index: 1;
 }
+.list-page__grid--drawer .list-page__rows { gap: 6px; }
 .list-page__grid--drawer .content-card {
-  --market-thumb-size: 56px;
-  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(72px, 24%);
-  grid-template-areas: "thumb title aside" "thumb desc aside" ". tags aside";
-  grid-template-rows: 44px minmax(0, 1fr) 20px;
-  block-size: calc(100px + 2.666667rem);
-  column-gap: var(--copper-space-2);
-  row-gap: 10px;
-  padding: var(--copper-space-2);
+  --market-thumb-size: 46px;
+  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(0, 26%);
+  grid-template-areas: "thumb title aside" "thumb desc aside" "thumb tags aside";
+  grid-template-rows: 20px 16px 16px;
+  block-size: 72px;
+  align-content: center;
+  gap: 2px 8px;
+  padding: 6px 8px;
 }
-.list-page__grid--drawer .content-card__title-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "name" "badges";
-  gap: 0;
-  max-block-size: 44px;
-  overflow: hidden;
-}
-.list-page__grid--drawer .content-card__name { grid-area: name; }
-.list-page__grid--drawer .content-card__badges { grid-area: badges; max-width: 100%; }
+.list-page__grid--drawer .content-card__thumb { align-self: center; }
+.list-page__grid--drawer .content-card__title-row { min-block-size: 0; }
+.list-page__grid--drawer .content-card__name { font-size: var(--copper-font-size-md); }
+.list-page__grid--drawer .content-card__badges { flex: 0 0 auto; max-width: 50%; }
 .list-page__grid--drawer .content-card__badges :deep(.co-badge) {
-  font-size: var(--copper-type-caption);
-  padding-block: 0;
+  font-size: var(--copper-font-size-xs);
+  padding: 0 5px;
 }
-.list-page__grid--drawer .content-card__desc { -webkit-line-clamp: 1; }
+.list-page__grid--drawer .content-card__desc {
+  font-size: var(--copper-font-size-sm);
+  -webkit-line-clamp: 1;
+}
+.list-page__grid--drawer .content-card__tags,
+.list-page__grid--drawer .content-card__tag { height: 16px; line-height: 16px; }
 .list-page__grid--drawer .content-card__aside {
-  align-self: center;
+  flex-direction: row;
+  justify-content: flex-end;
+  align-items: center;
 }
 .list-page__grid--drawer .content-card__meta {
-  gap: 4px;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-items: end;
+  gap: 3px 7px;
   font-size: var(--copper-font-size-xs);
 }
 .list-page__grid--drawer .content-card__meta-item { min-width: 0; }
+.list-page__grid--drawer .content-card__meta-item:last-child { grid-column: 1 / -1; }
+.list-page__grid--drawer .content-card__favorite { flex-shrink: 0; }
+
+/* 竖屏优先留出标题宽度，右侧采用两行简要数据。 */
+@media (max-width: 580px) {
+  .list-page__grid--drawer .content-card { grid-template-columns: 40px minmax(0, 1fr) minmax(66px, 29%); --market-thumb-size: 40px; }
+  .list-page__grid--drawer .content-card__meta { grid-template-columns: minmax(0, 1fr); }
+  .list-page__grid--drawer .content-card__meta-item:first-child { display: none; }
+}
 
 .content-card__desc {
   grid-area: desc;
@@ -1583,20 +1598,17 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 
 .list-page__grid--drawer {
   position: relative;
-  --market-action-inset: var(--copper-space-3);
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  row-gap: var(--copper-space-2);
+  grid-template-rows: minmax(0, 1fr);
 }
 
-/* 给筛选按钮单独的操作行，不覆盖第一张结果卡片的收藏按钮。 */
+/* 筛选入口属于标题栏，不参与结果列表布局。 */
 .list-page__filters-toggle {
-  justify-self: end;
-  margin-inline-end: var(--market-action-inset);
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
   border: 0;
   border-radius: var(--copper-radius-full);
   background: var(--copper-accent);
