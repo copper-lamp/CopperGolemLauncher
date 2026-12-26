@@ -83,10 +83,14 @@ function report(error: unknown): void { showToast(t("settings.wallpaper.operatio
 async function decodeNext(): Promise<void> {
   const next = await call<{ url: string } | null>("wallpaper_next", { order: wallpaperConfig.value.order });
   if (!next) throw new Error("No readable wallpaper in the selected folder");
-  if (!/^data:image\/(?:png|jpeg|webp|gif|bmp);base64,/i.test(next.url)) throw new Error("Unexpected wallpaper format");
+  if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|avif);base64,/i.test(next.url)) throw new Error("Unexpected wallpaper format");
   const candidate = new Image();
   candidate.src = next.url;
   await candidate.decode();
+  const { naturalWidth: width, naturalHeight: height } = candidate;
+  if (!width || !height || width > 8192 || height > 8192 || width * height * 4 > 96 * 1024 * 1024) {
+    throw new Error("Wallpaper dimensions exceed the supported limits");
+  }
   wallpaperUrl.value = next.url;
 }
 async function run(action: () => Promise<void>, notify = true): Promise<void> {

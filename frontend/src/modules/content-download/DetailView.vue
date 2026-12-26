@@ -1170,7 +1170,9 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
 }
 
 .cd-rail__title {
@@ -1235,7 +1237,7 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   padding: var(--copper-space-4);
 }
 
@@ -1644,7 +1646,7 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   overflow: hidden;
   /* 锚点跳转落点让开吸顶的标签条。 */
   scroll-margin-top: 72px;
@@ -1864,7 +1866,9 @@ onUnmounted(() => {
   width: min(420px, calc(100vw - var(--copper-space-6)));
   padding: var(--copper-space-4);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0;
   box-shadow: var(--copper-shadow-card);
 }

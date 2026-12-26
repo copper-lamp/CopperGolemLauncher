@@ -248,7 +248,9 @@ onUnmounted(() => {
 
 .name-dialog__card {
   width: min(420px, calc(100vw - 48px));
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0;
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);

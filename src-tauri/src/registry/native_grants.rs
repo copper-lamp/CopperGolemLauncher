@@ -21,6 +21,7 @@ use crate::registry::native_backend::NativeError;
 pub(crate) const FILESYSTEM_SELECT: &str = "filesystem:select";
 pub(crate) const BROWSER_OPEN: &str = "browser:open";
 pub(crate) const CREDENTIALS_MANAGE: &str = "credentials:manage";
+pub(crate) use copper_native_module_protocol::android_sessions::{MICROPHONE_CAPABILITY as ANDROID_MICROPHONE, VPN_CAPABILITY as ANDROID_VPN};
 const ONCE_TTL: Duration = Duration::from_secs(5 * 60);
 const WORKSPACE_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_ONCE_PER_OWNER: usize = 64;
@@ -117,6 +118,8 @@ impl NativeGrants {
 
     pub(crate) fn invalidate_owner(&self, module_id: &str) {
         self.active.lock().retain(|_, grant| grant.owner != module_id);
+        #[cfg(target_os = "android")]
+        crate::platform::android::revoke_system_sessions(module_id);
     }
 
     fn connection(&self) -> Result<Connection, NativeError> {
@@ -284,6 +287,45 @@ impl NativeGrants {
         params: Value,
     ) -> Result<Value, NativeError> {
         match method {
+            "android.vpn.status" | "android.vpn.request" | "android.microphone.status" | "android.microphone.request" => {
+                let capability = if method.starts_with("android.vpn.") { ANDROID_VPN } else { ANDROID_MICROPHONE };
+                require_capability(capabilities, capability)?;
+                if !params.is_null() && params.as_object().is_none_or(|p| !p.is_empty()) {
+                    return Err(invalid_args());
+                }
+                #[cfg(target_os = "android")]
+                {
+                    let kind = if capability == ANDROID_VPN { "vpn" } else { "microphone" };
+                    let prompt = method.ends_with(".request");
+                    let owner = module_id.to_owned();
+                    let state = tokio::task::spawn_blocking(move || crate::platform::android::system_consent(kind, &owner, prompt))
+                        .await.map_err(|_| worker_error())?
+                        .map_err(|e| NativeError::new("android_consent_unavailable", e))?;
+                    Ok(json!({ "state": match state { 0 => "granted", 1 => "pending", _ => "not_granted" } }))
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(NativeError::new("unsupported_platform", "Android system consent is unavailable on this platform"))
+            }
+            copper_native_module_protocol::android_sessions::VPN_START
+            | copper_native_module_protocol::android_sessions::VPN_STATUS
+            | copper_native_module_protocol::android_sessions::VPN_STOP
+            | copper_native_module_protocol::android_sessions::VOICE_START
+            | copper_native_module_protocol::android_sessions::VOICE_STATUS
+            | copper_native_module_protocol::android_sessions::VOICE_STOP
+            | copper_native_module_protocol::android_sessions::VOICE_MUTE => {
+                let capability = if method.starts_with("android.vpn.") { ANDROID_VPN } else { ANDROID_MICROPHONE };
+                require_capability(capabilities, capability)?;
+                #[cfg(target_os = "android")]
+                {
+                    let owner = module_id.to_owned();
+                    let method = method.to_owned();
+                    tokio::task::spawn_blocking(move || crate::platform::android::system_session(&method, &owner, params))
+                        .await.map_err(|_| worker_error())?
+                        .map_err(|e| NativeError::new("android_session_failed", e))
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(NativeError::new("unsupported_platform", "Android sessions are unavailable on this platform"))
+            }
             "filesystem.resolve" => {
                 require_capability(capabilities, FILESYSTEM_SELECT)?;
                 let args: ResolveArgs = serde_json::from_value(params).map_err(|_| invalid_args())?;

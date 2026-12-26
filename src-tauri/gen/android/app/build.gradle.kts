@@ -120,6 +120,7 @@ rust {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation(project(":minecraft"))
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.webkit:webkit:1.14.0")

@@ -350,7 +350,7 @@ function goBack() {
   gap: 6px;
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 

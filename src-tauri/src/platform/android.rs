@@ -99,6 +99,50 @@ pub extern "system" fn Java_com_copperlamp_coppergolem_game_CopperGameHostBridge
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn system_consent(kind: &str, requester: &str, prompt: bool) -> Result<i32, String> {
+    let vm = ANDROID_VM.get().ok_or("Android VM unavailable")?;
+    let bridge = ANDROID_BRIDGE.get().ok_or("Android host unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let kind = env.new_string(kind).map_err(|e| e.to_string())?;
+    let requester = env.new_string(requester).map_err(|e| e.to_string())?;
+    let result = env.call_static_method(bridge, "systemConsent", "(Ljava/lang/String;Ljava/lang/String;Z)I",
+        &[JValue::Object(&kind), JValue::Object(&requester), JValue::Bool(u8::from(prompt))]);
+    if matches!(result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.and_then(|v| v.i()).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn system_session(method: &str, owner: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let vm = ANDROID_VM.get().ok_or("Android VM unavailable")?;
+    let bridge = ANDROID_BRIDGE.get().ok_or("Android host unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let method = env.new_string(method).map_err(|e| e.to_string())?;
+    let owner = env.new_string(owner).map_err(|e| e.to_string())?;
+    let params = env.new_string(params.to_string()).map_err(|e| e.to_string())?;
+    let result = env.call_static_method(bridge, "systemSession", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        &[JValue::Object(&method), JValue::Object(&owner), JValue::Object(&params)]);
+    if matches!(&result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    let result = JString::from(result.and_then(|v| v.l()).map_err(|e| e.to_string())?);
+    let text: String = env.get_string(&result).map_err(|e| e.to_string())?.into();
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn revoke_system_sessions(owner: &str) {
+    let (Some(vm), Some(bridge)) = (ANDROID_VM.get(), ANDROID_BRIDGE.get()) else { return; };
+    let Ok(mut env) = vm.attach_current_thread() else { return; };
+    let Ok(owner) = env.new_string(owner) else { return; };
+    if env.call_static_method(bridge, "revokeSystemSessions", "(Ljava/lang/String;)V", &[JValue::Object(&owner)]).is_err() {
+        let _ = env.exception_clear();
+        log::warn!("[android-session] unable to revoke extension sessions");
+    }
+}
+
 fn encode_uri_query_component(value: &str) -> String {
     value.bytes().fold(String::new(), |mut encoded, byte| {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

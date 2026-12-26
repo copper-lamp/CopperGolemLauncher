@@ -224,6 +224,7 @@ fn extension_format(name: &OsString) -> Option<(ImageFormat, &'static str)> {
         "webp" => (ImageFormat::WebP, "image/webp"),
         "gif" => (ImageFormat::Gif, "image/gif"),
         "bmp" => (ImageFormat::Bmp, "image/bmp"),
+        "avif" => (ImageFormat::Avif, "image/avif"),
         _ => return None,
     })
 }
@@ -268,6 +269,12 @@ fn load_image(dir: &Directory, name: &OsString) -> Option<WallpaperImage> {
     let (format, mime) = extension_format(name)?;
     if image::guess_format(&bytes).ok()? != format {
         return None;
+    }
+    // AVIF is decoded by the WebView sandbox. Avoid requiring native dav1d on every host.
+    if format == ImageFormat::Avif {
+        return Some(WallpaperImage {
+            url: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+        });
     }
     let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
     let mut limits = Limits::default();
@@ -422,6 +429,30 @@ mod tests {
             names,
             ["2.PNG", "10.PNG", "image11.png", "image99.png"].map(OsString::from)
         );
+    }
+
+    #[test]
+    fn wallpaper_counts_avif_and_checks_its_signature() {
+        let temp = tempfile::tempdir().unwrap();
+        let canonical = temp.path().canonicalize().unwrap();
+        let dir = Directory {
+            display: canonical.to_string_lossy().into_owned(),
+            canonical,
+            last_name: None,
+        };
+        // Signature-only fixture: pixel decoding is owned by the WebView.
+        fs::write(
+            dir.canonical.join("image.AVIF"),
+            b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1avif",
+        )
+        .unwrap();
+        fs::write(dir.canonical.join("fake.avif"), b"not an image").unwrap();
+        assert!(candidates(&dir).unwrap().contains(&"image.AVIF".into()));
+        assert!(load_image(&dir, &"image.AVIF".into())
+            .unwrap()
+            .url
+            .starts_with("data:image/avif;base64,"));
+        assert!(load_image(&dir, &"fake.avif".into()).is_none());
     }
 
     #[test]

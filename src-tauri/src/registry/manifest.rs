@@ -50,6 +50,8 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "browser:open",
     "credentials:manage",
     "game:inject",
+    super::native_grants::ANDROID_VPN,
+    super::native_grants::ANDROID_MICROPHONE,
     copper_native_module_protocol::core_services::SETTINGS_READ,
     copper_native_module_protocol::core_services::SETTINGS_WRITE,
     copper_native_module_protocol::core_services::LOCALE_READ,

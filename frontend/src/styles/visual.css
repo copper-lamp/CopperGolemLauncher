@@ -1,34 +1,47 @@
-/* Shared surface recipes. Opt in only on bounded foreground surfaces. */
-.co-material-card {
-  background-color: var(--copper-material-card-solid);
-  border-radius: var(--copper-radius-card);
-  box-shadow: var(--copper-shadow-card);
+/* Public material contract for host and in-window extensions. */
+:root {
+  --copper-material-card: var(--copper-material-card-solid);
+  --copper-material-panel: var(--copper-material-card-solid);
+  --copper-material-popover: var(--copper-material-popover-solid);
+  --copper-material-panel-filter: none;
+  --copper-material-popover-filter: none;
 }
-
-.co-material-popover {
-  background-color: var(--copper-material-popover-solid);
-  border-radius: var(--copper-radius-card);
-  box-shadow: var(--copper-shadow-card);
-}
-
-html[data-wallpaper-material="active"] :is(.co-material-card, .side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail) { background-color: var(--copper-material-card-tint); }
-html[data-wallpaper-material="active"] :is(.co-material-popover, .titlebar__search-popover) { background-color: var(--copper-material-popover-tint); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  html[data-wallpaper-material="active"] :is(.side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail) {
-    -webkit-backdrop-filter: blur(var(--copper-material-card-blur));
-    backdrop-filter: blur(var(--copper-material-card-blur));
+  :root[data-wallpaper-material="active"] {
+    --copper-material-wallpaper-tint: var(--copper-material-card-tint);
+    --copper-material-wallpaper-popover-tint: var(--copper-material-popover-tint);
+    --copper-material-card: var(--copper-material-card-tint);
+    --copper-material-panel: var(--copper-material-card-tint);
+    --copper-material-popover: var(--copper-material-popover-tint);
+    --copper-material-panel-filter: blur(var(--copper-material-card-blur));
+    --copper-material-popover-filter: blur(var(--copper-material-popover-blur));
   }
-  html[data-wallpaper-material="active"] :is(.co-material-popover, .titlebar__search-popover) {
-    -webkit-backdrop-filter: blur(var(--copper-material-popover-blur));
-    backdrop-filter: blur(var(--copper-material-popover-blur));
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    :root[data-wallpaper-material="active"] {
+      --copper-material-wallpaper-tint: initial;
+      --copper-material-wallpaper-popover-tint: initial;
+      --copper-material-card: var(--copper-material-card-solid);
+      --copper-material-panel: var(--copper-material-card-solid);
+      --copper-material-popover: var(--copper-material-popover-solid);
+      --copper-material-panel-filter: none;
+      --copper-material-popover-filter: none;
+    }
   }
 }
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  html[data-wallpaper-material="active"] :is(.co-material-card, .side-nav, .mobile-nav, .titlebar, .settings-layout--wide .settings__rail, .settings-layout--wide .settings__detail, .co-material-popover, .titlebar__search-popover) {
-    background-color: var(--copper-surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+.co-material-card, .co-material-popover {
+  border-radius: var(--copper-radius-card);
+  box-shadow: var(--copper-shadow-card);
+}
+.co-material-card { background-color: var(--copper-material-card); }
+.co-material-panel {
+  background-color: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
+}
+.co-material-popover {
+  background-color: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
 }
 
 /* Shared Vue transitions: only transform and opacity; no animation frame loop. */

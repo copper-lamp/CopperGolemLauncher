@@ -1,0 +1,7 @@
+<resources>
+    <string name="copper_vpn_title">CopperCore VPN</string>
+    <string name="copper_vpn_request">%1$s wants to use relay %2$s for these launcher destinations only: %3$s. The relay operator can read or modify traffic that is not separately encrypted. If another VPN is active, Android may replace it.</string>
+    <string name="copper_vpn_connect">Connect VPN</string>
+    <string name="copper_vpn_notification">VPN session requested by %1$s</string>
+    <string name="copper_vpn_stop">Disconnect</string>
+</resources>

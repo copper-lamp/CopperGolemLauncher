@@ -145,7 +145,9 @@ function resizeWithKey(event: KeyboardEvent) {
   justify-content: space-between;
   width: var(--copper-nav-w);
   flex-shrink: 0;
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: 2px 0 10px color-mix(in srgb, #000 4%, transparent);
   transition: width 240ms var(--copper-easing);
 }

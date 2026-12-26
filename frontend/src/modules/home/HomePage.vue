@@ -656,7 +656,9 @@ function goDownload() {
   width: min(720px, 100%);
   padding: 8px;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow);
 }
 

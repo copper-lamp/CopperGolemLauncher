@@ -136,11 +136,24 @@ impl LogBudget {
 
 fn describe(caps: &[String]) -> SdkDescription {
     use copper_native_module_protocol::{downloads as d, instance_source as i, providers as p};
+    use copper_native_module_protocol::android_sessions as a;
+    let android = cfg!(target_os = "android");
     let windows = cfg!(target_os = "windows");
     let game = cfg!(any(target_os = "windows", target_os = "android"));
     let desktop_paths = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
     let rows: &[(&str, bool, &[&str])] = &[
         (SDK_DESCRIBE, true, &[]),
+        (a::VPN_PERMISSION_STATUS, android, &[a::VPN_CAPABILITY]),
+        (a::VPN_PERMISSION_REQUEST, android, &[a::VPN_CAPABILITY]),
+        (a::MICROPHONE_PERMISSION_STATUS, android, &[a::MICROPHONE_CAPABILITY]),
+        (a::MICROPHONE_PERMISSION_REQUEST, android, &[a::MICROPHONE_CAPABILITY]),
+        (a::VPN_START, android, &[a::VPN_CAPABILITY]),
+        (a::VPN_STATUS, android, &[a::VPN_CAPABILITY]),
+        (a::VPN_STOP, android, &[a::VPN_CAPABILITY]),
+        (a::VOICE_START, android, &[a::MICROPHONE_CAPABILITY]),
+        (a::VOICE_STATUS, android, &[a::MICROPHONE_CAPABILITY]),
+        (a::VOICE_STOP, android, &[a::MICROPHONE_CAPABILITY]),
+        (a::VOICE_MUTE, android, &[a::MICROPHONE_CAPABILITY]),
         (LOG_WRITE, true, &[LOG_CAPABILITY]),
         (NOTICE_SHOW, true, &[NOTICE_CAPABILITY]),
         (SETTINGS_GET, true, &[SETTINGS_READ]), (SETTINGS_SET, true, &[SETTINGS_WRITE]),

@@ -662,7 +662,7 @@ function cancelInstanceName() {
   margin-top: var(--copper-space-2);
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -773,7 +773,9 @@ function cancelInstanceName() {
   padding: var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -955,7 +957,9 @@ function cancelInstanceName() {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: none;
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
@@ -1004,7 +1008,7 @@ function cancelInstanceName() {
   overflow: hidden;
   border: none;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -1104,7 +1108,9 @@ function cancelInstanceName() {
   }
 }
 .gd-page__store-dialog { position: fixed; inset: 0; z-index: 110; display: grid; place-items: center; padding: var(--copper-space-4); background: var(--copper-overlay); }
-.gd-page__store-panel { position: relative; width: min(540px, 100%); max-height: min(84vh, 760px); overflow: auto; display: flex; flex-direction: column; gap: var(--copper-space-3); padding: var(--copper-space-5); background: var(--copper-surface); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
+.gd-page__store-panel { position: relative; width: min(540px, 100%); max-height: min(84vh, 760px); overflow: auto; display: flex; flex-direction: column; gap: var(--copper-space-3); padding: var(--copper-space-5); background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
 .gd-page__store-panel h2, .gd-page__store-panel p { margin: 0; }
 .gd-page__store-panel h2 { padding-right: 32px; font-size: var(--copper-font-size-lg); }
 .gd-page__store-panel p, .gd-page__store-panel li { color: var(--copper-text-secondary); font-size: var(--copper-font-size-sm); line-height: 1.55; overflow-wrap: anywhere; }
@@ -1131,7 +1137,9 @@ function cancelInstanceName() {
   flex-direction: column;
   gap: var(--copper-space-3);
   padding: 20px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
 }

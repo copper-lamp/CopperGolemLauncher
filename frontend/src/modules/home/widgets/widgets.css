@@ -34,7 +34,7 @@
   min-width: 0;
   padding: 12px;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 

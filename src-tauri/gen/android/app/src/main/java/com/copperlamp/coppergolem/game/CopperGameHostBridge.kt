@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 object CopperGameHostBridge {
     private const val TAG = "CopperGameHostBridge"
     private var activity = WeakReference<MainActivity>(null)
+    @Volatile private var application: android.content.Context? = null
 
     init {
         nativeRegisterBridge(CopperGameHostBridge::class.java)
@@ -22,6 +23,7 @@ object CopperGameHostBridge {
 
     @JvmStatic
     fun attach(host: MainActivity) {
+        application = host.applicationContext
         activity = WeakReference(host)
         nativeRegisterHost(host)
     }
@@ -134,6 +136,121 @@ object CopperGameHostBridge {
             throw IllegalStateException("等待 Android 打开授权页超时")
         }
         failure.get()?.let { throw IllegalStateException("无法打开授权页", it) }
+    }
+
+    @androidx.annotation.Keep
+    @JvmStatic
+    fun systemConsent(kind: String, requester: String, prompt: Boolean): Int {
+        var state = 2
+        launchOnUi { host ->
+            val vpn = if (kind == "vpn") android.net.VpnService.prepare(host) else null
+            val granted = when (kind) {
+                "vpn" -> vpn == null
+                "microphone" -> host.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                else -> throw IllegalArgumentException("Unknown Android capability")
+            }
+            if (granted) state = 0
+            else if (prompt && host.hasWindowFocus()) {
+                android.app.AlertDialog.Builder(host)
+                    .setTitle(if (kind == "vpn") "VPN" else host.getString(com.copperlamp.coppergolem.R.string.copper_microphone_consent))
+                    .setMessage(host.getString(com.copperlamp.coppergolem.R.string.copper_system_consent_request, requester))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        try {
+                            if (kind == "vpn") {
+                                android.net.VpnService.prepare(host)?.let { host.startActivityForResult(it, 4320) }
+                            } else {
+                                host.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 4321)
+                            }
+                        } catch (error: RuntimeException) {
+                            android.util.Log.w(TAG, "System consent could not be opened", error)
+                        }
+                    }.show()
+                state = 1
+            }
+        }
+        return state
+    }
+
+    private var voicePrompt: Pair<String, android.app.AlertDialog>? = null
+
+    @androidx.annotation.Keep
+    @JvmStatic
+    fun revokeSystemSessions(owner: String) {
+        val context = application ?: return
+        android.os.Handler(Looper.getMainLooper()).post {
+            if (voicePrompt?.first == owner) {
+                val pending = voicePrompt?.second
+                voicePrompt = null
+                pending?.dismiss()
+            }
+            com.copperlamp.coppergolem.network.vpn.CopperVpnService.revoke(context, owner)
+            com.copperlamp.coppergolem.voice.CopperVoiceService.revoke(context, owner)
+        }
+    }
+
+    @androidx.annotation.Keep
+    @JvmStatic
+    fun systemSession(method: String, owner: String, raw: String): String {
+        require(raw.length <= 8192) { "Session arguments are too large" }
+        val params = if (raw == "null") org.json.JSONObject() else org.json.JSONObject(raw)
+        val vpn = method.startsWith("android.vpn.")
+        val operation = method.substringAfterLast('.')
+        var response = org.json.JSONObject().put("state", "not_granted")
+        launchOnUi { host ->
+            fun dispatch(): org.json.JSONObject = if (vpn) {
+                com.copperlamp.coppergolem.network.vpn.CopperVpnService.dispatch(host, owner, operation, params)
+            } else {
+                com.copperlamp.coppergolem.voice.CopperVoiceService.dispatch(host, owner, operation, params)
+            }
+            if (!vpn && operation == "stop" && voicePrompt?.first == owner) {
+                val pending = voicePrompt?.second
+                voicePrompt = null
+                pending?.dismiss()
+            }
+            if (vpn || operation != "start") {
+                response = dispatch()
+            } else if (!host.hasWindowFocus() || voicePrompt != null) {
+                response.put("ok", false).put("error", "foreground_required_or_busy")
+            } else {
+                val uri = java.net.URI(params.getString("endpoint"))
+                require(uri.scheme == "wss" && uri.host != null && uri.userInfo == null && uri.fragment == null && uri.rawQuery == null)
+                val room = params.getString("room")
+                require(room.matches(Regex("[A-Za-z0-9_.-]{1,128}")))
+                val sharing = host.getString(if (params.optBoolean("shareWithGame"))
+                    com.copperlamp.coppergolem.R.string.copper_voice_shared
+                else com.copperlamp.coppergolem.R.string.copper_voice_private)
+                var confirmed = false
+                lateinit var dialog: android.app.AlertDialog
+                fun startWhenFocused(attempt: Int) {
+                    if (voicePrompt?.second !== dialog) return
+                    if (!host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed && attempt < 20) {
+                        android.os.Handler(Looper.getMainLooper()).postDelayed({ startWhenFocused(attempt + 1) }, 50)
+                        return
+                    }
+                    voicePrompt = null
+                    val result = if (host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed)
+                        runCatching { dispatch() }.getOrNull() else null
+                    if (result?.optBoolean("ok") != true) {
+                        android.widget.Toast.makeText(host, com.copperlamp.coppergolem.R.string.copper_voice_retry, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                dialog = android.app.AlertDialog.Builder(host)
+                    .setTitle(com.copperlamp.coppergolem.R.string.copper_microphone_consent)
+                    .setMessage(host.getString(com.copperlamp.coppergolem.R.string.copper_voice_start, owner, uri.rawAuthority, room, sharing))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        confirmed = true
+                        android.os.Handler(Looper.getMainLooper()).post { startWhenFocused(0) }
+                    }.create()
+                voicePrompt = owner to dialog
+                dialog.setOnDismissListener { if (!confirmed && voicePrompt?.second === dialog) voicePrompt = null }
+                dialog.show()
+                response.put("ok", true).put("state", "awaiting_consent")
+            }
+        }
+        return response.toString()
     }
 
     @JvmStatic private external fun nativeRegisterHost(host: Activity)

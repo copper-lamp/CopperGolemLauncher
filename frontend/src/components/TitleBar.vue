@@ -289,7 +289,9 @@ function close() {
   height: var(--copper-titlebar-h);
   flex-shrink: 0;
   padding-left: var(--copper-space-3);
-  background: var(--copper-bg);
+  background: var(--copper-material-wallpaper-tint, var(--copper-bg));
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
 }
 
 .titlebar__left {
@@ -567,7 +569,9 @@ button.titlebar__crumb:hover {
   width: min(360px, calc(100vw - 24px));
   padding: 12px;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface, var(--copper-bg));
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-lg, 0 8px 28px rgb(0 0 0 / 18%));
   color: var(--copper-text);
 }

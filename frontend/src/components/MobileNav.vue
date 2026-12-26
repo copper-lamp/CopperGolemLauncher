@@ -52,7 +52,9 @@ const moduleNav = computed(getModuleNav);
   justify-content: space-around;
   gap: var(--copper-space-1);
   padding-bottom: var(--copper-safe-bottom);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: 0 -2px 10px color-mix(in srgb, #000 4%, transparent);
   overflow-x: auto;
 }

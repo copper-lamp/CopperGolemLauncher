@@ -1050,7 +1050,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   width: 100%;
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
 }
 
 .list-page__skeleton-thumb {
@@ -1097,7 +1097,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   min-width: 0;
   padding: 20px 16px;
   text-align: left;
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   border: none;
   border-radius: var(--copper-radius-card);
   box-shadow: none;
@@ -1398,7 +1398,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   gap: var(--copper-space-2);
   padding: var(--copper-space-2) var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 

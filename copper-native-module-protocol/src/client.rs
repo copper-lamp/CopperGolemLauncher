@@ -60,6 +60,21 @@ impl<Q: Serialize, R: DeserializeOwned> Method<Q, R> {
     }
 }
 
+use crate::android_sessions as android;
+
+pub const VPN_PERMISSION_STATUS: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::VPN_PERMISSION_STATUS);
+pub const VPN_PERMISSION_REQUEST: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::VPN_PERMISSION_REQUEST);
+pub const MICROPHONE_PERMISSION_STATUS: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::MICROPHONE_PERMISSION_STATUS);
+pub const MICROPHONE_PERMISSION_REQUEST: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::MICROPHONE_PERMISSION_REQUEST);
+
+pub const VPN_START: Method<android::VpnStartRequest, android::SessionResponse> = Method::new(android::VPN_START);
+pub const VPN_STATUS: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VPN_STATUS);
+pub const VPN_STOP: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VPN_STOP);
+pub const VOICE_START: Method<android::VoiceStartRequest, android::SessionResponse> = Method::new(android::VOICE_START);
+pub const VOICE_STATUS: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VOICE_STATUS);
+pub const VOICE_STOP: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VOICE_STOP);
+pub const VOICE_MUTE: Method<android::VoiceMuteRequest, android::SessionResponse> = Method::new(android::VOICE_MUTE);
+
 pub const DESCRIBE_SDK: Method<c::PollEventsRequest, c::SdkDescription> = Method::new(c::SDK_DESCRIBE);
 pub const POLL_EVENTS: Method<c::PollEventsRequest, c::PollEventsResponse> = Method::new(c::POLL_EVENTS);
 pub const GET_LOCALE: Method<c::PollEventsRequest, c::LocaleInfo> = Method::new(c::LOCALE_GET);

@@ -290,7 +290,9 @@ watch(
   gap: var(--copper-space-2);
   padding: var(--copper-space-4);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 

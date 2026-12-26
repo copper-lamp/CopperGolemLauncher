@@ -95,7 +95,9 @@ watchEffect((onCleanup) => {
 
 .settings-layout--wide .settings__rail,
 .settings-layout--wide .settings__detail {
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
   padding: var(--copper-space-3);
