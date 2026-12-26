@@ -49,7 +49,7 @@ const Paged = defineComponent({
 });
 
 export function renderer(send: (id: string, event: string, payload: Fields) => Promise<boolean>, range: Range, assetUrl: (name: string) => string) {
-  const draft = reactive(new Map<string, WorkerJson>());
+  const draft = reactive(new Map<string, string | number | boolean>());
   const pages = reactive(new Map<string, number>());
   const composing = new Set<string>();
   const conflicts = ref(false);
