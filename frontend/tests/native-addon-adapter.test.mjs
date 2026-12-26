@@ -20,12 +20,17 @@ const mocks = new Map([
   ["../i18n", "export const registerAddonI18n = () => {}, translateAddon = () => {}, useLocaleRef = () => ({});"],
   ["../services/settings-registry", "export const registerAddonSettingsSection = () => {};"],
   ["../theme", "export const themeState = {};"],
-  ["./registry", "export const registerAddonNav = () => {};"],
+  ["./registry", "export const registerAddonNav = () => {}, setAddonBreadcrumbs = () => {};"],
+  ["./homeWidgetRegistry", "export const registerAddonHomeWidget = () => {};"],
+  ["../composables/useToast", "export const showToast = () => {};"],
+  ["./addonExtensions", "export const gameCatalog = () => {}, registerVersionSource = () => {}, toPublicManifest = () => {};"],
+  ["./game-download/api", "export const gameInstall = () => {}, gameLoaders = () => {};"],
 ]);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith("/addonSdkAdapter.ts") && mocks.has(specifier)) {
-      return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(mocks.get(specifier)) };
+    if (context.parentURL?.endsWith("/addonSdkAdapter.ts")) {
+      const source = mocks.get(specifier) ?? (specifier.endsWith(".vue") ? "export default {};" : undefined);
+      if (source) return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
     }
     return nextResolve(specifier, context);
   },

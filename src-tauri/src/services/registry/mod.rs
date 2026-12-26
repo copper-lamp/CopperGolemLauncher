@@ -45,7 +45,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::error::KernelError;
-use crate::registry::manifest::SUPPORTED_API_VERSIONS;
+use crate::registry::manifest::{API_VERSION_V2, SCHEMA_VERSION_V5, SUPPORTED_API_VERSIONS};
 use crate::services::paths::Paths;
 use crate::services::github_proxy::GithubProxyService;
 use crate::services::settings::SettingsService;
@@ -222,6 +222,15 @@ pub fn install_block_reason(
     platform_asset: Option<&model::ModuleAsset>,
     current_launcher: &str,
 ) -> Option<&'static str> {
+    install_block_reason_for(entry, platform_asset, current_launcher, model::Platform::current())
+}
+
+fn install_block_reason_for(
+    entry: &ModuleEntry,
+    platform_asset: Option<&model::ModuleAsset>,
+    current_launcher: &str,
+    current: Option<model::Platform>,
+) -> Option<&'static str> {
     if entry.yanked {
         return Some("module.registry.block.yanked");
     }
@@ -237,7 +246,7 @@ pub fn install_block_reason(
     if !supported_api {
         return Some("module.registry.block.api_version");
     }
-    let Some(current) = model::Platform::current() else {
+    let Some(current) = current else {
         return Some("module.registry.block.platform_unsupported");
     };
     if !entry.platforms.iter().any(|p| *p == current) {
@@ -252,6 +261,12 @@ pub fn install_block_reason(
         None => Some("module.registry.block.asset_missing"),
         // 缺摘要的条目必须被拒绝（不可安装）。
         Some(a) if !a.has_sha256() => Some("module.registry.block.digest_missing"),
+        Some(a) if current == model::Platform::AndroidArm64
+            && (a.cglm_schema_version.as_deref() != Some(SCHEMA_VERSION_V5)
+                || entry.api_version != i64::from(API_VERSION_V2)) =>
+        {
+            Some("module.registry.block.cglm_schema")
+        }
         Some(_) => None,
     }
 }
@@ -1380,35 +1395,31 @@ mod tests {
         )
         .expect("条目应能解析");
 
-        // 平台匹配依赖编译目标；用条目声明的平台集合覆盖当前平台。
-        let current = model::Platform::current().expect("测试平台应被识别");
-        // `Platform` 非 `Copy`，`asset_for` 取所有权，故闭包里要用克隆。
-        let asset = entry.asset_for(current.clone()).cloned().unwrap_or_else(|| model::ModuleAsset {
-            platform: current.clone(),
-            url: "https://e.com/a".into(),
-            mirrors: vec![],
-            size: 1,
-            sha256: "a".repeat(64),
-        });
-        assert_eq!(install_block_reason(&entry, Some(&asset), "0.1.0"), None);
+        let current = model::Platform::WindowsX86_64;
+        let check = |entry: &ModuleEntry, asset: Option<&model::ModuleAsset>, launcher: &str| {
+            install_block_reason_for(entry, asset, launcher, Some(model::Platform::WindowsX86_64))
+        };
+        let asset = entry.asset_for(current.clone()).unwrap().clone();
+        assert_eq!(asset.cglm_schema_version, None);
+        assert_eq!(check(&entry, Some(&asset), "0.1.0"), None);
 
         // yank 优先于一切。
         entry.yanked = true;
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.1.0"),
+            check(&entry, Some(&asset), "0.1.0"),
             Some("module.registry.block.yanked")
         );
         entry.yanked = false;
 
         // 启动器版本不足。
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.0.1"),
+            check(&entry, Some(&asset), "0.0.1"),
             Some("module.registry.block.launcher")
         );
         // 启动器版本过高（上限约束）。
         entry.max_launcher = Some("0.0.5".into());
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.1.0"),
+            check(&entry, Some(&asset), "0.1.0"),
             Some("module.registry.block.launcher")
         );
         entry.max_launcher = None;
@@ -1416,26 +1427,26 @@ mod tests {
         // api_version 不受支持：1 与 2 都受支持，故用 3 触发拒绝。
         entry.api_version = 3;
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.1.0"),
+            check(&entry, Some(&asset), "0.1.0"),
             Some("module.registry.block.api_version")
         );
 
-        // 索引不含清单 schema 或后端字段，保留旧 DLL 的 API 2 入口；退役的 Node 包在读取清单时拒绝。
+        // Windows 保留旧 DLL 的 API 2 入口；退役的 Node 包在读取清单时拒绝。
         entry.api_version = 2;
-        assert_eq!(install_block_reason(&entry, Some(&asset), "0.1.0"), None);
+        assert_eq!(check(&entry, Some(&asset), "0.1.0"), None);
         entry.api_version = 1;
 
         // 平台不支持。
         entry.platforms = vec![model::Platform::Unknown("linux-arm64".into())];
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.1.0"),
+            check(&entry, Some(&asset), "0.1.0"),
             Some("module.registry.block.platform")
         );
         entry.platforms = vec![current.clone()];
 
         // 无可用资产 / 缺摘要。
         assert_eq!(
-            install_block_reason(&entry, None, "0.1.0"),
+            check(&entry, None, "0.1.0"),
             Some("module.registry.block.asset_missing")
         );
         let unsigned = model::ModuleAsset {
@@ -1443,16 +1454,45 @@ mod tests {
             ..asset.clone()
         };
         assert_eq!(
-            install_block_reason(&entry, Some(&unsigned), "0.1.0"),
+            check(&entry, Some(&unsigned), "0.1.0"),
             Some("module.registry.block.digest_missing")
         );
 
         // 未审核条目不可安装。
         entry.status = model::ReviewStatus::Pending;
         assert_eq!(
-            install_block_reason(&entry, Some(&asset), "0.1.0"),
+            check(&entry, Some(&asset), "0.1.0"),
             Some("module.registry.block.not_approved")
         );
+    }
+
+    #[test]
+    fn android_market_requires_asset_schema_v5_and_api_v2() {
+        let mut entry: ModuleEntry = serde_json::from_value(serde_json::json!({
+            "platforms": ["android-arm64", "windows-x86_64"],
+            "min_launcher": "0.1.0", "api_version": 2, "status": "approved",
+        })).unwrap();
+        let check = |entry: &ModuleEntry, asset: &model::ModuleAsset| {
+            install_block_reason_for(entry, Some(asset), "0.1.0", Some(model::Platform::AndroidArm64))
+        };
+        let mut asset: model::ModuleAsset = serde_json::from_value(serde_json::json!({
+            "platform": "android-arm64", "sha256": "b".repeat(64),
+            "cglm_schema_version": 5,
+        })).unwrap();
+        assert_eq!(asset.cglm_schema_version, None, "wrong type must not break a shard");
+        let blocked = Some("module.registry.block.cglm_schema");
+        assert_eq!(check(&entry, &asset), blocked);
+        for schema in ["1", "2", "3", "4", "6"] {
+            asset.cglm_schema_version = Some(schema.into());
+            assert_eq!(check(&entry, &asset), blocked, "schema {schema}");
+        }
+        asset.cglm_schema_version = Some(SCHEMA_VERSION_V5.into());
+        assert_eq!(check(&entry, &asset), None);
+        entry.api_version = 1;
+        assert_eq!(check(&entry, &asset), blocked);
+        asset.platform = model::Platform::WindowsX86_64;
+        asset.cglm_schema_version = None;
+        assert_eq!(install_block_reason_for(&entry, Some(&asset), "0.1.0", Some(model::Platform::WindowsX86_64)), None);
     }
 
     #[test]

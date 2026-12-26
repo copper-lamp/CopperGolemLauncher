@@ -36,7 +36,11 @@ function withModulePacks(
   for (const [moduleId, packByLocale] of Object.entries(MODULE_LOCALES)) {
     packs[moduleId] = packByLocale[locale] ?? packByLocale[FALLBACK_LOCALE];
   }
-  return { ...base, module: packs };
+  const hostModuleText = base.module;
+  return { ...base, module: {
+    ...(hostModuleText && typeof hostModuleText === 'object' && !Array.isArray(hostModuleText) ? hostModuleText : {}),
+    ...packs,
+  } };
 }
 
 const LOCAL_CATALOGS: Record<string, Record<string, JsonValue>> = {

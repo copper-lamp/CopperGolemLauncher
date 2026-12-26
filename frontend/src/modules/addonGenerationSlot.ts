@@ -56,7 +56,8 @@ export function createAddonGenerationSlot<T>(
     return results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
   }
 
-  function replace(contributions: T, startFrontend: PreparePart, startBackend: PreparePart) {
+  function replace(contributions: T, startFrontend: PreparePart, startBackend: PreparePart,
+    commit?: () => Promise<void>) {
     if (operation || unloading) throw new Error("Addon lifecycle is busy");
     const abort = new AbortController();
     const candidate: Entry = { token: Symbol("addon generation"), contributions, parts: [], detach: [] };
@@ -103,6 +104,19 @@ export function createAddonGenerationSlot<T>(
           abort.signal.removeEventListener("abort", onAbort);
         }
         abort.signal.throwIfAborted();
+        if (commit) {
+          await commit();
+          // A successful kernel commit fenced the previous token. If the new
+          // execution died during the commit, do not present the old UI as live.
+          if (abort.signal.aborted && active) {
+            const previous = active;
+            active = undefined;
+            detach(previous);
+            void reclaim(previous.parts);
+            notifyActiveChanged();
+          }
+          abort.signal.throwIfAborted();
+        }
       } catch (reason) {
         detach(candidate);
         abort.abort();

@@ -227,6 +227,7 @@ mod tests {
             ],
             size: 10,
             sha256: "a".repeat(64),
+            cglm_schema_version: None,
         };
         // auto：主地址在前，空镜像被过滤。
         let auto = asset_candidates(&asset, MirrorPreference::Auto);

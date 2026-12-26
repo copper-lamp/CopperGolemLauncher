@@ -95,6 +95,11 @@ internal class VoiceRelay(
         cleanup()
     }
 
+    /** True only after the owning threads have released microphone, playback and socket. */
+    fun isReclaimed(): Boolean = closed.get() && synchronized(micGate) {
+        capture?.isAlive != true && playback?.isAlive != true && !network.isAlive
+    }
+
     private fun fail(code: String) {
         if (!closed.compareAndSet(false, true)) return
         cleanup()
@@ -128,10 +133,15 @@ internal class VoiceRelay(
             if (ack.opt("type") != "joined" || ack.opt("room") != config.room) {
                 return fail("voice_relay_join_rejected")
             }
-            socket = webSocket
-            joined = true
-            playback = audioThread("CopperVoicePlayback", "voice_playback_failed", ::play)
-            capture = audioThread("CopperVoiceCapture", "voice_capture_failed", ::record)
+            synchronized(micGate) {
+                // Serialize registration with reclamation: no audio thread can be created
+                // after the main looper confirms this relay has closed.
+                if (closed.get()) return
+                socket = webSocket
+                joined = true
+                playback = audioThread("CopperVoicePlayback", "voice_playback_failed", ::play)
+                capture = audioThread("CopperVoiceCapture", "voice_capture_failed", ::record)
+            }
             if (!closed.get()) onLive()
         }
 

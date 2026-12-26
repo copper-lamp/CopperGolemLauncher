@@ -5,6 +5,8 @@ import android.content.Context
 import com.copperlamp.coppergolem.game.CopperGameLifecycleLog
 import com.copperlamp.coppergolem.game.CopperGameProcess
 import android.util.Log
+import com.copperlamp.coppergolem.nativebackend.CopperNativeBackendBridge
+import com.copperlamp.coppergolem.nativebackend.CopperNativeBackendProcesses
 import com.copperlamp.coppergolem.play.CopperPlayBridge
 import com.copperlamp.coppergolem.secret.SecretStoreBridge
 
@@ -34,6 +36,7 @@ class CopperCoreApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (CopperNativeBackendProcesses.isWorker(this)) return
         val gameProcess = CopperGameProcess.isCurrent(this)
         // 数据根提示必须先落盘：Rust 内核在 Activity 阶段启动，晚于这里。
         // 游戏进程只读不写——它可能先于启动器被系统拉起。
@@ -60,8 +63,9 @@ class CopperCoreApplication : Application() {
         // 系统已加载缓存，是幂等的。
         try {
             System.loadLibrary(LIBRARY_NAME)
+            CopperNativeBackendBridge.initialize(this)
         } catch (error: UnsatisfiedLinkError) {
-            Log.e(TAG, "加载原生库失败，凭证存储将不可用: ${error.message}")
+            Log.e(TAG, "加载原生库或注册扩展桥失败: ${error.message}")
         }
 
         SecretStoreBridge.initialize(this)

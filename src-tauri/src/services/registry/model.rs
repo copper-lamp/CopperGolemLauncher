@@ -427,6 +427,14 @@ pub struct ModuleAsset {
     pub size: i64,
     #[serde(default)]
     pub sha256: String,
+    /// The publisher derives this from the module.json of this exact asset.
+    /// Old or malformed declarations are treated as missing, not a broken index.
+    #[serde(default, deserialize_with = "deserialize_cglm_schema", skip_serializing_if = "Option::is_none")]
+    pub cglm_schema_version: Option<String>,
+}
+
+fn deserialize_cglm_schema<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str().map(str::to_owned))
 }
 
 impl ModuleAsset {

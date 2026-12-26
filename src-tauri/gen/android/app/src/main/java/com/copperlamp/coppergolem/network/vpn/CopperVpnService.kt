@@ -14,13 +14,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import com.copperlamp.coppergolem.R
+import com.copperlamp.coppergolem.game.AndroidSystemOwner
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
 
 class CopperVpnService : VpnService() {
     // Service, consent Activity, and host dispatch share the application process and main looper.
-    private var token: String? = null
+    @Volatile private var token: String? = null
     private var tunnel: CopperVpnTunnel? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -32,10 +33,15 @@ class CopperVpnService : VpnService() {
             return START_NOT_STICKY
         }
         if (item == null || id != item.id || item.state != "starting") {
-            if (tunnel == null) stopSelf(startId)
+            if (tunnel == null && current?.state != "starting") stopSelf(startId)
             return START_NOT_STICKY
         }
         if (tunnel != null) return START_NOT_STICKY
+        if (!item.owner.isActive()) {
+            finish(item, "idle")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (prepare(this) != null) {
             finish(item, "not_granted")
             stopSelf(startId)
@@ -102,7 +108,7 @@ class CopperVpnService : VpnService() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.copper_vpn_notification)
             .setContentTitle(getString(R.string.copper_vpn_title))
-            .setContentText(getString(R.string.copper_vpn_notification, item.owner))
+            .setContentText(getString(R.string.copper_vpn_notification, item.owner.module))
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, getString(R.string.copper_vpn_stop), pending).build())
@@ -110,8 +116,9 @@ class CopperVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        val revoked = token ?: return
         main.post {
-            current?.takeIf { it.id == token }?.let { stop(this, it, "not_granted", "consent_revoked") }
+            current?.takeIf { it.id == revoked }?.let { stop(this, it, "not_granted", "consent_revoked") }
         }
     }
 
@@ -132,7 +139,7 @@ class CopperVpnService : VpnService() {
         activeService = this
     }
 
-    private class Request(val id: String, val owner: String, var config: CopperVpnConfig?) {
+    private class Request(val id: String, val owner: AndroidSystemOwner, var config: CopperVpnConfig?) {
         var state = "pending"
         var error: String? = null
         var endState = "idle"
@@ -147,11 +154,11 @@ class CopperVpnService : VpnService() {
         private val main = Handler(Looper.getMainLooper())
         private var current: Request? = null
         private var activeService: CopperVpnService? = null
+        private var consent: Pair<String, CopperVpnConsentActivity>? = null
 
-        @JvmStatic
-        fun dispatch(context: Activity, owner: String, operation: String, params: JSONObject): JSONObject {
+        internal fun dispatch(context: Activity, owner: AndroidSystemOwner, operation: String, params: JSONObject): JSONObject {
             check(Looper.myLooper() == Looper.getMainLooper()) { "VPN dispatch must run on Android main thread" }
-            require(owner.isNotBlank() && owner.length <= 256 && owner.none { Character.isISOControl(it) }) { "Invalid VPN owner" }
+            check(owner.isActive()) { "Invalid VPN owner" }
             val item = current
             return when (operation) {
                 "status" -> if (item?.owner == owner) response(item.state, item.error) else response("idle")
@@ -188,23 +195,37 @@ class CopperVpnService : VpnService() {
             }
         }
 
-        @JvmStatic
-        fun revoke(context: Context, owner: String) {
-            val app = context.applicationContext
-            val revoke = Runnable { current?.takeIf { it.owner == owner && it.active() }?.let { stop(app, it) } }
-            if (Looper.myLooper() == Looper.getMainLooper()) revoke.run() else main.post(revoke)
+        internal fun revoke(context: Context, owner: AndroidSystemOwner) {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            current?.takeIf { it.owner == owner && it.active() }?.let { stop(context.applicationContext, it) }
         }
 
-        internal fun isPending(id: String): Boolean = current?.let { it.id == id && it.state == "pending" } == true
+        internal fun isReclaimed(owner: AndroidSystemOwner): Boolean {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return current?.takeIf { it.owner == owner }?.active() != true
+        }
+
+        internal fun isPending(id: String): Boolean =
+            current?.let { it.id == id && it.state == "pending" && it.owner.isActive() } == true
+
+        internal fun attachConsent(id: String, activity: CopperVpnConsentActivity) {
+            if (isPending(id)) consent = id to activity
+        }
+
+        internal fun detachConsent(activity: CopperVpnConsentActivity) {
+            if (consent?.second === activity) consent = null
+        }
 
         internal fun consentDetails(id: String): Triple<String, String, String>? {
+            if (!isPending(id)) return null
             val item = current?.takeIf { it.id == id && it.state == "pending" } ?: return null
             val config = item.config ?: return null
-            return Triple(item.owner, "${config.relay.address.hostAddress}:${config.relay.port}",
+            return Triple(item.owner.module, "${config.relay.address.hostAddress}:${config.relay.port}",
                 config.routes.joinToString(", ") { "${it.hostAddress}/32" })
         }
 
         internal fun resolveConsent(context: Activity, id: String, granted: Boolean) {
+            if (!isPending(id)) return
             val item = current?.takeIf { it.id == id && it.state == "pending" } ?: return
             if (!granted || prepare(context) != null) {
                 finish(item, "not_granted")
@@ -240,6 +261,11 @@ class CopperVpnService : VpnService() {
             item.config = null
             item.error = error
             item.state = state
+            val pending = consent?.takeIf { it.first == item.id }
+            if (pending != null) {
+                consent = null
+                pending.second.finish()
+            }
         }
 
         private fun response(state: String, error: String? = null) = JSONObject().put("state", state).apply {
