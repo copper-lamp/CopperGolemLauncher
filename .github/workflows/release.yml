@@ -36,7 +36,8 @@ jobs:
           node-version: 24
 
       - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
+        # Cargo 1.101 改变 OUT_DIR 层级，tauri-build 2.6.3 会把 build/cglctl 当作 sidecar 文件。
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: 缓存 Rust 构建产物
         uses: Swatinem/rust-cache@v2
