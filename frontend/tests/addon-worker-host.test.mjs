@@ -73,6 +73,17 @@ test("initialization reads and i18n are allowed; writes and contribution publica
   await h.host.unload();
 });
 
+test("forced reload creates a fresh generation for identical installation bytes", async () => {
+  const h = harness(); await ready(h); const old = h.host.active;
+  await h.host.activate(descriptor()); assert.equal(h.workers.length, 1);
+  const replacement = h.host.activate(descriptor(), true); await tick();
+  assert.equal(h.workers.length, 2); assert.equal(h.host.active, old);
+  h.workers[1].readiness.resolve(); await tick(); h.sessions[1].commit.resolve(); await replacement;
+  assert.notEqual(h.host.active, old); assert.equal(h.workers[0].stopped.signal.aborted, true);
+  await assert.rejects(old.call("route", "main", "ui.render", {}, signal()), /generation_revoked/);
+  await h.host.unload();
+});
+
 test("candidate failure leaves incumbent while switch fences stale callbacks", async () => {
   const h = harness();
   await ready(h);

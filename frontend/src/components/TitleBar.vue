@@ -10,6 +10,7 @@ import { showToast } from "../composables/useToast";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useRoute, useRouter } from "vue-router";
 
+import ExtensionCommands from "../modules/views/ExtensionCommands.vue";
 import AccountMenu from "./AccountMenu.vue";
 import AndroidAccountCard from "./AndroidAccountCard.vue";
 import UpdateBadge from "./update/UpdateBadge.vue";
@@ -211,6 +212,7 @@ function close() {
     </div>
     <div class="titlebar__spacer" :data-tauri-drag-region="nativeDragRegion" aria-hidden="true" />
     <!-- 更新入口：位于操作按钮左侧，独立控件，不参与操作区的 flex 布局 -->
+    <ExtensionCommands />
     <UpdateBadge />
     <!-- 页面注入操作区：各模块经 <Teleport to="#copper-titlebar-actions"> 放置按钮/切换。 -->
     <div class="titlebar__actions" id="copper-titlebar-actions" />

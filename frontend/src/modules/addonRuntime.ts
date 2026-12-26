@@ -168,6 +168,9 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
   await Promise.race([
     Promise.allSettled([
       listen("modules-changed", () => { if (initialized) changed(); }),
+      listen<{ id: string; install: string }>("module-v5-wake", ({ payload }) => {
+        if (initialized && typeof payload?.id === "string" && typeof payload.install === "string") workerRuntime.wake(payload.id, payload.install);
+      }),
       listen<Record<string, unknown>>("settings-changed", ({ payload }) => {
         if (initialized && Object.keys(payload).some(key => key.startsWith("modules.") && key.endsWith(".enabled"))) changed();
       }),

@@ -34,6 +34,7 @@ pub const MANIFEST_FILE: &str = "module.json";
 /// 包内逐文件校验清单文件名。
 pub const CHECKSUM_FILE: &str = "manifest.sha256";
 const MIB: u64 = 1024 * 1024;
+pub(super) const MAX_WASM_IMAGE: u64 = 64 * MIB;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_MANIFEST: u64 = MIB;
 const MAX_CHECKSUMS: u64 = 4 * MIB;
@@ -244,6 +245,14 @@ fn inspect_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, manifest: &Modu
                 return Err(KernelError::Module(format!("原生模块包包含非规范路径或目录: {raw:?}")));
             }
             register_native_path(&mut native_nodes, &name, is_dir)?;
+            if manifest.is_v5() && !is_dir {
+                let lower = name.to_ascii_lowercase();
+                let declared = manifest.native_backend().is_some_and(|b| manifest.platforms.iter().any(|p| b.entrypoint_for(p) == Some(name.as_str())));
+                if [".so", ".dll", ".exe", ".dylib"].iter().any(|ext| lower.ends_with(*ext)) || ((lower.starts_with("backend/") || lower.ends_with(".wasm"))
+                    && (!declared || entry.size() > MAX_WASM_IMAGE)) {
+                    return Err(KernelError::Module("新版扩展只允许声明的 WASM 后端".into()));
+                }
+            }
         }
         let size = entry.size();
         declared_total = declared_total.checked_add(size).ok_or_else(|| KernelError::Module("模块包大小溢出".into()))?;
@@ -318,9 +327,14 @@ fn extract_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, dest: &Path, ma
     let mut pin = None;
     let current = Platform::current();
     if let Some(backend) = manifest.native_backend() {
+        let mut checked_wasm = HashSet::new();
         for platform in &manifest.platforms {
             let entry = backend.entrypoint_for(platform).ok_or_else(|| KernelError::Module(format!("缺少 {platform} 后端入口")))?;
             let expected = checksums.get(entry).ok_or_else(|| KernelError::Module(format!("模块包缺少后端入口或对应摘要: {entry:?}")))?;
+            if manifest.is_v5() && !checked_wasm.insert(entry) {
+                if current.as_ref().is_some_and(|p| p.as_str() == platform) { pin = Some(expected.clone()); }
+                continue;
+            }
             let verified = verify_native_image_for(dest, manifest, platform, expected)?;
             if current.as_ref().is_some_and(|current| current.as_str() == platform) {
                 #[cfg(unix)]
@@ -482,6 +496,16 @@ impl VerifiedNativeExecutable {
         &self.path
     }
 
+    #[cfg(windows)]
+    pub(crate) fn wasm_bytes(&mut self) -> io::Result<Vec<u8>> {
+        self._image.rewind()?;
+        let len = self._image.metadata()?.len();
+        if !(8..=MAX_WASM_IMAGE).contains(&len) { return Err(io::ErrorKind::InvalidData.into()); }
+        let mut bytes = vec![0; len as usize];
+        self._image.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Stage the exact receipt-pinned bytes into a freshly created app-internal
     /// image. External storage is not a valid Android linker source.
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
@@ -497,15 +521,14 @@ impl VerifiedNativeExecutable {
         // writing through the already-open descriptor. Never chmod the source.
         staged.as_file().set_permissions(fs::Permissions::from_mode(0o400))?;
         self._image.rewind()?;
-        let len = copy_bounded(&mut self._image, staged.as_file_mut(), MAX_ENTRY)?;
-        staged.as_file_mut().rewind()?;
-        validate_android_arm64_elf(staged.as_file_mut(), len)?;
+        copy_bounded(&mut self._image, staged.as_file_mut(), MAX_WASM_IMAGE)?;
+        // Already validated on the pinned descriptor. Recheck the staged digest, not a second instance.
         staged.as_file_mut().rewind()?;
         if !digest_file(staged.as_file_mut())?.eq_ignore_ascii_case(expected_sha256) {
             return Err(KernelError::Module("Android 扩展镜像暂存摘要不匹配".into()));
         }
         staged.as_file().sync_all()?;
-        let target = root.join(format!("{session}.so"));
+        let target = root.join(format!("{session}.wasm"));
         drop(staged.persist_noclobber(&target).map_err(|e| e.error)?);
         Ok(target)
     }
@@ -610,6 +633,7 @@ fn inspect_native_image_for(
         return Err(KernelError::Module("原生模块可执行文件超过大小上限".into()));
     }
     match platform {
+        _ if manifest.is_v5() => validate_wasm(&mut image, meta.len())?,
         "windows-x86_64" => validate_windows_pe(&mut image, meta.len(), 0x8664)?,
         "windows-aarch64" => validate_windows_pe(&mut image, meta.len(), 0xaa64)?,
         "linux-x86_64" => validate_linux_x64_elf(&mut image, meta.len())?,
@@ -804,6 +828,18 @@ fn elf_dynamic_has_pie(reader: &mut (impl Read + Seek), offset: u64, size: u64) 
         }
     }
     Ok(false)
+}
+
+fn validate_wasm(reader: &mut (impl Read + Seek), len: u64) -> Result<(), KernelError> {
+    let bad = || KernelError::Module("无效的 WASM 后端、资源超限或 ABI 不匹配".into());
+    if !(8..=MAX_WASM_IMAGE).contains(&len) { return Err(KernelError::Module("WASM 镜像大小须在 8 字节至 64 MiB 之间".into())); }
+    reader.rewind()?;
+    let mut bytes = vec![0; len as usize];
+    reader.read_exact(&mut bytes)?;
+    if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err(bad()); }
+    #[cfg(any(windows, target_os = "android"))]
+    super::wasm::validate(&bytes).map_err(|err| KernelError::Module(format!("WASM 校验失败: {err}")))?;
+    Ok(())
 }
 
 // Android arm64 in-process backend. The host dlopen()s this image into its own

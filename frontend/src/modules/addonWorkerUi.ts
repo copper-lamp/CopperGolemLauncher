@@ -8,6 +8,11 @@ import { registerAddonNav } from "./registry";
 import { registerAddonHomeWidget } from "./homeWidgetRegistry";
 import type { WorkerDescriptor, WorkerPublication, WorkerUiKind } from "./addonWorkerHost";
 import { workerIdPattern, type WorkerJson } from "./addonWorkerProtocol";
+import { registerAddonSettingsSection } from "../services/settings-registry";
+import { dualView } from "./views/dualView";
+import { registerVersionSource } from "./addonExtensions";
+import { attachHooks } from "./views/gameHooks";
+import { installCommands } from "./views/commands";
 import "./addonWorkerUi.css";
 
 export type UiNode = { kind: "text"; text: string }
@@ -52,6 +57,8 @@ function makeView(kind: WorkerUiKind, id: string, current: () => WorkerPublicati
       let render: AbortController | undefined;
       let action: AbortController | undefined;
       let mounted = true;
+      const requested = ref(kind !== "widget");
+      let release: (() => void) | undefined;
       async function refresh(activateMissing = false, preserveDraft = false) {
         render?.abort();
         const abort = new AbortController();
@@ -65,6 +72,7 @@ function makeView(kind: WorkerUiKind, id: string, current: () => WorkerPublicati
           if (abort.signal.aborted || !mounted) return;
           const publication = current();
           if (!publication) throw new Error("generation_inactive");
+          release ??= publication.retain();
           const view = readUiView(await publication.call(kind, id, "ui.render", { locale: locale.value }, abort.signal));
           if (abort.signal.aborted || current() !== publication) return;
           nodes.value = view;
@@ -79,21 +87,28 @@ function makeView(kind: WorkerUiKind, id: string, current: () => WorkerPublicati
         action = abort;
         busy.value = true;
         try {
-          await publication.call(kind, id, "ui.action", { action: command, locale: locale.value, values: { ...values.value } }, abort.signal);
+          const submitted = { ...values.value };
+          for (const node of nodes.value) {
+            if (node.kind !== "input" || node.type !== "password") continue;
+            if (command === "refresh") delete submitted[node.id];
+            values.value[node.id] = "";
+          }
+          await publication.call(kind, id, "ui.action", { action: command, locale: locale.value, values: submitted }, abort.signal);
           if (!abort.signal.aborted && current() === publication) await refresh();
         } catch { if (!abort.signal.aborted && current() === publication) status.value = "failed"; }
         finally { if (action === abort) { action = undefined; busy.value = false; } }
       }
       watch([current, locale], (_values, [previous]) => {
-        if (current() !== previous) action?.abort();
+        if (!requested.value) return;
+        if (current() !== previous) { action?.abort(); release?.(); release = undefined; }
         void refresh(false, current() === previous);
       });
-      onScopeDispose(() => { mounted = false; render?.abort(); action?.abort(); });
-      void refresh(true);
-      return () => h("section", { class: "worker-addon-view", "aria-busy": status.value === "loading" || busy.value }, [
-        status.value === "loading" ? h("p", { role: "status" }, t("module.worker.loading")) : null,
-        status.value === "failed" ? h("div", [h("p", { role: "alert" }, t("module.worker.failed")),
-          h(CoButton, { onClick: () => void refresh(true) }, () => t("module.worker.retry"))]) : null,
+      onScopeDispose(() => { mounted = false; release?.(); render?.abort(); action?.abort(); });
+      if (requested.value) void refresh(true);
+      return () => !requested.value ? h(CoButton, { onClick: () => { requested.value = true; void refresh(true); } }, () => t("extensionView.expand")) : h("section", { class: "worker-addon-view", "aria-busy": status.value === "loading" || busy.value }, [
+        status.value === "loading" ? h("p", { role: "status" }, t("extensionView.loading")) : null,
+        status.value === "failed" ? h("div", [h("p", { role: "alert" }, t("extensionView.failure")),
+          h(CoButton, { onClick: () => void refresh(true) }, () => t("extensionView.retry"))]) : null,
         ...nodes.value.map((node, index) => node.kind === "text"
           ? h("p", { key: index }, node.text)
           : node.kind === "button" ? h(CoButton, { key: index, disabled: busy.value || status.value !== "ready", onClick: () => void run(node.action) }, () => node.label)
@@ -112,7 +127,7 @@ export function registerWorkerUi(router: Router, descriptor: WorkerDescriptor, c
   const dispose: Array<() => void> = [];
   const title = (key: string) => () => {
     const locale = useLocaleRef().value;
-    const pack = current()?.packs;
+    const pack = current()?.packs ?? descriptor.contributions.titles;
     return pack?.[locale]?.[key] ?? pack?.["en-US"]?.[key] ?? descriptor.display_name ?? key;
   };
   const clear = () => { for (const remove of dispose.splice(0).reverse()) remove(); routesChanged(); };
@@ -121,13 +136,45 @@ export function registerWorkerUi(router: Router, descriptor: WorkerDescriptor, c
       const name = "worker:" + descriptor.id + ":" + item.id;
       if (router.hasRoute(name) || router.getRoutes().some(route => route.path.toLowerCase() === item.path.toLowerCase())) throw new Error("duplicate_addon_route");
       const text = title(item.title_key);
-      dispose.push(router.addRoute({ name, path: item.path, component: makeView("route", item.id, current, activate),
+      dispose.push(router.addRoute({ name, path: item.path, component: item.view ? dualView(router, descriptor, "route", item, current, activate) : makeView("route", item.id, current, activate),
         meta: { addonModuleId: descriptor.id, addonTitle: text } }));
       dispose.push(registerAddonNav({ id: name, moduleId: descriptor.id, path: item.path, title: text, icon: Puzzle }));
     }
     for (const item of descriptor.contributions.widgets) {
-      dispose.push(registerAddonHomeWidget(descriptor.id, { id: item.id, title: title(item.title_key), component: makeView("widget", item.id, current, activate) }));
+      dispose.push(registerAddonHomeWidget(descriptor.id, { id: item.id, title: title(item.title_key), component: item.view ? dualView(router, descriptor, "widget", item, current, activate) : makeView("widget", item.id, current, activate) }));
     }
+    for (const item of descriptor.contributions.settings ?? []) {
+      dispose.push(registerAddonSettingsSection(descriptor.id, { id: item.id, title: title(item.title_key),
+        component: dualView(router, descriptor, "settings", item, current, activate) }));
+    }
+    const source = descriptor.contributions.version_source;
+    if (source) {
+      const lifetime = new AbortController();
+      dispose.push(() => lifetime.abort());
+      dispose.push(registerVersionSource(descriptor.id, { label: title(descriptor.contributions.commands!.find(c => c.id === source)!.title_key),
+        async transform({ refresh, manifest }) {
+          if (!current()) await activate();
+          const owner = current(); if (!owner) throw new Error("inactive_provider");
+          const run = async (kind: "release" | "preview", originals: typeof manifest.releases) => {
+            const selected: typeof originals = [];
+            for (let start = 0; start < originals.length; start += 64) {
+              const page = originals.slice(start, start + 64);
+              const ids = await owner.call("command", source, "ui.command", { name: source, params: { refresh, kind, start,
+                rows: page.map(row => ({ id: row.id, kind: row.kind, packageType: row.packageType, gameVersion: row.gameVersion, hasLoader: row.hasLoader, downloaded: row.downloaded })) } }, lifetime.signal);
+              if (!Array.isArray(ids) || ids.length > page.length || new Set(ids).size !== ids.length) throw new Error("invalid_catalog");
+              for (const id of ids) {
+                const row = page.find(item => item.id === id); if (!row) throw new Error("unknown_version"); selected.push(row);
+              }
+            }
+            return selected;
+          };
+          const releases = await run("release", manifest.releases), previews = await run("preview", manifest.previews);
+          lifetime.signal.throwIfAborted(); if (current() !== owner) throw new Error("generation_revoked");
+          return { releases, previews, latestRelease: releases[0] ?? null, latestPreview: previews[0] ?? null };
+        } }));
+    }
+    dispose.push(installCommands(router, descriptor, current, activate, title));
+    dispose.push(attachHooks(descriptor, current, activate));
     routesChanged();
     return clear;
   } catch (error) { clear(); throw error; }

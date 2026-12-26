@@ -52,7 +52,11 @@ pub(super) fn open(
     #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = (session, digest);
-        process::open(exe.path(), install_dir, data_dir, module_id)
+        #[cfg(windows)]
+        let bytes = exe.wasm_bytes().map_err(|_| NativeError::new("integrity_failed", "Cannot read pinned WASM"))?;
+        #[cfg(not(windows))]
+        let bytes = Vec::new();
+        process::open(exe.path(), install_dir, data_dir, module_id, bytes)
     }
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     {
@@ -88,7 +92,7 @@ mod process {
 
     struct ProcessTransport {
         child: NativeChild,
-        stdin: Mutex<File>,
+        stdin: Mutex<(File, Vec<u8>)>,
     }
 
     impl Transport for ProcessTransport {
@@ -97,7 +101,12 @@ mod process {
         }
 
         fn send_frame(&self, frame: &[u8]) -> Result<(), ()> {
-            let mut stdin = self.stdin.lock();
+            let mut stream = self.stdin.lock();
+            let (stdin, bootstrap) = &mut *stream;
+            if !bootstrap.is_empty() {
+                stdin.write_all(&(bootstrap.len() as u32).to_le_bytes()).map_err(|_| ())?;
+                stdin.write_all(&std::mem::take(bootstrap)).map_err(|_| ())?;
+            }
             stdin.write_all(frame).map_err(|_| ())?;
             stdin.flush().map_err(|_| ())
         }
@@ -127,7 +136,7 @@ mod process {
         }
     }
 
-    pub(super) fn open(exe: &Path, install_dir: &Path, data_dir: &Path, module_id: &str) -> Result<Channel, NativeError> {
+    pub(super) fn open(exe: &Path, install_dir: &Path, data_dir: &Path, module_id: &str, bytes: Vec<u8>) -> Result<Channel, NativeError> {
         let (child, stdin, mut stdout, mut stderr) = NativeChild::spawn(exe, install_dir, data_dir).map_err(|error| {
             log::warn!("Native module process creation failed for {module_id}: {error}");
             NativeError::new("spawn_failed", "Native module process could not be created")
@@ -157,7 +166,7 @@ mod process {
             }
         })?;
         Ok(Channel {
-            transport: Arc::new(ProcessTransport { child, stdin: Mutex::new(stdin) }),
+            transport: Arc::new(ProcessTransport { child, stdin: Mutex::new((stdin, bytes)) }),
             inbound,
         })
     }

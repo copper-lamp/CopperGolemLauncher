@@ -134,7 +134,7 @@ impl LogBudget {
     }
 }
 
-fn describe(caps: &[String]) -> SdkDescription {
+pub(super) fn describe(caps: &[String]) -> SdkDescription {
     use copper_native_module_protocol::{downloads as d, instance_source as i, providers as p};
     use copper_native_module_protocol::android_sessions as a;
     let android = cfg!(target_os = "android");
@@ -143,12 +143,20 @@ fn describe(caps: &[String]) -> SdkDescription {
     let desktop_paths = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
     let rows: &[(&str, bool, &[&str])] = &[
         (SDK_DESCRIBE, true, &[]),
+        ("permissions.status", android, &[]),
+        ("permissions.request", android, &[]),
+        ("theme.get", true, &[super::theme_host::THEME_READ_CAPABILITY]),
         (a::VPN_PERMISSION_STATUS, android, &[a::VPN_CAPABILITY]),
         (a::VPN_PERMISSION_REQUEST, android, &[a::VPN_CAPABILITY]),
         (a::MICROPHONE_PERMISSION_STATUS, android, &[a::MICROPHONE_CAPABILITY]),
         (a::MICROPHONE_PERMISSION_REQUEST, android, &[a::MICROPHONE_CAPABILITY]),
         (a::VPN_START, android, &[a::VPN_CAPABILITY]),
         (a::VPN_STATUS, android, &[a::VPN_CAPABILITY]),
+        ("android.vpn.session.exchange", android, &[a::VPN_CAPABILITY]),
+        ("tasks.sleep", game, &[]),
+        ("network.tls.open", game, &["network:tls"]),
+        ("network.tls.exchange", game, &["network:tls"]),
+        ("network.tls.close", game, &["network:tls"]),
         (a::VPN_STOP, android, &[a::VPN_CAPABILITY]),
         (a::VOICE_START, android, &[a::MICROPHONE_CAPABILITY]),
         (a::VOICE_STATUS, android, &[a::MICROPHONE_CAPABILITY]),
@@ -185,10 +193,10 @@ fn describe(caps: &[String]) -> SdkDescription {
     if desktop_paths { location_path_kinds.extend(["data", "cache", "logs"].map(str::to_owned)); }
     let methods = rows.iter().map(|&(method, supported, required)| SdkMethod {
         method: method.into(), version: 1, supported,
-        authorized: required.is_empty() || caps.iter().any(|cap| required.contains(&cap.as_str())),
+        authorized: supported && (required.is_empty() || caps.iter().any(|cap| required.contains(&cap.as_str()))),
         any_capability: required.iter().map(|value| (*value).to_owned()).collect(),
     }).collect();
-    SdkDescription { ipc_version: copper_native_module_protocol::IPC_VERSION, platform, location_path_kinds, methods }
+    SdkDescription { ipc_version: if game { copper_native_module_protocol::wasm::IPC_VERSION } else { copper_native_module_protocol::IPC_VERSION }, platform, location_path_kinds, methods }
 }
 
 async fn fetch(request: FetchRequest) -> Result<Value, NativeError> {

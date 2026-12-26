@@ -261,7 +261,7 @@ fn install_block_reason_for(
         None => Some("module.registry.block.asset_missing"),
         // 缺摘要的条目必须被拒绝（不可安装）。
         Some(a) if !a.has_sha256() => Some("module.registry.block.digest_missing"),
-        Some(a) if current == model::Platform::AndroidArm64
+        Some(a) if matches!(current, model::Platform::AndroidArm64 | model::Platform::WindowsX86_64 | model::Platform::WindowsAarch64)
             && (a.cglm_schema_version.as_deref() != Some(SCHEMA_VERSION_V5)
                 || entry.api_version != i64::from(API_VERSION_V2)) =>
         {
@@ -1492,6 +1492,9 @@ mod tests {
         assert_eq!(check(&entry, &asset), blocked);
         asset.platform = model::Platform::WindowsX86_64;
         asset.cglm_schema_version = None;
+        assert_eq!(install_block_reason_for(&entry, Some(&asset), "0.1.0", Some(model::Platform::WindowsX86_64)), blocked);
+        entry.api_version = 2;
+        asset.cglm_schema_version = Some(SCHEMA_VERSION_V5.into());
         assert_eq!(install_block_reason_for(&entry, Some(&asset), "0.1.0", Some(model::Platform::WindowsX86_64)), None);
     }
 

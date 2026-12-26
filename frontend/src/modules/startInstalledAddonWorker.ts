@@ -10,6 +10,7 @@ export function startInstalledAddonWorker(
   signal?: AbortSignal,
   handleRequest?: WorkerRpcHandler,
   requiresUi = false,
+  requiredCommands: string[] = [],
 ): InstalledAddonWorker {
   const url = new URL(entry);
   if ((url.protocol !== "http:" || url.host !== "cglmod.localhost")
@@ -24,7 +25,7 @@ export function startInstalledAddonWorker(
     const session = startAddonWorkerSession(() => {
       const worker = new Worker(new URL("./addonWorkerEntry.ts", import.meta.url), { type: "module" });
       try {
-        worker.postMessage({ entry: url.href, requiresUi }, [port2, sdk.port2]);
+        worker.postMessage({ entry: url.href, requiresUi, requiredCommands }, [port2, sdk.port2]);
         return worker;
       } catch (error) {
         worker.terminate();

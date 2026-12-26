@@ -205,6 +205,11 @@ fn show_startup_window(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cglm-wasm-worker")) {
+        let result = registry::wasm::stdio_worker();
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     let boot = std::time::Instant::now();
     let boot_wall = services::telemetry::wall_now();
     init_logging();
@@ -416,8 +421,8 @@ pub fn run() {
             }
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-            app.manage(registry::native_backend::v5::AndroidExtensions::default());
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            app.manage(registry::native_backend::v5::ExtensionGenerations::default());
             app.manage(registry::native_grants::NativeGrants::new(
                 kernel.paths().data_dir().join("host"),
                 kernel.paths().modules_dir().to_path_buf(),
@@ -602,15 +607,15 @@ pub fn run() {
             commands::native_backend::module_native_call,
             commands::native_backend::module_native_cancel,
             commands::native_backend::module_native_deactivate,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             commands::native_backend::module_v5_prepare,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             commands::native_backend::module_v5_publish,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             commands::native_backend::module_v5_dispose,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             commands::native_backend::module_v5_call,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             commands::native_backend::module_v5_cancel,
             commands::native_grants::native_select_scope,
             commands::native_grants::native_list_workspaces,
@@ -748,6 +753,10 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 services::telemetry::stop();
+                #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+                if let Some(generations) = app.try_state::<registry::native_backend::v5::ExtensionGenerations>() {
+                    generations.shutdown(app);
+                }
                 if let Some(native) = app.try_state::<registry::native_backend::NativeBackends>() {
                     native.shutdown();
                 }

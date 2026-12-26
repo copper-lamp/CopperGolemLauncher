@@ -12,7 +12,9 @@ use tokio::sync::watch;
 
 mod transport;
 
-#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+mod tls;
+#[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
 pub(crate) mod v5;
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -27,7 +29,7 @@ use unix_process::NativeChild;
 mod android_service;
 
 // Native sessions exist where a backend can actually be hosted: desktop spawns a
-// child process, Android maps the library into this process. Keep the platform
+// child process, Android uses a supervised WASM service. Keep the platform
 // list in this one macro; the remaining inline cfgs below only gate the three
 // places a macro cannot expand (struct fields and statements).
 macro_rules! hosted_backends {
@@ -47,6 +49,7 @@ hosted_backends! {
     mod session;
     mod providers;
     mod observations;
+    mod services;
 }
 
 #[derive(Debug, Clone, Serialize)]

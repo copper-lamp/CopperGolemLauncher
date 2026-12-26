@@ -65,6 +65,11 @@ fn system_generations() -> &'static parking_lot::Mutex<SystemGenerations> {
 }
 
 #[cfg(target_os = "android")]
+pub(crate) fn can_publish_generation(module: &str, previous: Option<&str>) -> bool {
+    system_generations().lock().0.get(module).map(String::as_str) == previous
+}
+
+#[cfg(target_os = "android")]
 pub(crate) fn enable_system_generation(module: &str, generation: &str) -> bool {
     system_generations().lock().enable(module, generation)
 }

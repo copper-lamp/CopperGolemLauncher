@@ -27,16 +27,32 @@ pub(super) fn discover(app: &AppHandle, caps: &[String], params: Value) -> Resul
         control.retiring.clone()
     };
     let mut matches = Vec::new();
-    for manifest in kernel.modules().active_addon_manifests(&kernel) {
-        if retiring.contains(&manifest.id) || request.provider_id.as_ref().is_some_and(|id| id != &manifest.id) { continue; }
-        let Some(spec) = manifest.native_backend() else { continue; };
-        if !manifest.supports_current_platform() || spec.entrypoint().is_none() { continue; }
-        for method in &spec.methods {
+    #[cfg(target_os = "linux")]
+    let published: Vec<_> = kernel.modules().active_addon_manifests(&kernel).into_iter().filter_map(|m|
+        Some((m.id.clone(), m.native_backend()?.methods.clone()))).collect();
+    #[cfg(not(target_os = "linux"))]
+    let published = {
+        let mut all = app.state::<super::v5::ExtensionGenerations>().providers();
+        if let Ok(dirs) = std::fs::read_dir(kernel.paths().modules_dir()) {
+            for entry in dirs.flatten() {
+                let Ok(id) = entry.file_name().into_string() else { continue; };
+                if !crate::registry::modules::is_valid_module_id(&id) || all.iter().any(|(name, _)| name == &id)
+                    || request.provider_id.as_ref().is_some_and(|wanted| wanted != &id) { continue; }
+                if let Some((m, _)) = crate::registry::native_install::v5_frontend_manifest(&kernel, &id) {
+                    if let Some(b) = m.native_backend() { all.push((id, b.methods.clone())); }
+                }
+            }
+        }
+        all
+    };
+    for (id, methods) in published {
+        if retiring.contains(&id) || request.provider_id.as_ref().is_some_and(|wanted| wanted != &id) { continue; }
+        for method in &methods {
             let Some(raw) = method.strip_prefix(prefix.as_str()).and_then(|tail| tail.strip_suffix(suffix.as_str())) else { continue; };
             let Ok(version) = raw.parse::<u32>() else { continue; };
             if version.to_string() != raw || !(request.min_version..=request.max_version).contains(&version) { continue; }
             if matches.len() >= 512 { return Err(NativeError::new("provider_limit", "Too many providers; specify a provider ID")); }
-            matches.push(ProviderMatch { provider_id: manifest.id.clone(), method: method.clone(), version });
+            matches.push(ProviderMatch { provider_id: id.clone(), method: method.clone(), version });
         }
     }
     matches.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.provider_id.cmp(&b.provider_id)));
@@ -82,14 +98,12 @@ async fn invoke(app: &AppHandle, caller: &str, request: CallRequest, timeout: Du
     if provider.is_empty() || provider.len() > 128 || request.method.len() > 128
         || !request.method.strip_prefix(PUBLIC_METHOD_PREFIX).is_some_and(|name| !name.is_empty())
     { return Err(invalid()); }
+    #[cfg(target_os = "linux")]
     let kernel = app.state::<KernelContext>();
     let unavailable = || NativeError::new("provider_unavailable", "The published provider method is not available");
-    let manifest = NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
-    let spec = manifest.native_backend().ok_or_else(unavailable)?;
-    if !spec.methods.iter().any(|method| method == &request.method) { return Err(unavailable()); }
     let backends = app.state::<NativeBackends>();
     let edge = (caller.to_owned(), provider.clone());
-    let slot = {
+    {
         let mut control = backends.control.lock();
         if control.stopped || control.retiring.contains(caller) || control.retiring.contains(&provider) {
             return Err(unavailable());
@@ -99,21 +113,28 @@ async fn invoke(app: &AppHandle, caller: &str, request: CallRequest, timeout: Du
         }
         if control.provider_edges.values().sum::<usize>() >= 128 { return Err(NativeError::busy()); }
         *control.provider_edges.entry(edge.clone()).or_default() += 1;
-        control.sessions.entry(provider.clone()).or_default().clone()
+
     };
     let _reservation = Reservation { backends: backends.inner(), edge };
     let input = serde_json::to_value(ProviderInput { caller_id: caller.to_owned(), params: request.params }).map_err(|_| invalid())?;
     let deadline = Instant::now() + timeout;
     time::timeout_at(deadline, async {
-        let session = slot.ready(app, &provider, &manifest).await?;
-        NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
+        #[cfg(target_os = "linux")]
+        let session = {
+            let manifest = NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
+            if !manifest.native_backend().is_some_and(|b| b.methods.contains(&request.method)) { return Err(unavailable()); }
+            let slot = backends.control.lock().sessions.entry(provider.clone()).or_default().clone();
+            slot.ready(app, &provider, &manifest).await?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let session = app.state::<super::v5::ExtensionGenerations>().provider_or_wake(app, &provider, &request.method).await?;
         // A caller timing out must not terminate another extension's generation.
         let (_sender, receiver) = watch::channel(false);
         let output = session.request_with_timeout_policy(&request.method, input, deadline, receiver, false).await?;
-        let current = NativeBackends::manifest(&kernel, &provider).map_err(|_| unavailable())?;
-        if !std::sync::Arc::ptr_eq(&manifest, &current) || backends.control.lock().retiring.contains(&provider) {
-            return Err(unavailable());
-        }
+        #[cfg(not(target_os = "linux"))]
+        if !app.state::<super::v5::ExtensionGenerations>().provider(&provider, &request.method)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(&session, &current)) { return Err(unavailable()); }
+        if backends.control.lock().retiring.contains(&provider) { return Err(unavailable()); }
         Ok(output)
     }).await.map_err(|_| NativeError::new("provider_timeout", "Provider request timed out; execution result is unknown"))?
 }

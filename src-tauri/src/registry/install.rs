@@ -90,7 +90,7 @@ pub(crate) async fn install_remote(
                 .with_code("module", "market_version_changed"));
         }
     }
-    check_remote_target(kernel, id, market, &entry.repo, cfg!(target_os = "android"))?;
+    check_remote_target(kernel, id, market, &entry.repo, cfg!(any(windows, target_os = "android")))?;
 
     // 1) 可安装性（平台 / 内核区间 / api_version / yank / 资产摘要）。
     let platform = Platform::current();
@@ -155,7 +155,7 @@ pub(crate) async fn install_remote(
         let _operation = begin_mutation()?;
         let id = id.as_str();
         let kernel = &kernel;
-        check_remote_target(kernel, id, market, &entry.repo, cfg!(target_os = "android"))?;
+        check_remote_target(kernel, id, market, &entry.repo, cfg!(any(windows, target_os = "android")))?;
 
         // 3) 解包到临时目录（任一步失败都不落位，保持「要么旧版、要么完整新版」）。
         let modules_dir = kernel.paths().modules_dir();
@@ -191,7 +191,7 @@ pub(crate) async fn install_remote(
                 )));
             }
 
-            if cfg!(target_os = "android")
+            if cfg!(any(windows, target_os = "android"))
                 && asset.cglm_schema_version.as_deref() != Some(extracted.manifest.schema_version.as_str())
             {
                 return Err(KernelError::Module("模块包清单版本与市场资产登记不一致".into())
@@ -419,7 +419,7 @@ pub(crate) fn install_development_package(
     install_local(archive, modules_dir, None, |staging, manifest, digest, pin| {
         let id = &manifest.id;
         use super::manifest::{FRONTEND_SDK_VERSION_V1, FRONTEND_SDK_VERSION_V2};
-        let supported_sdk = if cfg!(target_os = "android") { FRONTEND_SDK_VERSION_V2 } else { FRONTEND_SDK_VERSION_V1 };
+        let supported_sdk = if cfg!(any(windows, target_os = "android")) { FRONTEND_SDK_VERSION_V2 } else { FRONTEND_SDK_VERSION_V1 };
         if manifest.frontend.sdk_version != Some(supported_sdk) || manifest.backend.is_some() {
             return Err(KernelError::Module(format!("Development deployment requires a frontend SDK v{supported_sdk} package without a legacy DLL")));
         }

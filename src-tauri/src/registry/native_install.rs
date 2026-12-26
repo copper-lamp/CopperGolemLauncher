@@ -37,6 +37,8 @@ pub(crate) struct NativeInstallReceipt {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NativeInstallView {
+    pub(crate) approved: bool,
+    pub(crate) worker: bool,
     pub(crate) digest: String,
     pub(crate) approval_id: String,
     pub(crate) version: String,
@@ -324,7 +326,9 @@ fn pin_staging(dir: &Path, manifest: &ModuleManifest, digest: String, executable
 
 fn pin_staging_payload(dir: &Path, manifest: &ModuleManifest, digest: String, executable: Option<(&str, &str)>, source: Source) -> Result<Slot, KernelError> {
     let mut capabilities = manifest.native_backend().map(|backend| backend.capabilities.clone()).unwrap_or_default();
+    capabilities.extend(manifest.worker_capabilities.iter().cloned());
     capabilities.sort_unstable();
+    capabilities.dedup();
     let files = tree_hashes(dir)?;
     // The strict v4 archive verifier checks the PE and frontend entry. Check
     // complete coverage against the exact tree being pinned as a final guard.
@@ -505,8 +509,10 @@ pub(crate) fn reject_loaded_backend(
 pub(crate) fn install_view(kernel: &KernelContext, id: &str) -> Option<NativeInstallView> {
     let paths = Paths::new(kernel, id, false).ok()??;
     let State::Ready { active, .. } = paths.read().ok()?? else { return None };
-    if active.id != id || validate_raw(&paths.target, &active).is_err() { return None; }
+    if active.id != id { return None; }
+    let manifest = validate_raw(&paths.target, &active).ok()?;
     Some(NativeInstallView {
+        approved: active.enabled, worker: manifest.is_v5(),
         digest: active.digest, approval_id: active.approval_id, version: active.version,
         source: match active.source { Source::Local => "local".into(), Source::Registry { repository } => repository },
         capabilities: active.capabilities,
@@ -544,6 +550,33 @@ pub(crate) fn v5_frontend_manifest(kernel: &KernelContext, id: &str) -> Option<(
         .then_some((manifest, slot.approval_id))
 }
 
+/// Resolve only the selected, approved slot. A newly installed but unapproved
+/// replacement must not prevent a cold start of its approved predecessor.
+// Used by both frontend preparation and lazy backend startup.
+pub(crate) fn prepare_worker_slot(kernel: &KernelContext, id: &str, approval: &str) -> Result<(PathBuf, NativeInstallReceipt), KernelError> {
+    let _guard = JOURNAL.lock();
+    let paths = Paths::new(kernel, id, false)?.ok_or_else(|| failure("missing installation"))?;
+    let state = paths.read()?.ok_or_else(|| failure("missing receipt"))?;
+    let pending = matches!(&state, State::Ready { active, previous: Some(_) } if active.approval_id == approval);
+    let (dir, slot) = approved_v5_slot(&paths, state, id, None).ok_or_else(|| failure("no approved worker"))?;
+    if slot.approval_id != approval || !kernel.settings().get_or(&enabled_key(id), false) || !ensure_plain_dir(&dir, false)? {
+        return Err(failure("inactive worker installation"));
+    }
+    let manifest = verify_slot(&dir, &slot)?;
+    if manifest.worker_capabilities.iter().any(|cap| !slot.capabilities.contains(cap)) {
+        return Err(failure("Worker capabilities were not included in the approved receipt; reinstall required"));
+    }
+    manifest.validate_frontend_files(&dir)?;
+    if !manifest.is_v5() { return Err(failure("not a Worker installation")); }
+    super::modules::validate_host_schema(&manifest)?;
+    let executable_sha256 = manifest.native_backend().map(|b| {
+        let path = b.entrypoint().ok_or_else(|| failure("missing WASM entrypoint"))?;
+        slot.files.get(path).cloned().ok_or_else(|| failure("unpinned WASM entrypoint"))
+    }).transpose()?;
+    Ok((dir, NativeInstallReceipt { digest: slot.digest, approval_id: slot.approval_id,
+        manifest, executable_sha256, pending_upgrade: pending }))
+}
+
 /// Read an asset from the exact approved generation and verify the bytes against
 /// the host-owned digest before they are served. The journal serializes renames.
 pub(crate) fn resolve_frontend_generation(kernel: &KernelContext, id: &str, approval_id: &str, relative: &Path) -> Result<Vec<u8>, KernelError> {
@@ -576,7 +609,12 @@ fn read_frontend_slot(dir: &Path, slot: &Slot, relative: &Path) -> Result<Vec<u8
         }
     }
     let expected = slot.files.get(&receipt_path).ok_or_else(|| failure("frontend asset is not declared in the receipt"))?;
-    let bytes = read_bounded(&path, MAX_FILE)?;
+    let limit = match relative.extension().and_then(|s| s.to_str()) {
+        Some("html") => 4 * 1024 * 1024,
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif") => 16 * 1024 * 1024,
+        _ => MAX_FILE,
+    };
+    let bytes = read_bounded(&path, limit)?;
     if &hash_bytes(&bytes) != expected { return Err(failure("frontend asset does not match the receipt")); }
     Ok(bytes)
 }

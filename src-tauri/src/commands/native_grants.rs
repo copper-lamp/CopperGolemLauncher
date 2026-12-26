@@ -29,6 +29,12 @@ fn owner(
     activation: &str,
     capability: &str,
 ) -> Result<String, NativeError> {
+    #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+    if let Some(generation) = activation.strip_prefix("v5:") {
+        use tauri::Manager;
+        return window.state::<crate::registry::native_backend::v5::ExtensionGenerations>()
+            .grant_owner(window.label(), generation, capability);
+    }
     let (id, capabilities) = backends.authorized_activation(kernel, window.label(), activation)?;
     require_capability(&capabilities, capability)?;
     Ok(id)

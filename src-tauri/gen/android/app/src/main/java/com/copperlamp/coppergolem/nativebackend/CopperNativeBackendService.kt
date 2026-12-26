@@ -130,9 +130,9 @@ abstract class CopperNativeBackendService(private val slot: Int) : Service() {
             val internal = filesDir.canonicalFile
             val root = File(internal, CopperNativeBackendIpc.IMAGE_DIR)
             require(root.canonicalFile == root && root.isDirectory) { "Invalid native worker image root" }
-            val expected = File(root, "$session.so")
+            val expected = File(root, "$session.wasm")
             val supplied = File(image)
-            val published = File(CopperNativeBackendIpc.imageRoot(this@CopperNativeBackendService), "$session.so")
+            val published = File(CopperNativeBackendIpc.imageRoot(this@CopperNativeBackendService), "$session.wasm")
             require((supplied == published || supplied == expected) && supplied.canonicalFile == expected &&
                 expected.canonicalFile == expected) {
                 "Unexpected native worker image path"
