@@ -281,75 +281,84 @@ export function setLauncherVersion(version: string | null): void {
   launcherVersion.value = version;
 }
 
-/** 拉取本地模块列表。 */
+/** 本地快照与目录刷新独立；较早的请求不能覆盖较新的快照。 */
+let localRead = 0;
 async function loadLocal(): Promise<void> {
+  const read = ++localRead;
   localLoading.value = true;
   try {
     const [registered, installed] = await Promise.all([modulesList(), modulesInstalledAddons()]);
+    if (read !== localRead) return;
     const merged = new Map(installed.map((item) => [item.id, item]));
     for (const item of registered) merged.set(item.id, item);
     localModules.value = [...merged.values()];
   } finally {
-    localLoading.value = false;
+    if (read === localRead) localLoading.value = false;
   }
 }
 
-/**
- * 拉取远端元数据与状态；`force` 为 `true` 时绕过内核 TTL。
- * 失败时降级为 `unavailable`，**保留**本地模块列表（2.9.6：离线仍可列出与启停已装模块）。
- */
-async function loadRegistry(force: boolean): Promise<void> {
-  try {
-    const next = await registryRefresh(force);
-    status.value = next;
-    if (next.availability === "unavailable") {
-      phase.value = "unavailable";
-      entries.value = [];
-      return;
-    }
-    entries.value = await registryModules(locale.value);
-    phase.value = "ready";
-  } catch (e) {
-    // 内核侧命令尚未实现（功能未合并）或索引不可用：如实降级，不假装正常。
-    status.value = unavailableRegistryStatus(e instanceof Error ? e.message : String(e));
-    entries.value = [];
-    phase.value = "unavailable";
-  }
+function reloadLocal(): Promise<void> {
+  return loadLocal().catch(error => console.warn('[modules] local list refresh failed', error));
 }
 
-/** 首次加载：本地与远端并行，任一侧失败不影响另一侧展示。 */
-async function ensureLoaded(): Promise<void> {
-  if (phase.value !== "idle") return;
+/** Keep the last published catalog visible while the next one is being fetched. */
+function refresh(force = true): Promise<void> {
   if (inflight) return inflight;
-  phase.value = "loading";
+  refreshing.value = true;
+  if (phase.value === 'idle') phase.value = 'loading';
   inflight = (async () => {
-    await Promise.allSettled([loadLocal(), loadRegistry(false)]);
-    if (phase.value === "loading") phase.value = "unavailable";
+    try {
+      const next = await registryRefresh(force);
+      if (next.availability === 'unavailable') {
+        publishCatalogFailure(next);
+        return;
+      }
+      // The shard list can also involve I/O. Publish the index status and rows together.
+      let requestedLocale: string;
+      let items: RegistryModuleEntry[];
+      do {
+        requestedLocale = locale.value;
+        items = await registryModules(requestedLocale);
+      } while (requestedLocale !== locale.value);
+      entries.value = items;
+      status.value = next;
+      phase.value = 'ready';
+    } catch (error) {
+      publishCatalogFailure(unavailableRegistryStatus(error instanceof Error ? error.message : String(error)));
+    }
   })().finally(() => {
+    refreshing.value = false;
     inflight = null;
   });
   return inflight;
 }
 
-/** 手动刷新：本地模块列表与远端元数据一起重取。 */
-async function refresh(force = true): Promise<void> {
-  if (refreshing.value) return;
-  refreshing.value = true;
-  try {
-    await Promise.allSettled([loadLocal(), loadRegistry(force)]);
-  } finally {
-    refreshing.value = false;
-  }
+function checkOnOpen(): void {
+  void reloadLocal();
+  void refresh(false);
 }
 
-/** 语言切换后重新取内联本地化文本（远端条目按 locale 返回）。 */
-async function reloadForLocale(): Promise<void> {
-  if (phase.value !== "ready") return;
-  try {
-    entries.value = await registryModules(locale.value);
-  } catch {
-    // 切换语言失败时保留原文本，不打断界面。
+function publishCatalogFailure(failure: RegistryStatus): void {
+  const previous = status.value;
+  if (previous && phase.value === 'ready') {
+    status.value = { ...previous, availability: 'stale', degraded: true, using_last_known_good: true,
+      transport_error: failure.transport_error, last_fault_message_key: failure.last_fault_message_key };
+    return;
   }
+  status.value = failure;
+  phase.value = 'unavailable';
+}
+
+/** A locale read must not overwrite a catalog refreshed or translated after it started. */
+let localeRead = 0;
+async function reloadForLocale(): Promise<void> {
+  const read = ++localeRead;
+  if (phase.value !== 'ready' || inflight) return;
+  const snapshot = entries.value;
+  try {
+    const translated = await registryModules(locale.value);
+    if (!inflight && read === localeRead && entries.value === snapshot) entries.value = translated;
+  } catch { /* Keep the last visible text. */ }
 }
 
 /** 可组合式入口。 */
@@ -389,11 +398,10 @@ export function useModuleRegistry() {
     phase,
     localLoading,
     refreshing,
-    ensureLoaded,
-    checkOnOpen: () => phase.value === "idle" ? ensureLoaded() : refresh(false),
+    checkOnOpen,
     refresh,
     reloadForLocale,
-    reloadLocal: loadLocal,
+    reloadLocal,
     setLauncherVersion,
   };
 }

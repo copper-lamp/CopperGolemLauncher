@@ -32,8 +32,6 @@ const instances = ref<VersionView[]>([]);
 const instance = ref('');
 const loading = ref(false);
 const busy = ref(false);
-const replace = ref(false);
-const acknowledge = ref(false);
 const conflict = ref(false);
 const errorText = ref('');
 const dragging = ref(false);
@@ -48,7 +46,10 @@ const versionChange = computed(() => {
   const comparison = compareImportVersions(value.version, value.installedVersion);
   return text(comparison === null ? 'versionUnknown' : comparison > 0 ? 'upgrade' : comparison < 0 ? 'downgrade' : 'reinstall');
 });
-const replacementRequired = computed(() => modulePackage.value ? !!current.value?.installedVersion || conflict.value : conflict.value);
+const replacementRequired = computed(() => conflict.value || (modulePackage.value && !!current.value?.installedVersion));
+const actionLabel = computed(() => text(busy.value ? 'working'
+  : modulePackage.value ? (replacementRequired.value ? 'replaceExtension' : 'installExtension')
+  : replacementRequired.value ? 'replaceContent' : 'commit'));
 const lockedInstanceLabel = computed(() => {
   const locked = lockedInstance.value;
   if (!locked) return '';
@@ -60,7 +61,7 @@ function describeError(error: unknown): string {
   if (isKernelApiError(error)) return failureText(error.context.code);
   return failureText(null);
 }
-const allowed = computed(() => !!current.value && !unsupportedPackage.value && !busy.value && !loading.value && (modulePackage.value || (bepack.value ? /^[A-Za-z0-9._-]{1,96}$/.test(name.value) : !!instance.value)) && (!bepack.value?.runsCode || acknowledge.value) && (!replacementRequired.value || replace.value) && (!modulePackage.value || current.value?.publisherVerified || acknowledge.value));
+const allowed = computed(() => !!current.value && !unsupportedPackage.value && !busy.value && !loading.value && (modulePackage.value || (bepack.value ? /^[A-Za-z0-9._-]{1,96}$/.test(name.value) : !!instance.value)));
 let previousFocus: HTMLElement | null = null;
 let disposed = false;
 let pollBusy = false;
@@ -87,14 +88,14 @@ async function loadInstances() {
   finally { if (current.value?.ticket === ticket) loading.value = false; }
 }
 watch(() => current.value?.ticket, async (ticket, oldTicket) => {
-  replace.value = false; acknowledge.value = false; conflict.value = false; errorText.value = ''; instance.value = ''; name.value = ''; loading.value = false;
+  conflict.value = false; errorText.value = ''; instance.value = ''; name.value = ''; loading.value = false;
   if (!ticket) { if (!activeModalId.value) previousFocus?.focus(); return; }
   if (!oldTicket) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   await nextTick(); if (isModalActive('global-import')) panel.value?.focus();
   if (bepack.value) name.value = (current.value?.name ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 90).replace(/[.-]+$/g, '') || 'BePack-' + bepack.value.gameVersion;
   else if (!modulePackage.value) await loadInstances();
 });
-watch(instance, () => { conflict.value = false; replace.value = false; errorText.value = ''; });
+watch(instance, () => { conflict.value = false; errorText.value = ''; });
 async function cancel() {
   if (!current.value || busy.value) return;
   busy.value = true;
@@ -107,11 +108,17 @@ async function commit() {
   busy.value = true; errorText.value = '';
   try {
     const { ticket, nativeBackend } = current.value;
-    await importsCommit(ticket, modulePackage.value ? null : bepack.value ? name.value : instance.value, replace.value, acknowledge.value);
+    // The explicitly labeled install/replace button authorizes only this ticket.
+    await importsCommit(
+      ticket,
+      modulePackage.value ? null : bepack.value ? name.value : instance.value,
+      replacementRequired.value,
+      modulePackage.value || !!bepack.value?.runsCode,
+    );
     retireImport(ticket); showToast(text(nativeBackend ? 'nativeSuccess' : 'success'), 'success');
   } catch (error) {
     errorText.value = describeError(error);
-    if (isKernelApiError(error) && (error.kind === 'conflict' || error.context.code === 'conflict') && !bepack.value) { conflict.value = true; replace.value = false; }
+    if (isKernelApiError(error) && (error.kind === 'conflict' || error.context.code === 'conflict') && !bepack.value) conflict.value = true;
   } finally { busy.value = false; }
 }
 function keydown(event: KeyboardEvent) {
@@ -164,22 +171,39 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
   <Teleport to="body">
     <div v-if="dragging && !kernelImportDisabled" class="import-drop" role="status"><Upload :size="32" />{{ text('drop') }}</div>
     <div v-if="isModalActive('global-import') && (current || statusPanel)" class="import-mask" @keydown="keydown">
-      <section v-if="current" ref="panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="global-import-title" tabindex="-1" :aria-busy="busy">
+      <section v-if="current" ref="panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="global-import-title" :class="{ 'import-panel--extension': modulePackage }" tabindex="-1" :aria-busy="busy">
         <header><PackageOpen :size="24" /><h2 id="global-import-title">{{ text('title') }}</h2><button :disabled="busy" :aria-label="text('cancel')" @click="cancel"><X :size="18" /></button></header>
-        <div class="import-body">
+        <div class="import-body import-body--preview">
           <div class="import-identity"><PackageOpen :size="30" aria-hidden="true" /><div><p class="import-kind">{{ current.kind === 'llomd' ? text('llomd') : text(current.kind) }}</p><h3>{{ current.name }}</h3><p v-if="current.version" class="import-kind">{{ current.version }}</p></div></div>
-          <dl v-if="!modulePackage || current.installedVersion"><template v-if="!modulePackage"><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd></template><template v-if="current.installedVersion"><dt>{{ text('installed') }}</dt><dd>{{ current.installedVersion }}</dd></template></dl>
+          <dl v-if="!modulePackage"><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd></dl>
           <p v-if="unsupportedPackage" class="import-error" role="alert">{{ text('llomdNeedsWorkspace') }}</p>
           <template v-if="modulePackage">
-            <h4>{{ text('permissions') }}</h4><ul v-if="current.permissions.length"><li v-for="permission in current.permissions" :key="permission">{{ permission }}</li></ul><p v-else>{{ text('noPermissions') }}</p>
-            <template v-if="current.nativeBackend">
-              <h4>{{ text('nativeCapabilities') }}</h4>
-              <ul v-if="current.nativeCapabilities?.length"><li v-for="capability in current.nativeCapabilities" :key="capability">{{ capability }}</li></ul>
-              <p v-else>{{ text('nativeNone') }}</p>
-              <p>{{ text('nativeDisabled') }}</p>
-            </template>
-            <div v-if="!current.publisherVerified" class="import-warning"><strong><ShieldAlert :size="18" />{{ text('unsigned') }}</strong><p>{{ text(current.nativeBackend ? 'nativeRisk' : 'risk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
-            <details><summary>{{ text('technical') }}</summary><dl><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd><template v-if="current.moduleId"><dt>ID</dt><dd>{{ current.moduleId }}</dd></template><template v-if="current.sha256"><dt>{{ text('hash') }}</dt><dd><code>{{ current.sha256 }}</code></dd></template></dl></details>
+            <div v-if="replacementRequired" class="import-warning">
+              <strong>{{ versionChange }}</strong>
+              <dl class="import-versions">
+                <div><dt>{{ text('installed') }}</dt><dd>{{ current.installedVersion || text('unknown') }}</dd></div>
+                <div><dt>{{ text('version') }}</dt><dd>{{ current.version || text('unknown') }}</dd></div>
+              </dl>
+              <p>{{ text(current.nativeBackend ? 'nativeReplacement' : 'replacement') }}</p>
+            </div>
+            <div v-if="!current.publisherVerified || current.nativeBackend" class="import-warning">
+              <strong v-if="!current.publisherVerified"><ShieldAlert :size="18" aria-hidden="true" />{{ text('unsigned') }}</strong>
+              <p>{{ text(current.nativeBackend ? 'nativeRisk' : 'risk') }}</p>
+              <p v-if="current.nativeBackend && !replacementRequired">{{ text('nativeDisabled') }}</p>
+            </div>
+            <div class="import-permissions">
+              <section>
+                <h4>{{ text('permissions') }}</h4>
+                <ul v-if="current.permissions.length"><li v-for="permission in current.permissions" :key="permission">{{ permission }}</li></ul>
+                <p v-else>{{ text('noPermissions') }}</p>
+              </section>
+              <section v-if="current.nativeBackend">
+                <h4>{{ text('nativeCapabilities') }}</h4>
+                <ul v-if="current.nativeCapabilities?.length"><li v-for="capability in current.nativeCapabilities" :key="capability">{{ capability }}</li></ul>
+                <p v-else>{{ text('nativeNone') }}</p>
+              </section>
+            </div>
+            <details class="import-technical"><summary>{{ text('technical') }}</summary><dl><dt>{{ text('filename') }}</dt><dd>{{ current.filename }}</dd><template v-if="current.moduleId"><dt>ID</dt><dd>{{ current.moduleId }}</dd></template><template v-if="current.sha256"><dt>{{ text('hash') }}</dt><dd><code>{{ current.sha256 }}</code></dd></template></dl></details>
           </template>
           <template v-else-if="bepack">
             <dl>
@@ -189,7 +213,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
               <dt>{{ text('overrides') }}</dt><dd>{{ bepack.overrides }}</dd>
             </dl>
             <label>{{ text('newInstance') }} <input v-model="name" type="text" maxlength="96" :disabled="busy" /></label>
-            <div v-if="bepack.runsCode" class="import-warning"><p>{{ text('bepackRisk') }}</p><label><input v-model="acknowledge" type="checkbox" :disabled="busy" />{{ text('acknowledge') }}</label></div>
+            <div v-if="bepack.runsCode" class="import-warning"><p>{{ text('bepackRisk') }}</p></div>
           </template>
           <template v-else>
             <p v-if="lockedInstance" class="import-locked"><span>{{ text('lockedInstance') }}</span><strong>{{ lockedInstanceLabel }}</strong></p>
@@ -197,10 +221,10 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
             <p v-if="loading" role="status">{{ text('loading') }}</p><p v-else-if="!instances.length">{{ text('noInstances') }} <button :disabled="busy" @click="loadInstances">{{ text('retryInstances') }}</button></p>
             <p v-if="current.kind === 'world'">{{ text('worldCopy') }}</p>
           </template>
-          <div v-if="replacementRequired" class="import-warning"><strong v-if="modulePackage">{{ versionChange }}</strong><p>{{ text(modulePackage ? 'replacement' : 'conflict') }}</p><p v-if="current.nativeBackend">{{ text('nativeReplacement') }}</p><label><input v-model="replace" type="checkbox" :disabled="busy" />{{ text('replace') }}</label></div>
+          <div v-if="replacementRequired && !modulePackage" class="import-warning"><p>{{ text('conflict') }}</p></div>
           <div v-if="errorText" class="import-error" role="alert"><p>{{ text('failed') }}</p><p>{{ errorText }}</p></div>
         </div>
-        <footer><span v-if="importQueue.length > 1">{{ text('next') }}: {{ importQueue.length - 1 }}</span><button :disabled="busy" @click="cancel">{{ text('cancel') }}</button><button class="import-primary" :disabled="!allowed" @click="commit"><Upload :size="16" />{{ text(busy ? 'working' : modulePackage ? 'installExtension' : 'commit') }}</button></footer>
+        <footer><span v-if="importQueue.length > 1">{{ text('next') }}: {{ importQueue.length - 1 }}</span><button :disabled="busy" @click="cancel">{{ text('cancel') }}</button><button class="import-primary" :disabled="!allowed" @click="commit"><Upload :size="16" />{{ actionLabel }}</button></footer>
       </section>
       <section v-else ref="panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="import-status-title" tabindex="-1">
         <header><PackageOpen :size="24" /><h2 id="import-status-title">{{ text('title') }}</h2><button v-if="waiting" :aria-label="text('cancel')" @click="cancelImportPicking"><X :size="18" /></button></header>
@@ -247,6 +271,28 @@ footer { margin-top:22px; justify-content:flex-end; flex-wrap:wrap; } footer spa
 .import-mask { box-sizing: border-box; grid-template: minmax(0,1fr) / minmax(0,1fr); padding: max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); }
 .import-panel { max-height: 100%; min-width: 0; min-height: 0; width: min(600px,100%); }
 .import-body { overscroll-behavior: contain; min-width: 0; }
+.import-body--preview { display: grid; align-content: start; gap: var(--copper-space-3); padding: 2px; }
+.import-body--preview > :is(.import-warning, .import-error, details) { margin-top: 0; }
+.import-panel--extension h4 { margin: 0; }
+.import-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: var(--copper-space-2); }
+.import-versions dd { font-weight: var(--copper-weight-semibold); }
+.import-permissions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: var(--copper-space-2); }
+.import-permissions section, .import-technical {
+  min-width: 0;
+  padding: var(--copper-space-3);
+  border-radius: var(--copper-radius-control);
+  background: var(--copper-material-inset, var(--copper-surface-2));
+}
+.import-permissions section { display: grid; align-content: start; gap: var(--copper-space-2); }
+.import-permissions ul { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.import-permissions li {
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: var(--copper-radius-sm);
+  background: var(--copper-material-control);
+  overflow-wrap: anywhere;
+}
+.import-technical[open] dl { margin-top: var(--copper-space-2); }
 .import-identity { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 14px; align-items: center; background: var(--copper-surface-2); border-radius: var(--copper-radius-control); padding: 12px; }
 .import-identity svg { color: var(--copper-accent-text); }
 .import-identity :is(h3,p) { margin: 0; }
@@ -257,6 +303,7 @@ footer button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .import-mask { place-items: end center; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   .import-panel { width: min(680px,100%); padding: 12px 14px max(12px,env(safe-area-inset-bottom)); border-radius: var(--copper-radius-card,16px) var(--copper-radius-card,16px) 0 0; }
   dl { grid-template-columns: 1fr; gap: 4px; } dd { margin-bottom: 6px; }
+  .import-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   header button,footer button { min-height: 44px; }
 }
 @media (max-width:340px) { footer { gap: 6px; } footer button { flex: 1 1 auto; } }

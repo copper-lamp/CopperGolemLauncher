@@ -7,7 +7,7 @@
 // - 加载中 / 离线 / 陈旧（last-known-good）必须有可见 UI，不得用空列表代表了事。
 // - 框架图标一律用 lucide，不使用 emoji。
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -62,7 +62,13 @@ const {
 const expandedPermissions = ref<Record<string, boolean>>({});
 /** 本地启用状态覆盖（开关点击后的即时反馈）。 */
 const enabledOverride = ref<Record<string, boolean>>({});
-watch(installedRows, () => { enabledOverride.value = {}; });
+watch(installedRows, rows => {
+  const remaining = { ...enabledOverride.value };
+  for (const row of rows) {
+    if (remaining[row.id] === row.local?.enabled) delete remaining[row.id];
+  }
+  enabledOverride.value = remaining;
+});
 
 const M = "settings.modules";
 const route = useRoute();
@@ -95,7 +101,8 @@ watch(detail, async (row, previous) => {
     marketTrigger?.closest('.settings__content-scroll')?.scrollTo(0, marketScroll);
   }
 }, { immediate: true });
-const actionId = ref<string | null>(null);
+const pendingActions = reactive(new Set<string>());
+const actionPending = (row: ModuleRowView) => pendingActions.has(row.id);
 const actionError = ref("");
 const restartRequired = ref(false);
 /** 进程内原生后端已装载：必须重启启动器才能再次启用、替换或卸载。 */
@@ -131,7 +138,7 @@ async function syncMarketJobs() {
     marketJobs.value = current;
     const completed = current.filter(job => job.state === 'completed' && previous.some(old => old.id === job.id && marketActive(old)));
     if (completed.some(job => job.outcome?.restart_required)) restartRequired.value = true;
-    if (completed.length) await reloadLocal();
+    if (completed.length) reloadLocal();
   } catch { /* A submission failure is shown by runInstall. */ }
   finally { readingJobs = false; }
 }
@@ -140,47 +147,47 @@ onMounted(() => { void syncMarketJobs(); jobTimer = setInterval(syncMarketJobs, 
 onUnmounted(() => { if (jobTimer !== undefined) clearInterval(jobTimer); });
 async function runInstall(row?: ModuleRowView) {
   if (!row) { await pickGlobalImport({ target: "extension" }); return; }
-  if (busy.value || installing(row) || row.blockedBy.length || !row.remoteVersion || (row.installed && !row.installedVersion)) return;
-  actionId.value = row.id;
+  if (actionPending(row) || installing(row) || row.blockedBy.length || !row.remoteVersion || (row.installed && !row.installedVersion)) return;
+  pendingActions.add(row.id);
   actionError.value = "";
   try {
     const job = await moduleMarketInstallStart(row.id, row.remoteVersion, row.installedVersion);
     marketJobs.value = [...marketJobs.value.filter(old => old.id !== job.id), job];
     showToast(t(M + ".queued"), "success");
     if (job.outcome?.restart_required) restartRequired.value = true;
-    if (job.state === 'completed') await reloadLocal();
+    if (job.state === 'completed') reloadLocal();
   } catch (error) { reportActionFailure(error); }
-  finally { actionId.value = null; }
+  finally { pendingActions.delete(row.id); }
 }
 function uninstallBlocked(row: ModuleRowView): boolean {
   return row.local?.state === "running" && !row.local.native_install;
 }
 
 async function uninstall(row: ModuleRowView) {
-  if (busy.value || row.builtin || uninstallBlocked(row)) return;
+  if (actionPending(row) || installing(row) || row.builtin || uninstallBlocked(row)) return;
   if (!window.confirm(t(M + ".uninstall_confirm", { name: row.displayName }))) return;
-  actionId.value = row.id; actionError.value = "";
-  try { await modulesUninstall(row.id); await refresh(); }
+  pendingActions.add(row.id); actionError.value = "";
+  try { await modulesUninstall(row.id); await reloadLocal(); }
   catch (error) { reportActionFailure(error); }
-  finally { actionId.value = null; }
+  finally { pendingActions.delete(row.id); }
 }
 
 let disposed = false;
 let offModulesChanged: (() => void) | undefined;
 onMounted(async () => {
   // 热重载事件只刷新列表；是否重启由启用路径自行决定。
-  const off = await listen('modules-changed', () => { void reloadLocal(); });
+  const off = await listen('modules-changed', reloadLocal);
   if (disposed) off(); else offModulesChanged = off;
 });
 /** 初始化：注入启动器版本供兼容性判定，并加载两侧数据。 */
 onMounted(async () => {
+  checkOnOpen();
   try {
     const info = await kernelInfo();
     setLauncherVersion(info.version);
   } catch {
     // 内核未就绪时不判负：仅跳过启动器版本相关的前置条件检查。
   }
-  await checkOnOpen();
 });
 
 // 语言切换后远端条目需按新 locale 重取内联本地化文本。
@@ -200,12 +207,12 @@ function isEnabled(row: ModuleRowView): boolean {
 
 /** 开关是否可用：仅已安装模块可启停。 */
 function canToggle(row: ModuleRowView): boolean {
-  return row.local !== null && !busy.value;
+  return row.local !== null && !actionPending(row) && !installing(row);
 }
 
 async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
   const local = row.local;
-  if (!local || busy.value) return;
+  if (!local || !canToggle(row)) return;
   const install = local.native_install;
   if (enabled && install && !window.confirm(t(M + ".native_enable_confirm", {
     name: row.displayName,
@@ -214,7 +221,7 @@ async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
     capabilities: install.capabilities.join(", ") || t(M + ".native_no_capabilities"),
   }))) return;
   const previous = isEnabled(row);
-  actionId.value = row.id;
+  pendingActions.add(row.id);
   actionError.value = "";
   try {
     await modulesSetEnabled(local.id, enabled, enabled ? install : undefined);
@@ -222,11 +229,12 @@ async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
     // 附加模块由内核即时热装载/热卸载，只有内置模块仍需要下次启动生效。
     if (install || local.native_install) await modulesRuntimeReload(local.id);
     else restartRequired.value = true;
+    await reloadLocal();
   } catch (e) {
     enabledOverride.value = { ...enabledOverride.value, [row.id]: previous };
     reportActionFailure(e);
   } finally {
-    actionId.value = null;
+    pendingActions.delete(row.id);
   }
 }
 
@@ -348,15 +356,6 @@ const showDegradedBanner = computed(() => degraded.value && phase.value !== "loa
 /** 内核给出的失败原因。 */
 const statusError = computed(() => status.value?.transport_error ?? (status.value?.last_fault_message_key ? t(status.value.last_fault_message_key) : ""));
 
-/** 请求中的统一标志（刷新或首次加载）。 */
-const busy = computed(() => actionId.value !== null || refreshing.value || phase.value === "loading");
-
-/** 可安装区块的空态文案：区分「确实没有」与「元数据未就绪」。 */
-const availableEmptyText = computed(() =>
-  phase.value === "unavailable"
-    ? t(`${M}.metadata_unavailable_hint`)
-    : t(`${M}.no_available`),
-);
 </script>
 
 <template>
@@ -372,7 +371,7 @@ const availableEmptyText = computed(() =>
           <h2 ref="detailHeading" tabindex="-1">{{ detail.displayName }}</h2>
           <p v-if="detail.entry?.author_name">{{ t(M + ".author.by", { name: detail.entry.author_name }) }}</p>
         </div>
-        <CoButton variant="primary" :disabled="busy || installing(detail) || detail.blockedBy.length > 0 || (detail.installed && !detail.hasUpdate)" @click="runInstall(detail)">{{ t(M + (detail.hasUpdate ? ".actions.update" : detail.installed ? ".installed_section" : ".actions.install")) }}</CoButton>
+        <CoButton variant="primary" :disabled="actionPending(detail) || installing(detail) || detail.blockedBy.length > 0 || (detail.installed && !detail.hasUpdate)" @click="runInstall(detail)">{{ t(M + (detail.hasUpdate ? ".actions.update" : detail.installed ? ".installed_section" : ".actions.install")) }}</CoButton>
       </header>
       <p v-if="detail.summary">{{ detail.summary }}</p>
       <p v-if="reasonsOf(detail).length" role="status">{{ reasonsOf(detail).join(" · ") }}</p>
@@ -384,63 +383,18 @@ const availableEmptyText = computed(() =>
     <div v-show="!detail">
     <div v-if="restartRequired" role="status" class="modules-tab__banner modules-tab__banner--info">{{ t(M + ".restart_required") }}</div>
     <div v-if="nativeRestartRequired" role="alert" class="modules-tab__banner modules-tab__banner--warning">{{ t(M + ".native_restart_required") }}</div>
-    <div v-if="actionId" role="status" class="modules-tab__banner modules-tab__banner--info"><LoaderCircle :size="15" class="spin" />{{ t(M + ".working") }}</div>
+    <div v-if="pendingActions.size" role="status" class="modules-tab__banner modules-tab__banner--info"><LoaderCircle :size="15" class="spin" />{{ t(M + ".working") }}</div>
     <div v-if="actionError" role="alert" class="modules-tab__banner modules-tab__banner--warning">{{ actionError }}</div>
-    <!-- 元数据状态条：加载中 / 降级 / 陈旧必须可见，不得以空列表代替 -->
-    <div v-if="phase === 'loading'" class="modules-tab__banner modules-tab__banner--info">
-      <LoaderCircle :size="15" class="spin" />
-      <span class="modules-tab__banner-text">{{ t(`${M}.loading_metadata`) }}</span>
-    </div>
-
-    <div
-      v-else-if="showDegradedBanner"
-      class="modules-tab__banner modules-tab__banner--warning"
-    >
-      <AlertTriangle :size="15" class="modules-tab__banner-icon" />
-      <div class="modules-tab__banner-text">
-        <template v-if="status?.availability === 'unavailable'">
-          <strong>{{ t(`${M}.metadata_unavailable_title`) }}</strong>
-          <div class="modules-tab__banner-hint">
-            {{ t(`${M}.metadata_unavailable_hint`) }}
-            <span v-if="statusError" class="modules-tab__banner-error">{{ statusError }}</span>
-          </div>
-        </template>
-        <template v-else>
-          <strong>{{ t(`${M}.metadata_stale`) }}</strong>
-          <div class="modules-tab__banner-hint">
-            {{ t(`${M}.metadata_stale_hint`, { time: formatTime(status?.fetched_at ? new Date(status.fetched_at * 1000).toISOString() : null) }) }}
-            <span v-if="status?.using_last_known_good">
-              {{ t(`${M}.last_known_good`) }}
-            </span>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- 签名状态：如实呈现未启用，不谎报已验签 -->
-    <div
-      v-if="status && !status.signature_verified"
-      class="modules-tab__banner modules-tab__banner--muted"
-    >
-      <ShieldAlert :size="15" class="modules-tab__banner-icon" />
-      <div class="modules-tab__banner-text">
-        <strong>{{ t(`${M}.signature_not_enabled`) }}</strong>
-        <div class="modules-tab__banner-hint">
-          {{ t(`${M}.signature_not_enabled_hint`) }}
-        </div>
-      </div>
-    </div>
-
     <SettingSection :title-key="`${M}.installed_section`">
       <div class="modules-tab__toolbar">
-        <CoButton size="sm" :disabled="busy" @click="runInstall()"><PackageCheck :size="14" />{{ t(M + ".import_local") }}</CoButton>
-        <CoButton size="sm" :disabled="busy" @click="refresh()">
+        <CoButton size="sm" @click="runInstall()"><PackageCheck :size="14" />{{ t(M + ".import_local") }}</CoButton>
+        <CoButton size="sm" :disabled="refreshing" @click="refresh()">
           <RefreshCw :size="14" :class="{ spin: refreshing }" />
           {{ refreshing ? t(`${M}.refreshing`) : t(`${M}.refresh`) }}
         </CoButton>
       </div>
 
-      <CoSkeleton v-if="localLoading && installedRows.length === 0" variant="list" :rows="3" :label="t(`${M}.loading_metadata`)" />
+      <CoSkeleton v-if="localLoading && installedRows.length === 0" variant="list" :rows="3" :label="t('common.loading')" />
       <div v-else-if="installedRows.length === 0" class="modules-tab__empty">
         {{ t(`${M}.no_installed`) }}
       </div>
@@ -546,8 +500,8 @@ const availableEmptyText = computed(() =>
           </div>
 
           <div class="modules-tab__control">
-            <CoButton v-if="row.hasUpdate && !row.builtin && !row.blockedBy.length" size="sm" variant="primary" :disabled="busy || installing(row)" @click="runInstall(row)">{{ t(M + ".actions.update") }}</CoButton>
-            <CoButton v-if="!row.builtin" size="sm" :disabled="busy || uninstallBlocked(row)" :title="uninstallBlocked(row) ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
+            <CoButton v-if="row.hasUpdate && !row.builtin && !row.blockedBy.length" size="sm" variant="primary" :disabled="actionPending(row) || installing(row)" @click="runInstall(row)">{{ t(M + ".actions.update") }}</CoButton>
+            <CoButton v-if="!row.builtin" size="sm" :disabled="actionPending(row) || installing(row) || uninstallBlocked(row)" :title="uninstallBlocked(row) ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
             <CoSwitch
               :model-value="isEnabled(row)"
               :disabled="!canToggle(row)"
@@ -561,9 +515,34 @@ const availableEmptyText = computed(() =>
 
     <section data-settings-anchor="extension-market" tabindex="-1" class="extension-market" aria-labelledby="extension-market-title">
       <h2 id="extension-market-title">{{ t(M + ".available_section") }}</h2>
-      <div v-if="phase === 'loading' || localLoading" class="modules-tab__empty">{{ t(M + ".loading_metadata") }}</div>
-      <div v-else-if="installableRows.length === 0" class="modules-tab__empty">{{ availableEmptyText }}</div>
-      <ul v-else class="extension-market__list">
+      <div v-if="refreshing" class="modules-tab__banner modules-tab__banner--info" role="status">
+        <LoaderCircle :size="15" class="spin" aria-hidden="true" />
+        <span>{{ t(`${M}.loading_metadata`) }}</span>
+      </div>
+
+      <div v-if="showDegradedBanner" class="modules-tab__banner modules-tab__banner--warning" role="status">
+        <AlertTriangle :size="15" class="modules-tab__banner-icon" aria-hidden="true" />
+        <div class="modules-tab__banner-text">
+          <strong>{{ t(`${M}.` + (phase === 'unavailable' ? 'metadata_unavailable_title' : 'metadata_stale')) }}</strong>
+          <div class="modules-tab__banner-hint">
+            {{ phase === 'unavailable' ? t(`${M}.metadata_unavailable_hint`) : t(`${M}.metadata_stale_hint`, { time: formatTime(status?.fetched_at ? new Date(status.fetched_at * 1000).toISOString() : null) }) }}
+            <span v-if="statusError" class="modules-tab__banner-error">{{ statusError }}</span>
+            <span v-if="status?.using_last_known_good">{{ t(`${M}.last_known_good`) }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Report signature status only if a catalog was loaded. -->
+      <div v-if="phase === 'ready' && status && !status.signature_verified" class="modules-tab__banner modules-tab__banner--muted">
+        <ShieldAlert :size="15" class="modules-tab__banner-icon" aria-hidden="true" />
+        <div class="modules-tab__banner-text">
+          <strong>{{ t(`${M}.signature_not_enabled`) }}</strong>
+          <div class="modules-tab__banner-hint">{{ t(`${M}.signature_not_enabled_hint`) }}</div>
+        </div>
+      </div>
+
+      <div v-if="!installableRows.length && !refreshing && phase === 'ready'" class="modules-tab__empty">{{ t(`${M}.no_available`) }}</div>
+      <ul v-if="installableRows.length" class="extension-market__list">
         <li v-for="row in installableRows" :key="row.id" class="extension-market__row">
           <button class="extension-market__entry" type="button" @click="openDetail(row, $event)">
             <img v-if="row.iconPath" :src="row.iconPath" alt="" />
@@ -574,7 +553,7 @@ const availableEmptyText = computed(() =>
               <span v-if="row.summary">{{ row.summary }}</span>
             </span>
           </button>
-          <CoButton size="sm" variant="primary" :disabled="busy || installing(row) || row.blockedBy.length > 0" @click="runInstall(row)">
+          <CoButton size="sm" variant="primary" :disabled="actionPending(row) || installing(row) || row.blockedBy.length > 0" @click="runInstall(row)">
             {{ t(M + ".actions.install") }}
           </CoButton>
         </li>
