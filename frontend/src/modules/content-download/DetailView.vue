@@ -968,7 +968,7 @@ onUnmounted(() => {
         </section>
 
         <section id="cd-sec-intro" class="cd-doc-section">
-          <!-- 切换器常驻；文档加载状态只影响文档面板。 -->
+          <!-- 切换器随正文滚动；文档加载状态只影响文档面板。 -->
           <div class="cd-doc-switch" @keydown="onDocumentSwitchKeydown">
             <CoSegmented
               v-model="activeDetailTab"
@@ -2172,9 +2172,6 @@ onUnmounted(() => {
 
 /* 只给分段控件铺材质；选项放不下时仅切换区横向滚动。 */
 .cd-doc-switch {
-  position: sticky;
-  top: 0;
-  z-index: 3;
   inline-size: fit-content;
   max-inline-size: 100%;
   overflow-x: auto;
@@ -2229,10 +2226,6 @@ html[data-form-factor="mobile"] .cd-detail-page {
 /* 为抽屉目录按钮留出独立点击区。 */
 .cd-detail--drawer .cd-info__head {
   padding-inline-end: var(--cd-toc-clearance);
-}
-
-.cd-detail--drawer .cd-doc-switch {
-  max-inline-size: calc(100% - var(--cd-toc-clearance));
 }
 
 .cd-detail__toc-toggle {
