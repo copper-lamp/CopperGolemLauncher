@@ -229,7 +229,7 @@ async function remove() {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
   overflow: hidden;
@@ -343,7 +343,7 @@ async function remove() {
   flex-direction: column;
   gap: var(--copper-space-2);
   padding: var(--copper-space-3) var(--copper-space-4) var(--copper-space-4);
-  background: var(--copper-surface);
+  background: var(--copper-material-inset, var(--copper-surface));
 }
 
 .detail__actions :deep(.co-button) {

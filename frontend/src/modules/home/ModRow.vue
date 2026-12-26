@@ -137,9 +137,11 @@ const description = computed(() => {
     box-shadow var(--copper-duration-fast) var(--copper-easing);
 }
 
-.row:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .row:not(.row--selected, [aria-disabled="true"]):hover { background-color: var(--copper-material-item-hover); }
 }
+.row:not(.row--selected, [aria-disabled="true"]):focus-visible { background-color: var(--copper-material-item-hover); }
+.row:not(.row--selected, [aria-disabled="true"]):active { background-color: var(--copper-material-item-pressed); }
 
 .row:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--copper-accent) 60%, transparent);

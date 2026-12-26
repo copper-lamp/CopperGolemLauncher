@@ -98,7 +98,9 @@ watch(source, refresh, { flush: "sync" });
   height: min(940px, calc(100dvh - 16px)); max-height: none;
   margin: auto;
   padding: 0; border: 0; border-radius: 16px;
-  background: var(--copper-surface); color: var(--copper-text);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter); color: var(--copper-text);
   box-shadow: 0 18px 60px #0005;
   overflow: hidden;
 }

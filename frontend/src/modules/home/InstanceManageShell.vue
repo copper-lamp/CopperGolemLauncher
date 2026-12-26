@@ -65,7 +65,9 @@ withDefaults(
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   border: 0; box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
   overflow: hidden;
@@ -123,7 +125,9 @@ withDefaults(
   flex-direction: column;
   gap: var(--copper-space-2);
   padding: var(--copper-space-3);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   border: 0; box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
 }

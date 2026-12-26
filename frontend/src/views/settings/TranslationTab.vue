@@ -60,7 +60,7 @@ onMounted(load);
   </section>
 </template>
 <style scoped>
-.translation-settings { padding: var(--copper-space-5); background: var(--copper-surface); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
+.translation-settings { padding: var(--copper-space-5); background: var(--copper-material-card); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
 h2 { margin: 0 0 12px; font-size: var(--copper-font-size-lg); }
 form { display: grid; gap: 16px; }
 label { display: grid; gap: 8px; color: var(--copper-text); }

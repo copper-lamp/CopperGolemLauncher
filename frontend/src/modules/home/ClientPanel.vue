@@ -266,7 +266,7 @@ function formatDate(millis: number): string {
   gap: var(--copper-space-4);
   padding: var(--copper-space-4);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -396,7 +396,7 @@ function formatDate(millis: number): string {
   gap: var(--copper-space-2);
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
 }
 
 .panel__client-head {

@@ -705,7 +705,7 @@ onUnmounted(() => {
   /* 预览图是 16:9，卡片高度与之相同：桌面与手机用同一比例。 */
   height: var(--wc-open-h);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
   box-shadow: var(--copper-shadow-card);
   cursor: default;
 }
@@ -993,7 +993,9 @@ onUnmounted(() => {
   min-width: 156px;
   padding: var(--copper-space-1);
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
 }
 

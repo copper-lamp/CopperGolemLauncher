@@ -365,7 +365,9 @@ async function openReleasePage() {
   width: min(480px, 100%);
   max-height: calc(100vh - 2 * var(--copper-space-5));
   overflow: hidden;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 1px solid var(--copper-border);
   border-radius: var(--copper-radius-lg);
   box-shadow: 0 18px 52px rgba(0, 0, 0, 0.45);
@@ -556,7 +558,7 @@ async function openReleasePage() {
   justify-content: space-between;
   gap: var(--copper-space-3);
   padding: var(--copper-space-3) var(--copper-space-4);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
   border-top: 1px solid var(--copper-border);
 }
 

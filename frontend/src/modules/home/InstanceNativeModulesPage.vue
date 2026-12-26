@@ -178,8 +178,12 @@ function importModule() {
 .state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--copper-space-2); color: var(--copper-text-disabled); font-size: var(--copper-font-size-sm); text-align: center; }
 .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
 .row { display: flex; align-items: center; gap: var(--copper-space-3); width: 100%; min-width: 0; min-height: 56px; padding: var(--copper-space-2) var(--copper-space-3); border: 0; border-radius: var(--copper-radius-md); background: transparent; color: var(--copper-text); text-align: left; cursor: pointer; transition: background-color var(--copper-duration-fast) var(--copper-easing); }
-.row:hover { background: var(--copper-surface-2); }
-.row--selected, .row--selected:hover { background: color-mix(in srgb,var(--copper-accent) 14%,var(--copper-surface)); }
+@media (hover: hover) {
+  .row:not(.row--selected, :disabled):hover { background-color: var(--copper-material-item-hover); }
+}
+.row:not(.row--selected, :disabled):focus-visible { background-color: var(--copper-material-item-hover); }
+.row:not(.row--selected, :disabled):active { background-color: var(--copper-material-item-pressed); }
+.row--selected { background: color-mix(in srgb, var(--copper-accent) 14%, transparent); }
 .row--off { opacity: .75; }
 .icon { flex: none; display: grid; place-items: center; width: 34px; height: 34px; overflow: hidden; border-radius: var(--copper-radius-sm); background: color-mix(in srgb,var(--copper-text) 6%,transparent); }
 .icon :deep(img) { width: 100%; height: 100%; object-fit: cover; }

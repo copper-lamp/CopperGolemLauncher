@@ -325,6 +325,9 @@ function goBack() {
 }
 
 .gd-detail__form {
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  padding: var(--copper-space-3);
   display: flex;
   flex-direction: column;
   gap: var(--copper-space-3);

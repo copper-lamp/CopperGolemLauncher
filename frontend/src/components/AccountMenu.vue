@@ -227,7 +227,9 @@ async function handleLogout() {
   /* 240px：唯一的登录按钮文案是「登录 Microsoft 账户（Xbox）」，220px 会折行。 */
   width: 240px;
   padding: var(--copper-space-2);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   max-width: calc(100vw - 16px);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);

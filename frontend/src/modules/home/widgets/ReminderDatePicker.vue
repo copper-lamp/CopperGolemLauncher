@@ -131,7 +131,7 @@ function onEscape(event: KeyboardEvent): void {
 .reminder-date__trigger > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .reminder-date__chevron { transition: transform var(--copper-motion-component-enter) var(--copper-easing); }
 .reminder-date__trigger[aria-expanded='true'] .reminder-date__chevron { transform: rotate(180deg); }
-.reminder-date__panel { display: grid; gap: 5px; padding: 6px; border-radius: var(--copper-radius-card); background: var(--copper-surface-2); box-shadow: var(--copper-shadow-subtle); }
+.reminder-date__panel { display: grid; gap: 5px; padding: 6px; border-radius: var(--copper-radius-card); background: var(--copper-material-popover); -webkit-backdrop-filter: var(--copper-material-popover-filter); backdrop-filter: var(--copper-material-popover-filter); box-shadow: var(--copper-shadow-subtle); }
 .reminder-date__nav { display: flex; justify-content: space-between; align-items: center; gap: 5px; text-align: center; }
 .reminder-date__nav > button { display: grid; place-items: center; flex: none; width: 29px; height: 29px; border-radius: var(--copper-radius-control); background: transparent; }
 .reminder-date__nav > button:disabled { opacity: .35; cursor: default; }

@@ -260,7 +260,7 @@ button.home-widget__row:not(:disabled):active { background-color: var(--copper-m
   gap: var(--copper-space-2);
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-subtle);
 }
 
@@ -361,7 +361,9 @@ button.home-widget__row:not(:disabled):active { background-color: var(--copper-m
   overscroll-behavior: contain;
   padding: var(--copper-space-2);
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
 }
 

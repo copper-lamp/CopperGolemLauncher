@@ -623,7 +623,7 @@ const availableEmptyText = computed(() =>
 }
 
 .modules-tab__banner--info {
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-text-secondary);
 }
 
@@ -633,7 +633,7 @@ const availableEmptyText = computed(() =>
 }
 
 .modules-tab__banner--muted {
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-text-secondary);
 }
 

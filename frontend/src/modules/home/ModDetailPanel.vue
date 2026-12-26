@@ -96,7 +96,7 @@ const description = computed(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
   overflow: hidden;

@@ -204,7 +204,7 @@ watch(
   gap: var(--copper-space-2);
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
 }
 
 .pack__head { display: flex; align-items: baseline; justify-content: space-between; }

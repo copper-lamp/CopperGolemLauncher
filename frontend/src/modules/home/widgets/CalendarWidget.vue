@@ -511,7 +511,9 @@ function occurrenceLabel(day: DayKey): string {
   min-width: 0;
   padding: clamp(10px, 4%, 18px);
   border-radius: 20px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
 }
 .calendar__sheet-header { align-items: flex-start; }
@@ -563,7 +565,7 @@ function occurrenceLabel(day: DayKey): string {
   padding: 4px 7px;
   border: none;
   border-radius: var(--copper-radius-control);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-accent-text);
   box-shadow: var(--copper-shadow-subtle);
   font: inherit;

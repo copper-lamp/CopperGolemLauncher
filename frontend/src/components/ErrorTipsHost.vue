@@ -61,7 +61,7 @@ async function copy() {
 </template>
 <style scoped>
 .errtips-mask { position:fixed; inset:0; z-index:1200; display:grid; place-items:center; padding:20px; background:rgb(0 0 0 / .34); backdrop-filter:blur(6px); }
-.errtips-panel { width:min(620px,100%); max-height:90dvh; overflow:auto; box-sizing:border-box; padding:24px; border-radius:var(--copper-radius-card,16px); background:var(--copper-surface); color:var(--copper-text); box-shadow:var(--copper-shadow-card); outline:none; }
+.errtips-panel { width:min(620px,100%); max-height:90dvh; overflow:auto; box-sizing:border-box; padding:24px; border-radius:var(--copper-radius-card,16px); background: var(--copper-material-popover); -webkit-backdrop-filter: var(--copper-material-popover-filter); backdrop-filter: var(--copper-material-popover-filter); color:var(--copper-text); box-shadow:var(--copper-shadow-card); outline:none; }
 header,footer { display:flex; align-items:center; gap:12px; } header h2 { flex:1; font-size:18px; margin:0; } header>svg { color:var(--copper-danger); }
 p { line-height:1.6; overflow-wrap:anywhere; } .errtips-muted { color:var(--copper-text-secondary); font-size:12px; }
 label { display:block; margin-bottom:8px; } textarea { box-sizing:border-box; width:100%; min-height:180px; resize:vertical; border:0; border-radius:var(--copper-radius-control); padding:12px; background:var(--copper-bg); color:inherit; font-size:12px; }

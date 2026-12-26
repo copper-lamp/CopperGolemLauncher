@@ -399,7 +399,9 @@ async function useBrowserLogin() {
   padding: var(--copper-space-4) var(--copper-space-4)
     calc(var(--copper-space-4) + env(safe-area-inset-bottom, 0px));
   border-radius: var(--copper-radius-card) var(--copper-radius-card) 0 0;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-card);
 }
 .login-sheet__head {

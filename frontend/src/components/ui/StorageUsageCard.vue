@@ -254,7 +254,7 @@ function highlight(id: string | null) {
   display:grid;
   gap:var(--copper-space-4);
   padding:var(--copper-space-5);
-  background:var(--copper-surface);
+  background: var(--copper-material-card);
   border-radius:var(--copper-radius-card);
   box-shadow:var(--copper-shadow-card);
 }

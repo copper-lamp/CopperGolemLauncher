@@ -328,7 +328,7 @@ watch(
   gap: var(--copper-space-3);
   padding: var(--copper-space-3) var(--copper-space-4);
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface-1);
+  background: var(--copper-material-inset, var(--copper-surface-1));
   box-shadow: var(--copper-shadow-subtle);
 }
 .loader-panel__head { display: flex; align-items: center; gap: var(--copper-space-3); }

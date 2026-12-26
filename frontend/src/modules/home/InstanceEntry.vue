@@ -652,7 +652,9 @@ function onUpdated(updated: VersionView) {
   gap: var(--copper-space-5);
   padding: var(--copper-space-5);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -871,7 +873,7 @@ function onUpdated(updated: VersionView) {
   padding: 0 var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-text);
   box-shadow: var(--copper-shadow-raised);
   font-family: inherit;
@@ -890,8 +892,13 @@ function onUpdated(updated: VersionView) {
   transition: color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.entry__action:hover:not(:disabled) {
-  background-image: linear-gradient(var(--copper-hover), var(--copper-hover));
+@media (hover: hover) {
+  .entry__action:hover:not(:disabled, .entry__action--danger) {
+    background-color: var(--copper-material-card-hover);
+  }
+}
+.entry__action:active:not(:disabled, .entry__action--danger) {
+  background-color: var(--copper-material-card-pressed);
 }
 
 .entry__action:hover:not(:disabled) svg {

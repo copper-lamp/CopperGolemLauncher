@@ -201,7 +201,9 @@ const exitState = computed(() =>
   padding: 14px 14px 16px 16px;
   border: 0;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
   color: var(--copper-text);
   pointer-events: none;

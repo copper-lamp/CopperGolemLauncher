@@ -78,7 +78,9 @@ function close() {
   max-height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0; box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
@@ -134,7 +136,7 @@ function close() {
   display: flex;
   justify-content: flex-end;
   padding: var(--copper-space-3) var(--copper-space-4);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
   border-top: 1px solid var(--copper-border);
 }
 

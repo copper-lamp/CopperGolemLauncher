@@ -267,7 +267,9 @@ async function onControlKeydown(event: KeyboardEvent) {
   gap: 2px;
   padding: 6px;
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow);
 }
 

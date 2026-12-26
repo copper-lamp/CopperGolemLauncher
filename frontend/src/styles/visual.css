@@ -24,6 +24,7 @@
     --copper-material-card: var(--copper-material-card-tint);
     --copper-material-panel: var(--copper-material-card-tint);
     --copper-material-popover: var(--copper-material-popover-tint);
+    --copper-material-inset: color-mix(in srgb, var(--copper-material-card) 86%, var(--copper-surface-2));
     --copper-material-control: color-mix(in srgb, var(--copper-material-panel) 88%, var(--copper-surface-2));
     --copper-material-control-hover: color-mix(in srgb, var(--copper-material-control) 93%, var(--copper-text));
     --copper-material-control-pressed: color-mix(in srgb, var(--copper-material-control) 87%, var(--copper-text));
@@ -45,6 +46,7 @@
       --copper-material-popover: var(--copper-material-popover-solid);
       --copper-material-panel-filter: none;
       --copper-material-popover-filter: none;
+      --copper-material-inset: initial;
       --copper-material-control: var(--copper-surface-2);
       --copper-material-control-hover: var(--copper-surface-3);
       --copper-material-control-pressed: var(--copper-surface-3);

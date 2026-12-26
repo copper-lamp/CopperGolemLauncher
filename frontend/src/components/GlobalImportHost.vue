@@ -229,7 +229,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
 <style scoped>
 .import-mask,.import-drop { position:fixed; inset:0; z-index:1100; display:grid; place-items:center; padding:20px; background:rgb(0 0 0 / .3); backdrop-filter:blur(9px); }
 .import-drop { z-index:1090; pointer-events:none; align-content:center; justify-items:center; gap:16px; color:var(--copper-text); font-size:18px; }
-.import-panel { box-sizing:border-box; width:min(560px,100%); max-height:calc(100dvh - 24px); display:flex; flex-direction:column; overflow:hidden; padding:24px; background:var(--copper-surface); color:var(--copper-text); border-radius:var(--copper-radius-card,16px); box-shadow:var(--copper-shadow-card); outline:none; }
+.import-panel { box-sizing:border-box; width:min(560px,100%); max-height:calc(100dvh - 24px); display:flex; flex-direction:column; overflow:hidden; padding:24px; background: var(--copper-material-popover); -webkit-backdrop-filter: var(--copper-material-popover-filter); backdrop-filter: var(--copper-material-popover-filter); color:var(--copper-text); border-radius:var(--copper-radius-card,16px); box-shadow:var(--copper-shadow-card); outline:none; }
 .import-body { flex:1; min-height:0; overflow-y:auto; padding-right:4px; }
 .import-body > :first-child { margin-top:0; }
 .import-locked { display:flex; flex-direction:column; gap:4px; padding:12px; border-radius:10px; background:color-mix(in srgb,var(--copper-text) 5%,var(--copper-surface)); }

@@ -218,7 +218,9 @@ async function onControlKeydown(event: KeyboardEvent) {
   width: 100%;
   /* 展开态圆角内收：否则折叠行与列表拼接处会出现一个方肩。 */
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   transition: box-shadow var(--copper-duration) var(--copper-easing);
 }
 
@@ -237,7 +239,7 @@ async function onControlKeydown(event: KeyboardEvent) {
   /* 无描边：与页面背景的底色差负责分组。 */
   border: none;
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-text);
   font-size: var(--copper-font-size-lg);
   font-family: inherit;
@@ -249,6 +251,7 @@ async function onControlKeydown(event: KeyboardEvent) {
 }
 
 .co-dropdown__trigger:hover:not(:disabled) {
+.co-dropdown__trigger:active:not(:disabled) { background-color: var(--copper-material-card-pressed); }
   background: var(--copper-surface-2);
 }
 

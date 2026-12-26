@@ -344,7 +344,7 @@ onUnmounted(() => {
   justify-content: flex-end;
   gap: var(--copper-space-2);
   padding: var(--copper-space-3) var(--copper-space-4);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
 }
 
 .spin {
