@@ -2153,14 +2153,18 @@ onUnmounted(() => {
   margin-top: var(--copper-space-6);
 }
 
-/* 标签条直接贴住 CoPage 滚动区上沿；由标签按钮本身负责触控高度。 */
+/* 吸顶底板只包住标签；窄窗仍由 CoTabStrip 横向滚动。 */
 .cd-doc-tabs {
   position: sticky;
   top: 0;
   z-index: 3;
-  background: color-mix(in srgb, var(--copper-bg) 88%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding-inline: var(--copper-space-3);
+  border-radius: var(--copper-radius-control);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
 }
 
 .cd-detail-page {
