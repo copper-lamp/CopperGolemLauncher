@@ -1105,8 +1105,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.content-card:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .content-card:hover { background-color: var(--copper-material-card-hover); }
 }
 
 .content-card:hover .content-card__name {
@@ -1165,7 +1165,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   inset: 0;
   border-radius: inherit;
 }
-.content-card:focus-within { background: var(--copper-surface-2); }
+.content-card:has(:focus-visible) { background-color: var(--copper-material-card-hover); }
+.content-card:active { background-color: var(--copper-material-card-pressed); }
 .content-card__badges {
   display: flex;
   align-items: center;

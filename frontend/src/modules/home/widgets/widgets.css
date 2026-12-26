@@ -171,9 +171,11 @@ button.home-widget__row {
   color: inherit;
 }
 
-button.home-widget__row:is(:hover, :focus-visible) {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  button.home-widget__row:not(:disabled):hover { background-color: var(--copper-material-item-hover); }
 }
+button.home-widget__row:not(:disabled):focus-visible { background-color: var(--copper-material-item-hover); }
+button.home-widget__row:not(:disabled):active { background-color: var(--copper-material-item-pressed); }
 
 .home-widget__row-icon {
   display: grid;
@@ -381,9 +383,11 @@ button.home-widget__row:is(:hover, :focus-visible) {
   cursor: pointer;
 }
 
-.home-widgets__menu-item:is(:hover, :focus-visible) {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .home-widgets__menu-item:not(:disabled):hover { background-color: var(--copper-material-item-hover); }
 }
+.home-widgets__menu-item:not(:disabled):focus-visible { background-color: var(--copper-material-item-hover); }
+.home-widgets__menu-item:not(:disabled):active { background-color: var(--copper-material-item-pressed); }
 
 .home-widgets__menu-item[aria-checked="true"] .home-widgets__menu-check {
   color: var(--copper-accent-text);

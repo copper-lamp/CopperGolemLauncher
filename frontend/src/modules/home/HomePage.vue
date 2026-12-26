@@ -699,7 +699,7 @@ function goDownload() {
   padding: 0 var(--copper-space-3);
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
@@ -711,12 +711,13 @@ function goDownload() {
     transform var(--copper-duration-fast) var(--copper-easing);
 }
 
-.home-simple__reinject:hover:not(:disabled) {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .home-simple__reinject:hover:not(:disabled) {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
-
-.home-simple__reinject:active:not(:disabled) {
+.home-simple__reinject:active:not(:disabled) { background-color: var(--copper-material-control-pressed);
   transform: scale(0.96);
 }
 
@@ -762,7 +763,7 @@ function goDownload() {
   height: 56px;
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   cursor: pointer;
   transition:
@@ -771,12 +772,13 @@ function goDownload() {
     transform var(--copper-duration-fast) var(--copper-easing);
 }
 
-.home-simple__detail:hover {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .home-simple__detail:hover {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
-
-.home-simple__detail:active {
+.home-simple__detail:active { background-color: var(--copper-material-control-pressed);
   transform: scale(0.96);
 }
 

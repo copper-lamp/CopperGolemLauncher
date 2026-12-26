@@ -982,9 +982,11 @@ function cancelInstanceName() {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.gd-filter__option:hover {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .gd-filter__option:hover { background-color: var(--copper-material-item-hover); }
 }
+.gd-filter__option:focus-visible { background-color: var(--copper-material-item-hover); }
+.gd-filter__option:active { background-color: var(--copper-material-item-pressed); }
 
 .gd-filter__option-mark {
   flex-shrink: 0;
@@ -1027,9 +1029,11 @@ function cancelInstanceName() {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.gd-group__head:hover {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .gd-group__head:hover { background-color: var(--copper-material-item-hover); }
 }
+.gd-group__head:focus-visible { background-color: var(--copper-material-item-hover); }
+.gd-group__head:active { background-color: var(--copper-material-item-pressed); }
 
 .gd-group__title {
   font-weight: 700;

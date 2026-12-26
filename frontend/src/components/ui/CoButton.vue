@@ -11,10 +11,14 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
 .co-btn:disabled { opacity:.5;cursor:not-allowed; }
 .co-btn--primary { background:var(--copper-accent);color:var(--copper-accent-foreground); }
 .co-btn--primary:hover:not(:disabled) { box-shadow:var(--copper-shadow-card); }
-.co-btn--secondary { background:var(--copper-surface-2);color:var(--copper-text); }
-.co-btn--secondary:hover:not(:disabled) { background:var(--copper-surface-3); }
+.co-btn--secondary { background:var(--copper-material-control);color:var(--copper-text); }
 .co-btn--ghost { background:transparent;color:var(--copper-text-secondary);box-shadow:none; }
-.co-btn--ghost:hover:not(:disabled) { background:var(--copper-hover);color:var(--copper-text); }
+@media (hover: hover) {
+  .co-btn--secondary:hover:not(:disabled) { background-color:var(--copper-material-control-hover); }
+  .co-btn--ghost:hover:not(:disabled) { background-color:var(--copper-material-item-hover);color:var(--copper-text); }
+}
+.co-btn--secondary:active:not(:disabled) { background-color:var(--copper-material-control-pressed); }
+.co-btn--ghost:active:not(:disabled) { background-color:var(--copper-material-item-pressed);color:var(--copper-text); }
 .co-btn--danger { background:color-mix(in srgb,var(--copper-danger) 10%,var(--copper-surface));color:var(--copper-danger); }
 .co-btn--danger:hover:not(:disabled) { background:color-mix(in srgb,var(--copper-danger) 18%,var(--copper-surface)); }
 @media (pointer: coarse) {

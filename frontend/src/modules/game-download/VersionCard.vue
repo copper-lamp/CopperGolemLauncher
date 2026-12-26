@@ -76,8 +76,6 @@ function open() {
     box-shadow var(--copper-duration-fast) var(--copper-easing);
 }
 
-/* 悬停：只浮起阴影。底色已经是外层卡片的 `--copper-surface`，改成 surface-2 在
- * 浅色主题下就是「整行发灰」，不是高亮。 */
 .version-card__subtitle {
   flex-basis: 100%;
   min-width: 0;
@@ -90,11 +88,17 @@ function open() {
   white-space: nowrap;
 }
 
-.version-card:hover,
+@media (hover: hover) {
+  .version-card:hover {
+    background-color: var(--copper-material-item-hover);
+    box-shadow: var(--copper-shadow-card);
+  }
+}
 .version-card:focus-visible {
-  background: var(--copper-surface);
+  background-color: var(--copper-material-item-hover);
   box-shadow: var(--copper-shadow-card);
 }
+.version-card:active { background-color: var(--copper-material-item-pressed); }
 
 .version-card:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--copper-accent) 45%, transparent);

@@ -5,6 +5,17 @@
   --copper-material-popover: var(--copper-material-popover-solid);
   --copper-material-panel-filter: none;
   --copper-material-popover-filter: none;
+  --copper-material-control: var(--copper-surface-2);
+  --copper-material-control-hover: var(--copper-surface-3);
+  --copper-material-control-pressed: var(--copper-surface-3);
+  --copper-material-card-hover: var(--copper-surface-2);
+  --copper-material-card-pressed: var(--copper-surface-3);
+  --copper-material-panel-hover: var(--copper-material-card-hover);
+  --copper-material-panel-pressed: var(--copper-material-card-pressed);
+  --copper-material-popover-hover: var(--copper-material-card-hover);
+  --copper-material-popover-pressed: var(--copper-material-card-pressed);
+  --copper-material-item-hover: var(--copper-hover);
+  --copper-material-item-pressed: var(--copper-active);
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root[data-wallpaper-material="active"] {
@@ -13,6 +24,15 @@
     --copper-material-card: var(--copper-material-card-tint);
     --copper-material-panel: var(--copper-material-card-tint);
     --copper-material-popover: var(--copper-material-popover-tint);
+    --copper-material-control: color-mix(in srgb, var(--copper-material-panel) 88%, var(--copper-surface-2));
+    --copper-material-control-hover: color-mix(in srgb, var(--copper-material-control) 93%, var(--copper-text));
+    --copper-material-control-pressed: color-mix(in srgb, var(--copper-material-control) 87%, var(--copper-text));
+    --copper-material-card-hover: color-mix(in srgb, var(--copper-material-card) 94%, var(--copper-text));
+    --copper-material-card-pressed: color-mix(in srgb, var(--copper-material-card) 89%, var(--copper-text));
+    --copper-material-panel-hover: color-mix(in srgb, var(--copper-material-panel) 94%, var(--copper-text));
+    --copper-material-panel-pressed: color-mix(in srgb, var(--copper-material-panel) 89%, var(--copper-text));
+    --copper-material-popover-hover: color-mix(in srgb, var(--copper-material-popover) 94%, var(--copper-text));
+    --copper-material-popover-pressed: color-mix(in srgb, var(--copper-material-popover) 89%, var(--copper-text));
     --copper-material-panel-filter: blur(var(--copper-material-card-blur));
     --copper-material-popover-filter: blur(var(--copper-material-popover-blur));
   }
@@ -25,6 +45,15 @@
       --copper-material-popover: var(--copper-material-popover-solid);
       --copper-material-panel-filter: none;
       --copper-material-popover-filter: none;
+      --copper-material-control: var(--copper-surface-2);
+      --copper-material-control-hover: var(--copper-surface-3);
+      --copper-material-control-pressed: var(--copper-surface-3);
+      --copper-material-card-hover: var(--copper-surface-2);
+      --copper-material-card-pressed: var(--copper-surface-3);
+      --copper-material-panel-hover: var(--copper-material-card-hover);
+      --copper-material-panel-pressed: var(--copper-material-card-pressed);
+      --copper-material-popover-hover: var(--copper-material-card-hover);
+      --copper-material-popover-pressed: var(--copper-material-card-pressed);
     }
   }
 }
@@ -42,6 +71,30 @@
   background-color: var(--copper-material-popover);
   -webkit-backdrop-filter: var(--copper-material-popover-filter);
   backdrop-filter: var(--copper-material-popover-filter);
+}
+.co-material-card {
+  --co-material-hover: var(--copper-material-card-hover);
+  --co-material-pressed: var(--copper-material-card-pressed);
+}
+.co-material-panel {
+  --co-material-hover: var(--copper-material-panel-hover);
+  --co-material-pressed: var(--copper-material-panel-pressed);
+}
+.co-material-popover {
+  --co-material-hover: var(--copper-material-popover-hover);
+  --co-material-pressed: var(--copper-material-popover-pressed);
+}
+/* Opt in on the actual interactive element, not its enclosing panel. */
+@media (hover: hover) {
+  :is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):hover {
+    background-color: var(--co-material-hover);
+  }
+}
+:is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):focus-visible {
+  background-color: var(--co-material-hover);
+}
+:is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):active {
+  background-color: var(--co-material-pressed);
 }
 
 /* Shared Vue transitions: only transform and opacity; no animation frame loop. */

@@ -1666,9 +1666,11 @@ onUnmounted(() => {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.cd-version-card__head:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .cd-version-card__head:hover { background-color: var(--copper-material-item-hover); }
 }
+.cd-version-card__head:focus-visible { background-color: var(--copper-material-item-hover); }
+.cd-version-card__head:active { background-color: var(--copper-material-item-pressed); }
 
 .cd-version-card__caret {
   flex-shrink: 0;
@@ -1708,11 +1710,11 @@ onUnmounted(() => {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.cd-file:hover,
-.cd-file:focus-visible {
-  background: var(--copper-surface-2);
-  outline: none;
+@media (hover: hover) {
+  .cd-file:hover { background-color: var(--copper-material-item-hover); }
 }
+.cd-file:focus-visible { background-color: var(--copper-material-item-hover); }
+.cd-file:active { background-color: var(--copper-material-item-pressed); }
 
 .cd-file__icon {
   flex-shrink: 0;

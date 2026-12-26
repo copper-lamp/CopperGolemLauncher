@@ -372,7 +372,7 @@ watch(
   padding: 0 var(--copper-space-3);
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
@@ -383,10 +383,13 @@ watch(
     color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.launch__reinject:hover:not(:disabled) {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .launch__reinject:hover:not(:disabled) {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
+.launch__reinject:active:not(:disabled) { background-color: var(--copper-material-control-pressed); }
 
 .launch__reinject:disabled {
   opacity: 0.6;
@@ -402,7 +405,7 @@ watch(
   height: 52px;
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   cursor: pointer;
   transition:
@@ -410,10 +413,13 @@ watch(
     color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.launch__detail:hover {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .launch__detail:hover {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
+.launch__detail:active:not(:disabled) { background-color: var(--copper-material-control-pressed); }
 
 /* ---------------------------------------------------------------- 列表区 */
 
