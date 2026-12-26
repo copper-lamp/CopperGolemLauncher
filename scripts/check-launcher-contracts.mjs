@@ -15,6 +15,10 @@ const lib = rust.get('src-tauri/src/lib.rs');
 const handler = lib.match(/generate_handler!\[([\s\S]*?)^\s*\]\)/m);
 if (!handler) throw new Error('Tauri command registry not found');
 const commands = new Set([...handler[1].matchAll(/commands::(?:\w+::)+(\w+)/g)].map((m) => m[1]));
+// Crate-local commands must be both declared as Tauri commands and registered.
+for (const [, name] of handler[1].matchAll(/^\s*(\w+)\s*,\s*$/gm)) {
+  if (new RegExp('#\\[tauri::command\\]\\s*(?:pub\\s+)?(?:async\\s+)?fn\\s+' + name + '\\b').test(lib)) commands.add(name);
+}
 if (!commands.size) throw new Error('Empty Tauri command registry');
 
 const events = new Set();
@@ -22,8 +26,10 @@ for (const [file, text] of rust) {
   for (const m of text.matchAll(/\.(publish|emit)\s*\(\s*"([a-z][\w./:-]+)"/g)) {
     events.add(m[1] === 'publish' ? m[2].replaceAll('.', '-') : m[2]);
   }
+  // Targeted WebView events take a destination before the event name.
+  for (const m of text.matchAll(/\.emit_to\s*\(\s*[^,;()]+,\s*"([a-z][\w./:-]+)"/g)) events.add(m[1]);
   // Some emitters use a named event constant; do not accept unrelated string constants.
-  for (const m of text.matchAll(/\bconst\s+([A-Z_]\w*EVENT\w*)\s*:\s*&str\s*=\s*"([a-z][\w./:-]+)"/g)) {
+  for (const m of text.matchAll(/\bconst\s+(EVENT|[A-Z_]\w*EVENT\w*)\s*:\s*&str\s*=\s*"([a-z][\w./:-]+)"/g)) {
     if (new RegExp('\\.(?:publish|emit)\\s*\\(\\s*' + m[1] + '\\b').test(text)) {
       events.add(m[2].replaceAll('.', '-'));
     }
