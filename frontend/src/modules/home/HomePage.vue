@@ -409,8 +409,11 @@ async function stopNamed(name: string) {
     showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
   } finally {
     // 返回 0 表示目标已经退出；旧会话可能没有收到退出事件。
-    await syncSessionState(name);
-    stopping.value = false;
+    try { await Promise.all([
+      name === selectedName.value ? syncSessionState(name) : Promise.resolve(),
+      refreshRunningInstances(),
+    ]); }
+    finally { stopping.value = false; }
   }
 }
 
@@ -440,7 +443,11 @@ function goDownload() {
     </Teleport>
     <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
       <div
-        :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"
+        :class="['home-simple', {
+          'home-simple--default': mode === 'default',
+          'home-simple--scrolling': scrollingDefault,
+          'home-simple--android-compact': isAndroid && mode === 'simple',
+        }]"
         @scroll.passive="onHomeScroll"
       >
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
@@ -491,11 +498,9 @@ function goDownload() {
             <HomeHeading class="home-simple__welcome" :badge="editionBadge" :subtitle="welcome" />
 
             <!--
-              胶囊面板：整页的视觉中心。
+              胶囊面板：桌面以面板为中心，安卓以欢迎语和面板组成的整体为中心。
               左 = 实例选择（图标 + 名字，点开是圆角矩形浮层，最多同屏 5 项），
               右 = 详情（只显示图标，标题用 tooltip 补）+ 开始游戏。
-              注意：这一支走网格舞台（不是 flex 居中）—— 只有面板本身居中，
-              欢迎语挂在面板上方，否则整组居中会让面板看起来偏下。
             -->
             <div :class="['home-simple__dock', { 'home-simple__dock--client': clientMode }]">
               <!-- 客户端模式：客户端 -> 注入图标 -> 实例。两个下拉框平级，互不绑定。 -->
@@ -794,6 +799,40 @@ function goDownload() {
   border-radius: var(--copper-radius-full);
   font-size: 15px;
   font-weight: 600;
+}
+
+/* Android simple mode centers the whole group and leaves room beside the selector. */
+.home-simple--android-compact {
+  padding-block: var(--copper-space-4);
+}
+
+.home-simple--android-compact .home-simple__center {
+  padding-bottom: 0;
+}
+
+.home-simple--android-compact .home-simple__stage {
+  flex: none;
+  grid-template-rows: auto auto;
+  row-gap: var(--copper-space-4);
+  padding-bottom: 0;
+}
+
+.home-simple--android-compact .home-simple__dock {
+  width: min(580px, calc(100% - 2 * var(--copper-space-4)));
+}
+
+.home-simple--android-compact .home-simple__dock-actions {
+  width: auto;
+}
+
+@media (max-width: 480px) {
+  .home-simple--android-compact .home-simple__play {
+    padding-inline: var(--copper-space-3);
+  }
+
+  .home-simple--android-compact .home-simple__detail {
+    width: 44px;
+  }
 }
 
 .home-simple__empty {
