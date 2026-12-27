@@ -139,8 +139,8 @@ class CopperVpnService : VpnService() {
         activeService = this
     }
 
-    private class Request(val id: String, val owner: AndroidSystemOwner, var config: CopperVpnConfig?) {
-        var state = "pending"
+    private class Request(val id: String, val owner: AndroidSystemOwner, @Volatile var config: CopperVpnConfig?) {
+        @Volatile var state = "pending"
         var error: String? = null
         var endState = "idle"
         var endError: String? = null
@@ -152,7 +152,18 @@ class CopperVpnService : VpnService() {
         private const val CHANNEL = "copper_vpn"
         private const val NOTIFICATION_ID = 7704
         private val main = Handler(Looper.getMainLooper())
-        private var current: Request? = null
+        @Volatile private var current: Request? = null
+
+        internal fun exchange(owner: AndroidSystemOwner, args: JSONObject): JSONObject {
+            val item = current
+            check(owner.isActive())
+            if (item == null || item.owner != owner) return response("idle")
+            if (item.state != "running") return response(item.state, item.error)
+            val config = item.config ?: return response("idle")
+            val result = checkNotNull(config.packets).exchange(config, args)
+            check(owner.isActive() && current === item)
+            return result
+        }
         private var activeService: CopperVpnService? = null
         private var consent: Pair<String, CopperVpnConsentActivity>? = null
 
@@ -220,7 +231,7 @@ class CopperVpnService : VpnService() {
             if (!isPending(id)) return null
             val item = current?.takeIf { it.id == id && it.state == "pending" } ?: return null
             val config = item.config ?: return null
-            return Triple(item.owner.module, "${config.relay.address.hostAddress}:${config.relay.port}",
+            return Triple(item.owner.module, if (config.packets != null) "WASM · ${config.client.hostAddress}" else "${config.relay.address.hostAddress}:${config.relay.port}",
                 config.routes.joinToString(", ") { "${it.hostAddress}/32" })
         }
 

@@ -183,7 +183,8 @@ object CopperGameHostBridge {
                 else -> throw IllegalArgumentException("Unknown Android capability")
             }
             if (granted) 0
-            else if (prompt && consentPrompts.containsKey(kind)) 1
+            else if (consentPrompts[kind]?.first == owner) 1
+            else if (consentPrompts.containsKey(kind)) 2
             else if (prompt && host.hasWindowFocus()) {
                 val dialog = android.app.AlertDialog.Builder(host)
                     .setTitle(if (kind == "vpn") "VPN" else host.getString(com.copperlamp.coppergolem.R.string.copper_microphone_consent))
@@ -245,6 +246,10 @@ object CopperGameHostBridge {
     @androidx.annotation.Keep
     @JvmStatic
     fun systemSession(method: String, module: String, generation: String, raw: String): String {
+        if (method == "android.vpn.session.exchange") {
+            require(raw.length <= 24576)
+            return CopperVpnService.exchange(AndroidSystemOwner(module, generation), org.json.JSONObject(raw)).toString()
+        }
         require(raw.length <= 8192) { "Session arguments are too large" }
         val params = if (raw == "null") org.json.JSONObject() else org.json.JSONObject(raw)
         val vpn = method.startsWith("android.vpn.")

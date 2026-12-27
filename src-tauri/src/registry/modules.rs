@@ -18,17 +18,17 @@ use super::manifest::ModuleManifest;
 
 pub(crate) const ANDROID_LEGACY_SCHEMA: &str = "android_legacy_schema";
 const ANDROID_LEGACY_SCHEMA_MESSAGE: &str =
-    "Android 只支持新版（清单 v5）扩展。请安装兼容的新版；现有扩展及其数据已保留。";
+    "Windows 和 Android 只支持新版（清单 v5，后端仅限 WASM）扩展。请安装兼容的新版；现有扩展及其数据已保留。";
 
 /// Runtime/admission policy only. Do not use while identifying or removing old
 /// installs or verifying a rollback slot. Installed views may report the result
 /// but must not omit or modify incompatible installs.
 pub(crate) fn validate_host_schema(manifest: &ModuleManifest) -> Result<(), KernelError> {
-    validate_host_schema_for(manifest, cfg!(target_os = "android"))
+    validate_host_schema_for(manifest, cfg!(any(windows, target_os = "android")))
 }
 
 fn validate_host_schema_for(manifest: &ModuleManifest, android: bool) -> Result<(), KernelError> {
-    if android && !manifest.is_v5() {
+    if android && (!manifest.is_v5() || manifest.validate().is_err()) {
         return Err(KernelError::Module(ANDROID_LEGACY_SCHEMA_MESSAGE.into())
             .with_code("module", ANDROID_LEGACY_SCHEMA));
     }
@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn android_schema_policy_rejects_all_legacy_generations_without_changing_desktop_policy() {
+    fn windows_and_android_reject_legacy_without_disabling_structural_inspection() {
         let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap();
         let mut example = schema["examples"][1].clone();
         for version in ["1", "2", "3", "4"] {
@@ -711,6 +711,9 @@ mod tests {
             assert!(validate_host_schema_for(&manifest, false).is_ok());
         }
         example["schema_version"] = serde_json::json!("5");
+        example["api_version"] = serde_json::json!(2);
+        example["frontend"]["sdk_version"] = serde_json::json!(2);
+        example["platforms"] = serde_json::json!(["windows-x86_64", "android-arm64"]);
         let manifest = ModuleManifest::parse(&serde_json::to_vec(&example).unwrap()).unwrap();
         assert!(validate_host_schema_for(&manifest, true).is_ok());
     }

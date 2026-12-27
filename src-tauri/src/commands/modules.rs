@@ -102,10 +102,10 @@ pub async fn modules_set_enabled(
         if !enabled {
             // Prevent any new activation before waiting for the existing session.
             crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             {
                 use tauri::Manager;
-                _app.state::<crate::registry::native_backend::v5::AndroidExtensions>().retire_module(&_app, &id).await
+                _app.state::<crate::registry::native_backend::v5::ExtensionGenerations>().retire_module(&_app, &id).await
                     .map_err(|error| into_command_error(KernelError::Module(error.message)))?;
             }
             native.retire_checked(&id).map_err(|error| {
@@ -119,7 +119,7 @@ pub async fn modules_set_enabled(
         native_install::set_enabled(kernel, &id, enabled, native_digest.as_deref(), native_approval_id.as_deref())
             .map_err(into_command_error)?;
         if enabled {
-            #[cfg(target_os = "android")]
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
             if native_install::v5_frontend_manifest(kernel, &id).is_some() {
                 kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
                 return Ok(());
@@ -424,10 +424,10 @@ pub async fn modules_uninstall(
 
     if is_native {
         crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
-        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
         {
             use tauri::Manager;
-            _app.state::<crate::registry::native_backend::v5::AndroidExtensions>().retire_module(&_app, &id).await
+            _app.state::<crate::registry::native_backend::v5::ExtensionGenerations>().retire_module(&_app, &id).await
                 .map_err(|error| into_command_error(KernelError::Module(error.message)))?;
         }
         native.retire_checked(&id).map_err(|error| {

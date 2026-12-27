@@ -50,6 +50,22 @@ export async function prepareWorkerBackend(descriptor: WorkerDescriptor, signal:
     async call(method, params, callSignal) {
       if (callSignal.aborted) throw new WorkerSdkError("cancelled");
       stopped.signal.throwIfAborted();
+      // These commands are explicitly mapped. Never pass an extension-supplied IPC name or activation.
+      const grants = new Map<string, string>([
+        ["filesystem.select", "native_select_scope"], ["filesystem.workspaces", "native_list_workspaces"],
+        ["filesystem.revoke", "native_revoke_scope"], ["browser.open", "native_open_browser"],
+        ["credentials.status", "native_credential_status"], ["credentials.set", "native_set_credential"],
+        ["credentials.delete", "native_delete_credential"],
+      ]);
+      const grant = grants.get(method);
+      if (grant) {
+        if (!params || typeof params !== "object" || Array.isArray(params)) throw new WorkerSdkError("invalid_request");
+        const { kind, lifetime, handle, key, url } = params;
+        try {
+          const response = await invoke<WorkerJson>(grant, { activation: "v5:" + generation, kind, lifetime, handle, key, url });
+          callSignal.throwIfAborted(); stopped.signal.throwIfAborted(); return response;
+        } catch (error) { throw nativeError(error); }
+      }
       const requestId = requestUuid();
       const cancel = () => { void invoke("module_v5_cancel", { generation, requestId }).catch(() => {}); };
       callSignal.addEventListener("abort", cancel, { once: true });

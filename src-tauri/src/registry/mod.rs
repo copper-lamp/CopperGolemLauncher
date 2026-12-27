@@ -15,6 +15,8 @@
 pub mod addon_events;
 pub mod capability;
 mod backend_artifact;
+#[cfg(any(windows, target_os = "android"))]
+pub(crate) mod wasm;
 mod core_services_host;
 pub(crate) mod download_host;
 pub mod events;

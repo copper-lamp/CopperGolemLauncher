@@ -10,6 +10,7 @@ internal class CopperVpnConfig(
     val client: Inet4Address,
     val routes: List<Inet4Address>,
     val key: ByteArray,
+    val packets: CopperVpnPackets? = null,
 ) {
     private val clientBytes = client.address
     private val routeBytes = routes.map { it.address }
@@ -49,13 +50,13 @@ internal class CopperVpnConfig(
         }
 
         fun parse(params: JSONObject): CopperVpnConfig {
-            val keys = setOf("relay_ip", "relay_port", "client_ip", "route_ips", "key")
+            val direct = params.optString("transport") == "packets"
+            val keys = if (direct) setOf("transport", "client_ip", "route_ips")
+                else setOf("relay_ip", "relay_port", "client_ip", "route_ips", "key")
             require(params.length() == keys.size && keys.all { params.has(it) }) { "Invalid VPN parameters" }
             fun text(name: String) = (params.opt(name) as? String)
                 ?: throw IllegalArgumentException("Expected string VPN parameter: " + name)
-            val relayIp = ipv4(text("relay_ip"))
-            val port = params.opt("relay_port") as? Int
-            require(port != null && port in 1..65535) { "Expected relay_port in 1..65535" }
+            val relayIp = if (direct) null else ipv4(text("relay_ip"))
             val client = ipv4(text("client_ip"))
             val first = client.address[0].toInt() and 0xff
             val second = client.address[1].toInt() and 0xff
@@ -69,12 +70,18 @@ internal class CopperVpnConfig(
             }
             require(routes.distinct().size == routes.size && relayIp != client &&
                 routes.none { it == client || it == relayIp }) { "VPN addresses overlap" }
+            if (direct) {
+                require(routes.all { it.isSiteLocalAddress }) { "Only private routes allowed" }
+                return CopperVpnConfig(InetSocketAddress(0), client, routes, byteArrayOf(), CopperVpnPackets())
+            }
+            val port = params.opt("relay_port") as? Int
+            require(port != null && port in 1..65535) { "Expected relay_port in 1..65535" }
             val hex = text("key")
             require(hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
                 "VPN key must be 64 hex characters"
             }
             val key = ByteArray(32) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-            return CopperVpnConfig(InetSocketAddress(relayIp, port), client, routes, key)
+            return CopperVpnConfig(InetSocketAddress(requireNotNull(relayIp), port), client, routes, key)
         }
     }
 }

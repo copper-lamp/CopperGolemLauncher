@@ -25,7 +25,7 @@ scope.addEventListener("message", async (event: MessageEvent<unknown>) => {
     sdkVersion: WORKER_SDK_VERSION,
     call: (method: string, params: WorkerJson, options?: { signal?: AbortSignal }) => rpc.call(method, params, options?.signal),
     registerCommand(name: string, handler: Command) {
-      if (!/^ui.(render|action)$/.test(name) || typeof handler !== "function" || commands.has(name)) {
+      if (!/^ui\.(render|action|open|event|range|command|close|snapshot|suspend|resume)$/.test(name) || typeof handler !== "function" || commands.has(name)) {
         throw new WorkerSdkError("invalid_command");
       }
       commands.set(name, handler);
@@ -35,9 +35,11 @@ scope.addEventListener("message", async (event: MessageEvent<unknown>) => {
     const addon = await import(/* @vite-ignore */ request.entry);
     if (typeof addon.initialize !== "function") throw new Error("Missing initialize export");
     await addon.initialize(host);
-    if ("requiresUi" in request && request.requiresUi === true && !commands.has("ui.render")) {
+    if ("requiresUi" in request && request.requiresUi === true && !commands.has("ui.render") && !commands.has("ui.open")) {
       throw new WorkerSdkError("missing_ui_render");
     }
+    if ("requiredCommands" in request && (!Array.isArray(request.requiredCommands)
+      || request.requiredCommands.some(name => !commands.has(name)))) throw new WorkerSdkError("missing_ui_command");
     report({ type: "ready" });
   } catch {
     rpc.close();

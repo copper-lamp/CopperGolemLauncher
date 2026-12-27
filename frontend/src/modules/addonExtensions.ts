@@ -19,6 +19,11 @@ export function extensionRevision() {
   return changed;
 }
 
+export function versionSourceAvailable(moduleId: string) {
+  const claim = versionSources.get("game.version-source");
+  return !claim || claim.moduleId === moduleId;
+}
+
 export function registerVersionSource(moduleId: string, provider: AddonVersionSourceV1): () => void {
   const existing = versionSources.get("game.version-source");
   if (existing) throw new Error("版本源扩展点已由模块 " + existing.moduleId + " 接管");

@@ -13,6 +13,8 @@ export type ModuleState = "stopped" | "running" | "failed";
 export type ModuleSource = "builtin" | "installed" | string;
 
 export interface NativeInstallView {
+  approved?: boolean;
+  worker?: boolean;
   digest: string;
   approval_id: string;
   version: string;

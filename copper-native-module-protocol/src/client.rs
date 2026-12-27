@@ -6,11 +6,9 @@
 //! # let _ = request;
 //! ```
 //!
-//! Write the request with `crate::write_frame` on desktop, or pass a frame
-//! from `crate::encode_frame` to the Android host callback. Route the eventual
-//! `HostResponse` to `DESCRIBE_SDK.response(session, id, frame)`. Never wait
-//! for the response inside the Android callback. Release pending IDs on
-//! timeout, cancellation, and shutdown.
+//! In WASM, return requests from `wasm::Extension::on_message` and route the
+//! resulting `HostResponse` back through `Method::response`. Keep one sequence
+//! per instance. Drop pending IDs on cancellation or shutdown.
 use crate::{core_services as c, downloads as d, instance_source as i, providers as p, Outcome, WireMessage};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;

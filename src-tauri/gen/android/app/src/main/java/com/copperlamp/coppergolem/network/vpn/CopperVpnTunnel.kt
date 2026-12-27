@@ -26,6 +26,13 @@ internal class CopperVpnTunnel(
             var failure: String? = null
             var stage = "transport_failed"
             try {
+                val packets = config.packets
+                if (packets != null) {
+                    if (!cancelled.get()) service.openTun(config).use { tun ->
+                        failure = packets.pump(tun, config, cancelled, onReady)
+                    }
+                    return@thread
+                }
                 DatagramSocket().use transport@{ socket ->
                     if (cancelled.get()) return@transport
                     if (!service.protect(socket)) throw IOException("Unable to exclude relay socket from VPN")

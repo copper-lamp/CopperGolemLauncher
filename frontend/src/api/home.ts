@@ -5,6 +5,7 @@
 // `VersionMetaUpdate` 为 snake_case），与后端声明一致。
 
 import { call } from "./core";
+import { launchWithHooks } from "../modules/views/gameHooks";
 
 /** 版本类型（与后端 `VersionMeta.version_type` 对应）。 */
 export type VersionType = "release" | "preview" | "beta";
@@ -170,7 +171,7 @@ export function homeVersionDelete(name: string): Promise<void> {
 
 /** 启动游戏（成功后后台确认进程并广播 `game.launched` / `game.exited`）。 */
 export function homeLaunch(name: string): Promise<LaunchOutcome> {
-  return call<LaunchOutcome>("home_launch", { name });
+  return launchWithHooks(name, () => call<LaunchOutcome>("home_launch", { name }));
 }
 
 /** Windows Bedrock protocol direct-connect request. Protocol acceptance is not connection confirmation. */
@@ -180,7 +181,7 @@ export function homeConnectServer(instance: string, address: string, port: numbe
 
 /** Start an isolated instance and quick-play a local world. */
 export function homeLaunchWorld(instance: string, world: string): Promise<LaunchOutcome> {
-  return call<LaunchOutcome>("home_launch_world", { instance, world });
+  return launchWithHooks(instance, () => call<LaunchOutcome>("home_launch_world", { instance, world }));
 }
 
 /** 该版本的游戏进程是否在运行（开始页按钮形态的依据）。 */

@@ -31,6 +31,7 @@ import CoSwitch from "../../components/ui/CoSwitch.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import { moduleMarketInstallStart, moduleMarketJobs, modulesRuntimeReload, type ModuleMarketJob, modulesUninstall, modulesSetEnabled } from "../../api/modules";
 import { isKernelApiError } from "../../api/core";
+import { reloadInstalledWorker } from "../../modules/addonWorkerRuntime";
 import { kernelInfo } from "../../api/theme";
 import { type RegistryPermission } from "../../api/registry";
 import {
@@ -122,8 +123,8 @@ function reportActionFailure(error: unknown) {
     return;
   }
   const code = isKernelApiError(error) ? error.context.code : undefined;
-  actionError.value = code === "android_legacy_schema" ? t("module.android_legacy_schema")
-    : code === "module.registry.block.cglm_schema" ? t("module.registry.block.cglm_schema") : String(error);
+  actionError.value = code === "android_legacy_schema" ? t("extensionView.legacy")
+    : code === "module.registry.block.cglm_schema" ? t("extensionView.legacy") : String(error);
   showToast(actionError.value, "error");
 }
 
@@ -204,19 +205,32 @@ onUnmounted(() => {
 function isEnabled(row: ModuleRowView): boolean {
   const override = enabledOverride.value[row.id];
   if (override !== undefined) return override;
+  if (row.local?.native_install?.approved === false) return false;
   return row.local?.enabled ?? false;
 }
 
 /** 开关是否可用：仅已安装模块可启停。 */
 function canToggle(row: ModuleRowView): boolean {
-  return row.local !== null && !actionPending(row) && !installing(row);
+  return row.local !== null && row.local.error_code !== "android_legacy_schema" && !actionPending(row) && !installing(row);
+}
+
+async function reloadExtension(row: ModuleRowView) {
+  const receipt = row.local?.native_install;
+  if (!receipt?.worker || !receipt.approved || actionPending(row) || installing(row) || !isEnabled(row)) return;
+  pendingActions.add(row.id); actionError.value = "";
+  try {
+    await reloadInstalledWorker(row.id, receipt.approval_id);
+    showToast(t("extensionView.reloaded"), "success");
+  } catch {
+    actionError.value = t("extensionView.reloadFailed"); showToast(actionError.value, "error");
+  } finally { pendingActions.delete(row.id); }
 }
 
 async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
   const local = row.local;
   if (!local || !canToggle(row)) return;
   const install = local.native_install;
-  if (enabled && install && !window.confirm(t(M + ".native_enable_confirm", {
+  if (enabled && install && !window.confirm(t(install.worker ? "extensionView.approve" : M + ".native_enable_confirm", {
     name: row.displayName,
     version: install.version,
     source: install.source === "local" ? t(M + ".native_local_source") : install.source,
@@ -229,9 +243,9 @@ async function toggleEnabled(row: ModuleRowView, enabled: boolean) {
     await modulesSetEnabled(local.id, enabled, enabled ? install : undefined);
     enabledOverride.value = { ...enabledOverride.value, [row.id]: enabled };
     // 附加模块由内核即时热装载/热卸载，只有内置模块仍需要下次启动生效。
-    if (install || local.native_install) await modulesRuntimeReload(local.id);
-    else restartRequired.value = true;
-    await reloadLocal();
+    if (install?.worker) await reloadLocal();
+    else if (install) await modulesRuntimeReload(local.id);
+    else if (local.is_builtin) restartRequired.value = true;
   } catch (e) {
     enabledOverride.value = { ...enabledOverride.value, [row.id]: previous };
     reportActionFailure(e);
@@ -283,7 +297,7 @@ function badgesOf(row: ModuleRowView): RowBadge[] {
 /** 单条不可安装原因的文案。 */
 function reasonText(reason: BlockReason, row: ModuleRowView): string {
   if (reason === "asset" && row.entry?.blocked_reason_key === "module.registry.block.cglm_schema") {
-    return t("module.registry.block.cglm_schema");
+    return t("extensionView.legacy");
   }
   switch (reason) {
     case "approval": return t(`${M}.reason.approval`);
@@ -448,7 +462,7 @@ const statusError = computed(() => status.value?.transport_error ?? (status.valu
 
             <div v-if="row.local?.native_install" class="modules-tab__local-only">
               <ShieldAlert :size="13" />
-              <span>{{ t(M + (isEnabled(row) ? '.native_label' : '.native_approval_needed')) }}</span>
+              <span>{{ t(row.local.native_install.worker ? (isEnabled(row) ? "extensionView.enabled" : "extensionView.approval") : M + (isEnabled(row) ? '.native_label' : '.native_approval_needed')) }}</span>
             </div>
 
             <ul v-if="reasonsOf(row).length > 0" class="modules-tab__reasons">
@@ -462,7 +476,7 @@ const statusError = computed(() => status.value?.transport_error ?? (status.valu
 
             <div v-if="row.local?.error_code || row.local?.error" class="modules-tab__error">
               {{ row.local.error_code === "node_backend_removed" ? t(`${M}.node_backend_removed`)
-                : row.local.error_code === "android_legacy_schema" ? t("module.android_legacy_schema") : row.local.error }}
+                : row.local.error_code === "android_legacy_schema" ? t("extensionView.legacy") : row.local.error }}
             </div>
 
             <!-- 权限横幅：三布尔摘要，可展开细粒度清单 -->
@@ -506,6 +520,7 @@ const statusError = computed(() => status.value?.transport_error ?? (status.valu
           </div>
 
           <div class="modules-tab__control">
+            <CoButton v-if="row.local?.native_install?.worker && row.local.native_install.approved && isEnabled(row)" size="sm" :disabled="actionPending(row) || installing(row)" @click="reloadExtension(row)">{{ t('extensionView.reload') }}</CoButton>
             <CoButton v-if="row.hasUpdate && !row.builtin && !row.blockedBy.length" size="sm" variant="primary" :disabled="actionPending(row) || installing(row)" @click="runInstall(row)">{{ t(M + ".actions.update") }}</CoButton>
             <CoButton v-if="!row.builtin" size="sm" :disabled="actionPending(row) || installing(row) || uninstallBlocked(row)" :title="uninstallBlocked(row) ? t(M + '.uninstall_running') : ''" @click="uninstall(row)">{{ t(M + ".actions.uninstall") }}</CoButton>
             <CoSwitch

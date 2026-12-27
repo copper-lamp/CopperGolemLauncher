@@ -338,6 +338,21 @@ impl NativeGrants {
         method: &str,
         params: Value,
     ) -> Result<Value, NativeError> {
+        if matches!(method, "permissions.status" | "permissions.request") {
+            let name = params.get("capability").and_then(Value::as_str).ok_or_else(invalid_args)?;
+            if params.as_object().is_none_or(|o| o.len() != 1) { return Err(invalid_args()); }
+            let prompt = method == "permissions.request";
+            let target = match (name, prompt) {
+                (ANDROID_VPN, false) => "android.vpn.status",
+                (ANDROID_VPN, true) => "android.vpn.request",
+                (ANDROID_MICROPHONE, false) => "android.microphone.status",
+                (ANDROID_MICROPHONE, true) => "android.microphone.request",
+                _ => return Err(invalid_args()),
+            };
+            if !cfg!(target_os = "android") { return Ok(json!({"state":"unsupported"})); }
+            if !capabilities.iter().any(|c| c == name) { return Ok(json!({"state":"denied"})); }
+            return self.dispatch_host_request_inner(module_id, Some(generation), capabilities, target, json!({})).await;
+        }
         self.dispatch_host_request_inner(module_id, Some(generation), capabilities, method, params).await
     }
 
@@ -371,6 +386,7 @@ impl NativeGrants {
                 Err(NativeError::new("unsupported_platform", "Android system consent is unavailable on this platform"))
             }
             copper_native_module_protocol::android_sessions::VPN_START
+            | "android.vpn.session.exchange"
             | copper_native_module_protocol::android_sessions::VPN_STATUS
             | copper_native_module_protocol::android_sessions::VPN_STOP
             | copper_native_module_protocol::android_sessions::VOICE_START
@@ -384,9 +400,25 @@ impl NativeGrants {
                     let owner = module_id.to_owned();
                     let method = method.to_owned();
                     let generation = active_android_generation(module_id, _generation)?.to_owned();
-                    tokio::task::spawn_blocking(move || crate::platform::android::system_session(&method, &owner, &generation, params))
-                        .await.map_err(|_| worker_error())?
-                        .map_err(|e| NativeError::new("android_session_failed", e))
+                    let stop_vpn = method == copper_native_module_protocol::android_sessions::VPN_STOP;
+                    let mut result = tokio::task::spawn_blocking({
+                        let owner = owner.clone(); let generation = generation.clone();
+                        move || crate::platform::android::system_session(&method, &owner, &generation, params)
+                    }).await.map_err(|_| worker_error())?.map_err(|e| NativeError::new("android_session_failed", e))?;
+                    if stop_vpn {
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                        while result["state"] == "stopping" {
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(NativeError::new("vpn_stop_timeout", "VPN shutdown not confirmed"));
+                            }
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            let (owner, generation) = (owner.clone(), generation.clone());
+                            result = tokio::task::spawn_blocking(move || crate::platform::android::system_session(
+                                copper_native_module_protocol::android_sessions::VPN_STATUS, &owner, &generation, json!({})))
+                                .await.map_err(|_| worker_error())?.map_err(|e| NativeError::new("android_session_failed", e))?;
+                        }
+                    }
+                    Ok(result)
                 }
                 #[cfg(not(target_os = "android"))]
                 Err(NativeError::new("unsupported_platform", "Android sessions are unavailable on this platform"))

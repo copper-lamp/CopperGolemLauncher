@@ -263,9 +263,15 @@ fn asset_response(
     let mut response = tauri::http::Response::builder()
         .status(status)
         .header(tauri::http::header::CONTENT_TYPE, content_type)
-        .header(tauri::http::header::VARY, "Origin");
+        .header(tauri::http::header::VARY, "Origin")
+        .header("X-Content-Type-Options", "nosniff");
     // Native packages can reuse resource URLs, including relative imports.
     // A miss during a slot transition must not hide a later successful load.
+    // V5 HTML is fetched as data and opened only inside the shell-created sandbox.
+    // Never render an asset as a privileged standalone document.
+    if no_store && matches!(content_type, "text/html" | "image/svg+xml") {
+        response = response.header("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'");
+    }
     if no_store || cfg!(debug_assertions) {
         response = response.header(tauri::http::header::CACHE_CONTROL, "no-store");
     }
@@ -284,6 +290,9 @@ fn mime_for(path: &Path) -> &'static str {
         Some("html") => "text/html",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }

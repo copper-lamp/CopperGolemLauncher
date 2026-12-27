@@ -53,6 +53,7 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "credentials:manage",
     "game:inject",
     super::native_grants::ANDROID_VPN,
+    "network:tls",
     super::native_grants::ANDROID_MICROPHONE,
     copper_native_module_protocol::core_services::SETTINGS_READ,
     copper_native_module_protocol::core_services::SETTINGS_WRITE,
@@ -92,8 +93,8 @@ pub const API_VERSION_V2: u32 = 2;
 pub const SUPPORTED_API_VERSIONS: &[u32] = &[API_VERSION_V1, API_VERSION_V2];
 pub const FRONTEND_SDK_VERSION_V1: u32 = 1;
 pub const FRONTEND_SDK_VERSION_V2: u32 = 2;
-pub const ANDROID_EXTENSION_IPC_VERSION: u32 = 2;
-pub const ANDROID_EXTENSION_SERVICE_ABI: u32 = 1;
+pub const WASM_EXTENSION_IPC_VERSION: u32 = 2;
+pub const WASM_EXTENSION_ABI: u32 = 1;
 /// Extension points an installed frontend SDK module may claim.
 pub const EXTENSION_GAME_VERSION_SOURCE: &str = "game.version-source";
 pub const EXTENSION_POINTS: &[&str] = &[EXTENSION_GAME_VERSION_SOURCE];
@@ -177,6 +178,8 @@ module_manifest! {
     pub launcher: LauncherRange,
     /// 模块 API 版本。
     pub api_version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_capabilities: Vec<String>,
     pub frontend: FrontendSpec,
     #[serde(default, skip_serializing_if = "AddonContributions::is_empty")]
     pub contributions: AddonContributions,
@@ -301,6 +304,8 @@ pub struct NativeBackendManifest {
     pub inprocess_abi: Option<u32>,
     #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
     pub service_abi: Option<u32>,
+    #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    pub wasm_abi: Option<u32>,
     entrypoints: NativeEntrypoints,
     pub methods: Vec<String>,
     #[serde(default)]
@@ -312,7 +317,9 @@ enum NativeKind {
     #[serde(rename = "native")]
     Native,
     #[serde(rename = "android-service")]
-    AndroidService,
+    AndroidService, // retained only for inspection and uninstall
+    #[serde(rename = "wasm")]
+    Wasm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +367,7 @@ impl NativeBackendManifest {
                 let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
                 let extension = path.extension().and_then(|ext| ext.to_str());
                 let valid_extension = match platform {
+                    _ if self.kind == NativeKind::Wasm => extension == Some("wasm") && !filename.starts_with('.'),
                     "windows-x86_64" | "windows-aarch64" => extension == Some("exe"),
                     "linux-x86_64" => {
                         !filename.starts_with('.') && matches!(extension, None | Some("elf"))
@@ -379,12 +387,12 @@ impl NativeBackendManifest {
 
     fn validate(&self, platforms: &[String], launcher_min: &str, v5: bool) -> Result<(), KernelError> {
         if v5 {
-            if self.kind != NativeKind::AndroidService || self.ipc_version != ANDROID_EXTENSION_IPC_VERSION
-                || self.service_abi != Some(ANDROID_EXTENSION_SERVICE_ABI) || self.inprocess_abi.is_some()
+            if self.kind != NativeKind::Wasm || self.service_abi.is_some() || self.ipc_version != WASM_EXTENSION_IPC_VERSION
+                || self.wasm_abi != Some(WASM_EXTENSION_ABI) || self.inprocess_abi.is_some()
             {
-                return Err(KernelError::Module("新版 Android 后端须使用 android-service、IPC 2 与服务 ABI 1，不允许 inprocess_abi".into()));
+                return Err(KernelError::Module("新版扩展后端须使用 wasm、IPC 2 与 WASM ABI 1，不允许 inprocess_abi".into()));
             }
-        } else if self.kind != NativeKind::Native || self.ipc_version != NATIVE_IPC_VERSION_V1 || self.service_abi.is_some() {
+        } else if self.wasm_abi.is_some() || self.kind != NativeKind::Native || self.ipc_version != NATIVE_IPC_VERSION_V1 || self.service_abi.is_some() {
             return Err(KernelError::Module("旧版原生 backend 必须使用 native、IPC 1，不允许 service_abi".into()));
         }
         for &platform in SUPPORTED_PLATFORMS {
@@ -469,6 +477,62 @@ pub struct AddonContributions {
     pub routes: Vec<AddonRoute>,
     #[serde(default)]
     pub widgets: Vec<AddonWidget>,
+    #[serde(default)]
+    pub ui_contract: Option<u32>,
+    #[serde(default)]
+    pub views: BTreeMap<String, AddonView>,
+    #[serde(default)]
+    pub settings: Vec<AddonWidget>,
+    #[serde(default)]
+    pub commands: Vec<AddonCommand>,
+    #[serde(default)]
+    pub actions: Vec<AddonAction>,
+    #[serde(default)]
+    pub titles: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub version_source: Option<String>,
+    #[serde(default)]
+    pub hooks: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonView {
+    pub renderer: String,
+    #[serde(default)]
+    pub entry: Option<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub optional: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonCommand {
+    pub id: String,
+    pub title_key: String,
+    #[serde(default)]
+    pub dangerous: bool,
+    #[serde(default)]
+    pub allow_suspended: bool,
+    #[serde(default)]
+    pub input: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub output: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonAction {
+    pub slot: String,
+    pub command: String,
+    #[serde(default)]
+    pub route: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,6 +541,10 @@ pub struct AddonRoute {
     pub id: String,
     pub path: String,
     pub title_key: String,
+    #[serde(default)]
+    pub view: Option<String>,
+    #[serde(default)]
+    pub fallback_view: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,10 +552,12 @@ pub struct AddonRoute {
 pub struct AddonWidget {
     pub id: String,
     pub title_key: String,
+    #[serde(default)]
+    pub view: Option<String>,
 }
 
 impl AddonContributions {
-    fn is_empty(&self) -> bool { self.routes.is_empty() && self.widgets.is_empty() }
+    fn is_empty(&self) -> bool { self == &Self::default() }
 
     fn validate(&self, addon_id: &str) -> Result<(), KernelError> {
         let mut routes = std::collections::HashSet::new();
@@ -495,6 +565,61 @@ impl AddonContributions {
         let mut widgets = std::collections::HashSet::new();
         let segment = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         let key = |s: &str| s.len() <= 128 && s.split('.').all(segment);
+        let bad = || KernelError::Module("扩展视图、命令、插槽或回退声明不合法".into());
+        let advanced = !self.hooks.is_empty() || self.version_source.is_some() || !self.views.is_empty() || !self.commands.is_empty() || !self.settings.is_empty()
+            || !self.actions.is_empty() || !self.titles.is_empty() || self.routes.iter().any(|r| r.view.is_some() || r.fallback_view.is_some())
+            || self.widgets.iter().any(|w| w.view.is_some());
+        if !matches!(self.ui_contract, None | Some(2)) || (advanced && self.ui_contract != Some(2)) { return Err(bad()); }
+        if self.ui_contract == Some(2) {
+            let mut commands = std::collections::HashSet::new();
+            let mut settings = std::collections::HashSet::new();
+            let mut slots = std::collections::HashSet::new();
+            let host = |id: &str| self.views.get(id).is_some_and(|v| v.renderer == "host");
+            if self.views.len() > 48 || self.settings.len() > 16 || self.commands.len() > 128 || self.actions.len() > 128
+                || self.commands.iter().any(|c| !segment(&c.id) || !key(&c.title_key) || (c.dangerous && c.allow_suspended) || !commands.insert(c.id.as_str()))
+                || self.titles.len() > 32 || self.titles.iter().any(|(locale, pack)| locale.len() > 48 || pack.len() > 256
+                    || pack.iter().any(|(k, text)| !key(k) || text.is_empty() || text.len() > 512)) { return Err(bad()); }
+            for command in &self.commands {
+                for shape in [&command.input, &command.output].into_iter().flatten() {
+                    if shape.len() > 32 || shape.iter().any(|(field, ty)| {
+                        field.is_empty() || field.len() > 64 || matches!(field.as_str(), "__proto__" | "prototype" | "constructor")
+                            || !field.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                            || !matches!(ty.strip_suffix('?').unwrap_or(ty), "string" | "integer" | "boolean" | "number" | "object" | "array" | "null")
+                    }) { return Err(bad()); }
+                }
+            }
+            if self.version_source.as_ref().is_some_and(|id| !self.commands.iter().any(|cmd| cmd.id == *id && !cmd.dangerous)) { return Err(bad()); }
+            for (topic, command) in &self.hooks {
+                if !matches!(topic.as_str(), "game.before-launch" | "game.launch-accepted" | "game.launch-failed" | "game.exited")
+                    || !self.commands.iter().any(|cmd| cmd.id == *command && !cmd.dangerous) { return Err(bad()); }
+            }
+            for (id, view) in &self.views {
+                if !segment(id) || view.commands.len() > 128 || view.topics.len() > 64 || view.requires.len() > 32
+                    || view.commands.iter().any(|c| !commands.contains(c.as_str())) || view.topics.iter().any(|t| !key(t))
+                    || view.optional.len() > 32 || first_duplicate(&view.optional).is_some()
+                    || view.optional.iter().any(|c| !is_native_method(c) || view.requires.contains(c))
+                    || view.requires.iter().any(|c| !is_native_method(c)) || first_duplicate(&view.commands).is_some()
+                    || first_duplicate(&view.topics).is_some() || first_duplicate(&view.requires).is_some() { return Err(bad()); }
+                match (view.renderer.as_str(), view.entry.as_deref()) {
+                    ("host", None) => (),
+                    ("custom", Some(path)) if path.starts_with("views/") && path.ends_with(".html")
+                        && path.len() <= 220 && portable_path(path).is_some() => (),
+                    _ => return Err(bad()),
+                }
+            }
+            for route in &self.routes {
+                let view = route.view.as_ref().and_then(|id| self.views.get(id)).ok_or_else(bad)?;
+                if route.fallback_view.as_ref().is_some_and(|id| view.renderer != "custom" || !host(id)) { return Err(bad()); }
+            }
+            if self.widgets.iter().chain(&self.settings).any(|w| !w.view.as_deref().is_some_and(host))
+                || self.settings.iter().any(|s| !segment(&s.id) || !key(&s.title_key) || !settings.insert(&s.id)) { return Err(bad()); }
+            for action in &self.actions {
+                if !commands.contains(action.command.as_str()) || !slots.insert((&action.slot, &action.route, &action.command))
+                    || !matches!(action.slot.as_str(), "route.toolbar" | "route.menu" | "status" | "palette" | "context")
+                    || action.slot.starts_with("route.") != action.route.is_some()
+                    || action.route.as_ref().is_some_and(|id| !self.routes.iter().any(|r| r.id == *id)) { return Err(bad()); }
+            }
+        }
         let namespace = format!("/modules/{addon_id}");
         let prefix = format!("{namespace}/");
         if self.routes.len() > 16 || self.widgets.len() > 16
@@ -590,6 +715,14 @@ impl ModuleManifest {
         crate::registry::frontend::resolve_asset(dir, &entry).ok_or_else(|| {
             KernelError::Module(format!("缺少模块前端入口或路径越界: {}", entry.display()))
         })?;
+        for entry in self.contributions.views.values().filter_map(|view| view.entry.as_deref()) {
+            let path = crate::registry::frontend::resolve_asset(dir, Path::new(entry))
+                .ok_or_else(|| KernelError::Module(format!("自绘入口缺失或越界: {entry}")))?;
+            let bytes = super::native_install::read_bounded(&path, 4 * 1024 * 1024)?;
+            if bytes.is_empty() || std::str::from_utf8(&bytes).is_err() {
+                return Err(KernelError::Module(format!("自绘文档不是有效 UTF-8: {entry}")));
+            }
+        }
         if self.is_frontend_only() {
             for name in ["backend", "runtime"] {
                 if std::fs::symlink_metadata(dir.join(name)).is_ok() {
@@ -704,11 +837,18 @@ impl ModuleManifest {
             }
         }
 
-        if self.is_v5() && self.platforms.as_slice() != ["android-arm64"] {
-            return Err(KernelError::Module("新版扩展预览只支持 android-arm64".into()));
+        if self.is_v5() && self.platforms.iter().any(|p| !matches!(p.as_str(), "android-arm64" | "windows-x86_64" | "windows-aarch64")) {
+            return Err(KernelError::Module("新版扩展仅支持 Windows x64、ARM64 和 Android ARM64".into()));
+        }
+        if !self.worker_capabilities.is_empty() && (!self.is_v5() || self.worker_capabilities.len() > 64 || first_duplicate(&self.worker_capabilities).is_some()
+            || self.worker_capabilities.iter().any(|c| !NATIVE_CAPABILITIES.contains(&c.as_str()) || c == "game:inject")) {
+            return Err(KernelError::Module("worker_capabilities 包含重复、未知或不允许的能力".into()));
         }
         if self.is_v5() {
             self.contributions.validate(&self.id)?;
+            if !self.contributions.hooks.is_empty() && !self.worker_capabilities.iter().any(|c| c == "events.observe") && !self.native_backend().is_some_and(|b| b.capabilities.iter().any(|cap| cap == "events.observe")) {
+                return Err(KernelError::Module("游戏生命周期钩子需要 events.observe".into()));
+            }
             if !self.permissions.is_empty() || !self.events.subscribe.is_empty() || !self.events.publish.is_empty()
                 || !self.intents.is_empty() || !self.extensions.is_empty()
             {
@@ -1138,6 +1278,28 @@ mod tests {
         let raw = serde_json::to_vec(&raw).unwrap();
         assert!(ModuleManifest::parse(&raw).unwrap().is_retired_node());
         assert!(ModuleManifest::parse_and_validate(&raw).unwrap_err().friendly().contains(NODE_MIGRATION_MESSAGE));
+    }
+
+    #[test]
+    fn worker_and_wasm_admission_are_independent() {
+        use serde_json::json;
+        let mut raw = v4_schema()["examples"][1].clone();
+        raw["schema_version"] = json!("5"); raw["api_version"] = json!(2);
+        raw["frontend"]["sdk_version"] = json!(2); raw["platforms"] = json!(["windows-x86_64", "android-arm64"]);
+        let parse = |x: &serde_json::Value| ModuleManifest::parse_and_validate(&serde_json::to_vec(x).unwrap());
+        assert!(parse(&raw).is_ok());
+        raw["backend"] = json!({"kind":"wasm","ipc_version":2,"wasm_abi":1,"methods":["example.read"],
+            "entrypoints":{"windows-x86_64":"backend/guest.wasm","android-arm64":"backend/guest.wasm"}});
+        assert!(parse(&raw).is_ok());
+        for path in ["backend/old.so", "backend/old.exe", "backend/../guest.wasm"] {
+            let mut bad = raw.clone(); bad["backend"]["entrypoints"]["android-arm64"] = json!(path); assert!(parse(&bad).is_err());
+        }
+        raw["backend"]["kind"] = json!("android-service"); assert!(parse(&raw).is_err());
+        raw.as_object_mut().unwrap().remove("backend");
+        raw["contributions"] = json!({"ui_contract":2, "views":{"editor":{"renderer":"custom","entry":"views/editor.html"}},
+            "widgets":[{"id":"card","title_key":"title","view":"editor"}]});
+        assert!(parse(&raw).is_err());
+        raw["contributions"]["views"]["editor"] = json!({"renderer":"host"}); assert!(parse(&raw).is_ok());
     }
 
     fn v4_schema() -> serde_json::Value {

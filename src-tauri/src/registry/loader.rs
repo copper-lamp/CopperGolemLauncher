@@ -178,8 +178,16 @@ impl ModuleLoader {
                 // Do not register an unapproved candidate.
                 return Ok(manifest.version.clone());
             }
-            super::native_install::prepare_load(kernel, id, &dir, &manifest)?;
-            manifest.validate_frontend_files(&dir)?;
+            if manifest.is_v5() {
+                // Discovery reads only the approved manifest. Full tree verification is deferred
+                // to prepare_worker_slot; each asset is still verified before delivery.
+                let (approved, _) = super::native_install::v5_frontend_manifest(kernel, id)
+                    .ok_or_else(|| KernelError::Module("缺少已批准的扩展清单".into()))?;
+                if &approved != manifest.as_ref() { return Err(KernelError::Module("扩展清单与安装凭据不一致".into())); }
+            } else {
+                super::native_install::prepare_load(kernel, id, &dir, &manifest)?;
+                manifest.validate_frontend_files(&dir)?;
+            }
             (Arc::new(FrontendModule(Arc::clone(&manifest))), if manifest.is_native() { "native" } else { "managed-frontend" })
         } else if manifest.is_frontend_only() {
             manifest.validate_frontend_files(&dir)?;

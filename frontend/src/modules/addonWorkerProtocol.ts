@@ -31,6 +31,7 @@ export function isWorkerJson(value: unknown): value is WorkerJson {
     } else {
       for (const key in item) {
         if (!Object.prototype.hasOwnProperty.call(item, key)) continue;
+        if (key === "__proto__" || key === "constructor" || key === "prototype") return false;
         if ((budget -= key.length) < 0 || !check((item as Record<string, unknown>)[key], depth + 1)) {
           valid = false; break;
         }
@@ -39,7 +40,9 @@ export function isWorkerJson(value: unknown): value is WorkerJson {
     ancestors.delete(item);
     return valid;
   }
-  return check(value, 0);
+  if (!check(value, 0)) return false;
+  try { return new TextEncoder().encode(JSON.stringify(value)).byteLength <= 256 * 1024; }
+  catch { return false; }
 }
 
 export interface WorkerRpc {
