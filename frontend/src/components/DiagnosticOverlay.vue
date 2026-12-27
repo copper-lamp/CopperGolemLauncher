@@ -362,8 +362,8 @@ function retry(): void {
   border: 1px solid var(--copper-border);
   border-radius: var(--copper-radius-sm);
   color: var(--copper-text-secondary);
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: var(--copper-font-size-xs);
+  font-family: var(--copper-font-mono);
+  font-size: var(--copper-type-code);
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;

@@ -28,7 +28,8 @@ static JOURNAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 pub(crate) struct NativeInstallReceipt {
     /// SHA-256 of the exact, private archive snapshot used for extraction.
     pub(crate) digest: String,
-    pub(crate) executable_sha256: String,
+    pub(crate) approval_id: String,
+    pub(crate) executable_sha256: Option<String>,
     /// Parsed from the very same module.json bytes whose SHA-256 was checked.
     pub(crate) manifest: ModuleManifest,
     pub(crate) pending_upgrade: bool,
@@ -36,6 +37,8 @@ pub(crate) struct NativeInstallReceipt {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NativeInstallView {
+    pub(crate) approved: bool,
+    pub(crate) worker: bool,
     pub(crate) digest: String,
     pub(crate) approval_id: String,
     pub(crate) version: String,
@@ -282,13 +285,17 @@ fn tree_hashes(dir: &Path) -> Result<BTreeMap<String, String>, KernelError> {
     Ok(files)
 }
 
+pub(crate) fn requires_receipt(manifest: &ModuleManifest) -> bool {
+    manifest.is_v5() || manifest.is_native()
+}
+
 fn validate_raw(dir: &Path, slot: &Slot) -> Result<ModuleManifest, KernelError> {
     let raw = read_bounded(&dir.join(package::MANIFEST_FILE), MAX_MANIFEST)?;
     if slot.files.get(package::MANIFEST_FILE) != Some(&hash_bytes(&raw)) {
         return Err(failure("module.json does not match the install receipt"));
     }
     let manifest = ModuleManifest::parse_and_validate(&raw)?;
-    if !manifest.is_native() || manifest.id != slot.id || manifest.version != slot.version {
+    if !requires_receipt(&manifest) || manifest.id != slot.id || manifest.version != slot.version {
         return Err(failure("module identity does not match the install receipt"));
     }
     Ok(manifest)
@@ -305,16 +312,23 @@ fn verify_slot(dir: &Path, slot: &Slot) -> Result<ModuleManifest, KernelError> {
     Ok(manifest)
 }
 
-fn pin_staging(dir: &Path, manifest: &ModuleManifest, digest: String, executable_pin: &str, source: Source) -> Result<Slot, KernelError> {
-    let backend = manifest.native_backend().ok_or_else(|| failure("missing v4 backend"))?;
-    let executable = backend.entrypoint().ok_or_else(|| failure("no native executable for the current platform"))?;
-    pin_staging_entry(dir, manifest, digest, executable, executable_pin, source)
+fn pin_staging(dir: &Path, manifest: &ModuleManifest, digest: String, executable_pin: Option<&str>, source: Source) -> Result<Slot, KernelError> {
+    let executable = match manifest.native_backend() {
+        Some(backend) => Some((
+            backend.entrypoint().ok_or_else(|| failure("no native executable for the current platform"))?,
+            executable_pin.ok_or_else(|| failure("archive validation did not pin the executable"))?,
+        )),
+        None if manifest.is_v5() && executable_pin.is_none() => None,
+        None => return Err(failure("invalid backend for managed package")),
+    };
+    pin_staging_payload(dir, manifest, digest, executable, source)
 }
 
-fn pin_staging_entry(dir: &Path, manifest: &ModuleManifest, digest: String, executable: &str, executable_pin: &str, source: Source) -> Result<Slot, KernelError> {
-    let backend = manifest.native_backend().ok_or_else(|| failure("missing v4 backend"))?;
-    let mut capabilities = backend.capabilities.clone();
+fn pin_staging_payload(dir: &Path, manifest: &ModuleManifest, digest: String, executable: Option<(&str, &str)>, source: Source) -> Result<Slot, KernelError> {
+    let mut capabilities = manifest.native_backend().map(|backend| backend.capabilities.clone()).unwrap_or_default();
+    capabilities.extend(manifest.worker_capabilities.iter().cloned());
     capabilities.sort_unstable();
+    capabilities.dedup();
     let files = tree_hashes(dir)?;
     // The strict v4 archive verifier checks the PE and frontend entry. Check
     // complete coverage against the exact tree being pinned as a final guard.
@@ -331,7 +345,7 @@ fn pin_staging_entry(dir: &Path, manifest: &ModuleManifest, digest: String, exec
     }
     let sums_hash = hash_bytes(&sums);
     if files.get(package::CHECKSUM_FILE) != Some(&sums_hash) || covered.len() + 1 != files.len()
-        || !files.get(executable).is_some_and(|actual| actual == executable_pin)
+        || executable.is_some_and(|(path, pin)| !files.get(path).is_some_and(|actual| actual == pin))
         || !files.contains_key(package::MANIFEST_FILE)
     {
         return Err(failure("checksum list must cover every payload file"));
@@ -469,7 +483,7 @@ pub(crate) fn is_native_target_at(data: &Path, modules: &Path, id: &str) -> Resu
         Ok(raw) => raw,
         Err(_) => return Ok(false),
     };
-    Ok(ModuleManifest::parse(&raw).is_ok_and(|m| m.is_native()))
+    Ok(ModuleManifest::parse(&raw).is_ok_and(|m| requires_receipt(&m)))
 }
 
 /// Refuse to re-enable, replace or remove a module whose backend already ran
@@ -495,21 +509,131 @@ pub(crate) fn reject_loaded_backend(
 pub(crate) fn install_view(kernel: &KernelContext, id: &str) -> Option<NativeInstallView> {
     let paths = Paths::new(kernel, id, false).ok()??;
     let State::Ready { active, .. } = paths.read().ok()?? else { return None };
-    if active.id != id || validate_raw(&paths.target, &active).is_err() { return None; }
+    if active.id != id { return None; }
+    let manifest = validate_raw(&paths.target, &active).ok()?;
     Some(NativeInstallView {
+        approved: active.enabled, worker: manifest.is_v5(),
         digest: active.digest, approval_id: active.approval_id, version: active.version,
         source: match active.source { Source::Local => "local".into(), Source::Registry { repository } => repository },
         capabilities: active.capabilities,
     })
 }
 
+/// First locate an approved generation by an unforgeable host-issued ID.
+/// During candidate readiness the older approved generation remains addressable.
+fn approved_v5_slot(paths: &Paths, state: State, id: &str, approval_id: Option<&str>) -> Option<(PathBuf, Slot)> {
+    let State::Ready { active, previous } = state else { return None };
+    let matches = |slot: &Slot| slot.id == id && slot.enabled
+        && approval_id.is_none_or(|approval| slot.approval_id == approval);
+    if matches(&active) {
+        return Some((paths.target.clone(), active));
+    }
+    let previous = previous?.native?;
+    matches(&previous).then(|| (paths.previous(), previous))
+}
+
+pub(crate) fn is_current_approved(kernel: &KernelContext, id: &str) -> Result<bool, KernelError> {
+    let _guard = JOURNAL.lock();
+    let Some(paths) = Paths::new(kernel, id, false)? else { return Ok(false) };
+    let Some(State::Ready { active, .. }) = paths.read()? else { return Ok(false) };
+    Ok(active.id == id && active.enabled && kernel.settings().get_or(&enabled_key(id), false))
+}
+
+pub(crate) fn v5_frontend_manifest(kernel: &KernelContext, id: &str) -> Option<(ModuleManifest, String)> {
+    let _guard = JOURNAL.lock();
+    if !kernel.settings().get_or(&enabled_key(id), false) { return None; }
+    let paths = Paths::new(kernel, id, false).ok()??;
+    let (dir, slot) = approved_v5_slot(&paths, paths.read().ok()??, id, None)?;
+    if !ensure_plain_dir(&dir, false).ok()? { return None; }
+    let manifest = validate_raw(&dir, &slot).ok()?;
+    (manifest.is_v5() && manifest.supports_current_platform() && manifest.accepts_launcher(env!("CARGO_PKG_VERSION")))
+        .then_some((manifest, slot.approval_id))
+}
+
+/// Resolve only the selected, approved slot. A newly installed but unapproved
+/// replacement must not prevent a cold start of its approved predecessor.
+// Used by both frontend preparation and lazy backend startup.
+pub(crate) fn prepare_worker_slot(kernel: &KernelContext, id: &str, approval: &str) -> Result<(PathBuf, NativeInstallReceipt), KernelError> {
+    let _guard = JOURNAL.lock();
+    let paths = Paths::new(kernel, id, false)?.ok_or_else(|| failure("missing installation"))?;
+    let state = paths.read()?.ok_or_else(|| failure("missing receipt"))?;
+    let pending = matches!(&state, State::Ready { active, previous: Some(_) } if active.approval_id == approval);
+    let (dir, slot) = approved_v5_slot(&paths, state, id, None).ok_or_else(|| failure("no approved worker"))?;
+    if slot.approval_id != approval || !kernel.settings().get_or(&enabled_key(id), false) || !ensure_plain_dir(&dir, false)? {
+        return Err(failure("inactive worker installation"));
+    }
+    let manifest = verify_slot(&dir, &slot)?;
+    if manifest.worker_capabilities.iter().any(|cap| !slot.capabilities.contains(cap)) {
+        return Err(failure("Worker capabilities were not included in the approved receipt; reinstall required"));
+    }
+    manifest.validate_frontend_files(&dir)?;
+    if !manifest.is_v5() { return Err(failure("not a Worker installation")); }
+    super::modules::validate_host_schema(&manifest)?;
+    let executable_sha256 = manifest.native_backend().map(|b| {
+        let path = b.entrypoint().ok_or_else(|| failure("missing WASM entrypoint"))?;
+        slot.files.get(path).cloned().ok_or_else(|| failure("unpinned WASM entrypoint"))
+    }).transpose()?;
+    Ok((dir, NativeInstallReceipt { digest: slot.digest, approval_id: slot.approval_id,
+        manifest, executable_sha256, pending_upgrade: pending }))
+}
+
+/// Read an asset from the exact approved generation and verify the bytes against
+/// the host-owned digest before they are served. The journal serializes renames.
+pub(crate) fn resolve_frontend_generation(kernel: &KernelContext, id: &str, approval_id: &str, relative: &Path) -> Result<Vec<u8>, KernelError> {
+    let _guard = JOURNAL.lock();
+    if !kernel.settings().get_or(&enabled_key(id), false) { return Err(failure("module is disabled")); }
+    let paths = Paths::new(kernel, id, false)?.ok_or_else(|| failure("missing install receipt"))?;
+    let state = paths.read()?.ok_or_else(|| failure("missing install receipt"))?;
+    let (dir, slot) = approved_v5_slot(&paths, state, id, Some(approval_id)).ok_or_else(|| failure("unknown or inactive frontend generation"))?;
+    read_frontend_slot(&dir, &slot, relative)
+}
+
+fn read_frontend_slot(dir: &Path, slot: &Slot, relative: &Path) -> Result<Vec<u8>, KernelError> {
+    use std::path::Component;
+    if !ensure_plain_dir(dir, false)? || !validate_raw(dir, slot)?.is_v5() {
+        return Err(failure("not a v5 module slot"));
+    }
+    let mut path = dir.join("frontend");
+    if !ensure_plain_dir(&path, false)? { return Err(failure("missing frontend directory")); }
+    let mut receipt_path = String::from("frontend");
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(component) = component else { return Err(failure("invalid frontend path")) };
+        let component = component.to_str().filter(|name| !name.contains(['\\', ':']))
+            .ok_or_else(|| failure("invalid frontend path"))?;
+        path.push(component);
+        receipt_path.push('/');
+        receipt_path.push_str(component);
+        if components.peek().is_some() && !ensure_plain_dir(&path, false)? {
+            return Err(failure("missing frontend directory"));
+        }
+    }
+    let expected = slot.files.get(&receipt_path).ok_or_else(|| failure("frontend asset is not declared in the receipt"))?;
+    let limit = match relative.extension().and_then(|s| s.to_str()) {
+        Some("html") => 4 * 1024 * 1024,
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif") => 16 * 1024 * 1024,
+        _ => MAX_FILE,
+    };
+    let bytes = read_bounded(&path, limit)?;
+    if &hash_bytes(&bytes) != expected { return Err(failure("frontend asset does not match the receipt")); }
+    Ok(bytes)
+}
+
 /// Re-check the canonical install slot, all payload bytes, and user consent.
 /// The caller uses this manifest and digest, not the prior filesystem read.
 pub(crate) fn prepare_load(kernel: &KernelContext, id: &str, dir: &Path, manifest: &ModuleManifest) -> Result<NativeInstallReceipt, KernelError> {
+    prepare_load_generation(kernel, id, dir, manifest, None)
+}
+
+/// The frontend handshake passes the host-issued candidate ID to disambiguate
+/// separate installs of identical module bytes. Only the current slot can start.
+pub(crate) fn prepare_load_generation(kernel: &KernelContext, id: &str, dir: &Path, manifest: &ModuleManifest, approval_id: Option<&str>) -> Result<NativeInstallReceipt, KernelError> {
+    super::modules::validate_host_schema(manifest)?;
     let _guard = JOURNAL.lock();
     let paths = Paths::new(kernel, id, false)?.ok_or_else(|| failure("missing install receipt"))?;
     let Some(State::Ready { active, previous }) = paths.read()? else { return Err(failure("install receipt is missing or transition is incomplete")); };
-    if active.id != id || !manifest.is_native() || !ensure_plain_dir(&paths.target, false)? || !ensure_plain_dir(dir, false)?
+    if active.id != id || approval_id.is_some_and(|approval| approval != active.approval_id)
+        || !requires_receipt(manifest) || !ensure_plain_dir(&paths.target, false)? || !ensure_plain_dir(dir, false)?
         || fs::canonicalize(dir)? != fs::canonicalize(kernel.paths().modules_dir())?.join(id)
         || fs::canonicalize(dir)? != fs::canonicalize(&paths.target)?
     {
@@ -520,10 +644,13 @@ pub(crate) fn prepare_load(kernel: &KernelContext, id: &str, dir: &Path, manifes
     }
     let verified = verify_slot(dir, &active)?;
     if &verified != manifest { return Err(failure("module.json changed during load")); }
-    let backend = verified.native_backend().ok_or_else(|| failure("missing v4 backend"))?;
-    let executable = backend.entrypoint().ok_or_else(|| failure("no native executable for the current platform"))?;
-    let executable_sha256 = active.files.get(executable).cloned().ok_or_else(|| failure("receipt does not pin the backend executable"))?;
-    Ok(NativeInstallReceipt { digest: active.digest, executable_sha256, manifest: verified, pending_upgrade: previous.is_some() })
+    let executable_sha256 = if let Some(backend) = verified.native_backend() {
+        let executable = backend.entrypoint().ok_or_else(|| failure("no native executable for the current platform"))?;
+        Some(active.files.get(executable).cloned().ok_or_else(|| failure("receipt does not pin the backend executable"))?)
+    } else {
+        None
+    };
+    Ok(NativeInstallReceipt { digest: active.digest, approval_id: active.approval_id, executable_sha256, manifest: verified, pending_upgrade: previous.is_some() })
 }
 
 /// Close the activation gate before waiting on the process supervisor.
@@ -546,7 +673,8 @@ pub(crate) fn set_enabled(kernel: &KernelContext, id: &str, enabled: bool, diges
         if digest != Some(active.digest.as_str()) || approval_id != Some(active.approval_id.as_str()) {
             return Err(failure("review and approve the currently installed native package in module settings"));
         }
-        verify_slot(&paths.target, &active)?;
+        let manifest = verify_slot(&paths.target, &active)?;
+        super::modules::validate_host_schema(&manifest)?;
         // Setting true first leaves the old, unapproved receipt fail-closed if the write fails.
         kernel.settings().set(&enabled_key(id), &true)?;
         active.enabled = true;
@@ -563,7 +691,8 @@ pub(crate) fn set_enabled(kernel: &KernelContext, id: &str, enabled: bool, diges
 pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleManifest, digest: String, executable_pin: Option<&str>, source: Source, retire: Option<&dyn Fn(&str) -> Result<(), KernelError>>) -> Result<(), KernelError> {
     let guard = JOURNAL.lock();
     let id = &manifest.id;
-    let slot = pin_staging(staging, manifest, digest, executable_pin.ok_or_else(|| failure("archive validation did not pin the executable"))?, source)?;
+    super::modules::validate_host_schema(manifest)?;
+    let slot = pin_staging(staging, manifest, digest, executable_pin, source)?;
     let paths = Paths::new(kernel, id, true)?.ok_or_else(|| failure("could not create the install journal"))?;
     recover_one(kernel, &paths, id, false)?;
     let previous = if ensure_plain_dir(&paths.target, false)? {
@@ -571,12 +700,12 @@ pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleM
         let old = ModuleManifest::parse(&raw)?;
         if old.id != *id { return Err(failure("previous install has a different module ID")); }
         let native = match paths.read()? {
-            Some(State::Ready { active, previous: None }) if old.is_native() => {
+            Some(State::Ready { active, previous: None }) if requires_receipt(&old) => {
                 verify_slot(&paths.target, &active)?;
                 Some(active)
             }
             Some(State::Ready { previous: Some(_), .. }) => return Err(failure("finish activation of the pending upgrade before replacing it")),
-            None if !old.is_native() => None,
+            None if !requires_receipt(&old) => None,
             _ => return Err(failure("cannot replace an install with an invalid or missing receipt; uninstall it first")),
         };
         Some(Previous {
@@ -593,21 +722,26 @@ pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleM
         let _ = recover_one(kernel, &paths, id, false);
         return Err(error);
     }
-    if let Err(error) = kernel.settings().set(&enabled_key(id), &false) {
-        let _ = recover_one(kernel, &paths, id, false);
-        return Err(error);
-    }
-    // Transition receipts are not loadable; release the journal while the
-    // supervisor reaps so an in-flight handshake can observe that transition.
-    drop(guard);
-    let retirement = retire.map_or(Ok(()), |retire| retire(id));
-    let _guard = JOURNAL.lock();
-    if let Err(error) = retirement {
-        if let Err(restore_error) = recover_one(kernel, &paths, id, false) {
-            return Err(failure(format!("could not retire previous backend: {error}; recovery is pending: {restore_error}")));
+    let _guard = if manifest.is_v5() {
+        // A pending v5 install is unapproved. Keep the active generation and
+        // its settings intact while holding the journal across publication.
+        guard
+    } else {
+        if let Err(error) = kernel.settings().set(&enabled_key(id), &false) {
+            let _ = recover_one(kernel, &paths, id, false);
+            return Err(error);
         }
-        return Err(error);
-    }
+        drop(guard);
+        let retirement = retire.map_or(Ok(()), |retire| retire(id));
+        let guard = JOURNAL.lock();
+        if let Err(error) = retirement {
+            if let Err(restore_error) = recover_one(kernel, &paths, id, false) {
+                return Err(failure(format!("could not retire previous backend: {error}; recovery is pending: {restore_error}")));
+            }
+            return Err(error);
+        }
+        guard
+    };
     let publish = (|| {
         if previous.is_some() { paths.move_slot(&paths.target, &paths.previous())?; }
         paths.move_slot(&paths.staged(), &paths.target)?;
@@ -625,13 +759,20 @@ pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleM
 /// Call after reaping a failed candidate process, with the digest captured by
 /// prepare_load. A rollback changes the disk slot; re-registration needs restart.
 pub(crate) fn finish_activation(kernel: &KernelContext, id: &str, digest: &str, succeeded: bool) -> Result<(), KernelError> {
+    finish_activation_generation(kernel, id, digest, None, succeeded)
+}
+
+pub(crate) fn finish_activation_generation(kernel: &KernelContext, id: &str, digest: &str, approval_id: Option<&str>, succeeded: bool) -> Result<(), KernelError> {
     let _guard = JOURNAL.lock();
     let Some(paths) = Paths::new(kernel, id, false)? else { return Err(failure("activation no longer owns an installed slot")); };
     let Some(State::Ready { mut active, previous }) = paths.read()? else { return Err(failure("activation no longer owns a ready installed slot")); };
-    if active.id != id || active.digest != digest { return Err(failure("stale activation result")); }
+    if active.id != id || active.digest != digest || approval_id.is_some_and(|approval| approval != active.approval_id) {
+        return Err(failure("stale activation result"));
+    }
     if !active.enabled || !kernel.settings().get_or(&enabled_key(id), false) {
         return Err(failure("activation approval was revoked"));
     }
+    let is_v5 = validate_raw(&paths.target, &active)?.is_v5();
     if succeeded {
         if previous.is_some() {
             paths.write(&State::Ready { active, previous: None })?;
@@ -642,13 +783,15 @@ pub(crate) fn finish_activation(kernel: &KernelContext, id: &str, digest: &str, 
         restore(kernel, &paths, id, previous)?;
         // The in-memory module still points at the rejected manifest. Leave it
         // inactive and let the normal boot path register the restored version.
-        kernel.modules().mark_native_stopped(id);
-        if let Err(error) = kernel.modules().unregister(id) {
-            log::warn!("[native-install] could not unregister rejected upgrade {id}: {error}");
+        if !is_v5 {
+            kernel.modules().mark_native_stopped(id);
+            if let Err(error) = kernel.modules().unregister(id) {
+                log::warn!("[native-install] could not unregister rejected upgrade {id}: {error}");
+            }
+            kernel.modules().mark_failed(id, "Native upgrade failed; the previous version was restored. Restart to load it.".into());
         }
-        kernel.modules().mark_failed(id, "Native upgrade failed; the previous version was restored. Restart to load it.".into());
         kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
-        log::warn!("[native-install] restored the previous version of {id}; restart to load it");
+        log::warn!("[native-install] restored the previous version of {id}");
     } else {
         kernel.settings().set(&enabled_key(id), &false)?;
         active.enabled = false;
@@ -685,8 +828,52 @@ mod tests {
             sums.push_str(&format!("{}  {file}\n", hash_bytes(contents)));
         }
         fs::write(root.join(package::CHECKSUM_FILE), sums).unwrap();
-        let slot = pin_staging_entry(root, &manifest, hash_bytes(b"fixture archive"), executable, &hash_bytes(bytes), Source::Local).unwrap();
+        let slot = pin_staging_payload(root, &manifest, hash_bytes(b"fixture archive"), Some((executable, &hash_bytes(bytes))), Source::Local).unwrap();
         (manifest, slot)
+    }
+
+    fn stage_frontend(root: &Path, payload: &[u8]) -> Slot {
+        let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap();
+        let mut example = schema["examples"][1].clone();
+        example["schema_version"] = serde_json::json!("5");
+        example["platforms"] = serde_json::json!(["android-arm64"]);
+        example["api_version"] = serde_json::json!(2);
+        example["frontend"]["sdk_version"] = serde_json::json!(2);
+        let raw = serde_json::to_vec(&example).unwrap();
+        let manifest = ModuleManifest::parse_and_validate(&raw).unwrap();
+        let frontend_path = format!("frontend/{}", manifest.frontend.register);
+        let mut sums = String::new();
+        for (file, bytes) in [(package::MANIFEST_FILE, raw.as_slice()), (frontend_path.as_str(), payload)] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+            sums.push_str(&format!("{}  {file}\n", hash_bytes(bytes)));
+        }
+        fs::write(root.join(package::CHECKSUM_FILE), sums).unwrap();
+        pin_staging_payload(root, &manifest, hash_bytes(payload), None, Source::Local).unwrap()
+    }
+
+    #[test]
+    fn android_v5_frontend_receipt_preserves_approved_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths { target: root.path().join("target"), host: root.path().join("host") };
+        let mut old = stage_frontend(&paths.previous(), b"previous");
+        old.enabled = true;
+        let mut active = stage_frontend(&paths.target, b"candidate");
+        let previous = Previous { native: Some(old.clone()), manifest_sha256: old.files[package::MANIFEST_FILE].clone(), enabled: true };
+        let state = || State::Ready { active: active.clone(), previous: Some(previous.clone()) };
+        let (previous_dir, previous_slot) = approved_v5_slot(&paths, state(), &old.id, None).unwrap();
+        assert_eq!(previous_slot.approval_id, old.approval_id);
+        assert!(approved_v5_slot(&paths, state(), &old.id, Some(&active.approval_id)).is_none());
+        let entry = validate_raw(&previous_dir, &previous_slot).unwrap().frontend.register;
+        assert_eq!(read_frontend_slot(&previous_dir, &previous_slot, Path::new(&entry)).unwrap(), b"previous");
+        assert!(read_frontend_slot(&previous_dir, &previous_slot, Path::new("../module.json")).is_err());
+        fs::write(previous_dir.join("frontend").join(entry), b"modified").unwrap();
+        assert!(read_frontend_slot(&previous_dir, &previous_slot, Path::new("register.js")).is_err());
+        active.enabled = true;
+        let active_id = active.approval_id.clone();
+        let new_state = State::Ready { active, previous: Some(previous) };
+        assert_eq!(approved_v5_slot(&paths, new_state, &old.id, None).unwrap().1.approval_id, active_id);
     }
 
     #[test]

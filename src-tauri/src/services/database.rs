@@ -218,4 +218,9 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
               CREATE INDEX idx_download_task_extension_owner
                 ON core_download_task(extension_owner, id) WHERE extension_owner IS NOT NULL;",
     },
+    Migration {
+        version: 7,
+        name: "core_account_reauthentication",
+        sql: "ALTER TABLE core_account ADD COLUMN needs_login INTEGER NOT NULL DEFAULT 0;",
+    },
 ];

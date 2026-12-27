@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="copper_microphone_consent">麦克风访问</string>
+    <string name="copper_system_consent_request">扩展 %1$s 正在申请这项 Android 能力。是否继续打开系统授权？</string>
+    <string name="copper_voice_start">扩展 %1$s 请求开启语音。麦克风音频将发送到 %2$s 的房间 %3$s。%4$s</string>
+    <string name="copper_voice_shared">允许当前游戏控制语音。</string>
+    <string name="copper_voice_private">不向游戏开放语音控制。</string>
+    <string name="copper_voice_retry">未能开启语音。如系统要求授权，请授权后重试。</string>
+</resources>

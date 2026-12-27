@@ -21,6 +21,7 @@ use crate::registry::native_backend::NativeError;
 pub(crate) const FILESYSTEM_SELECT: &str = "filesystem:select";
 pub(crate) const BROWSER_OPEN: &str = "browser:open";
 pub(crate) const CREDENTIALS_MANAGE: &str = "credentials:manage";
+pub(crate) use copper_native_module_protocol::android_sessions::{MICROPHONE_CAPABILITY as ANDROID_MICROPHONE, VPN_CAPABILITY as ANDROID_VPN};
 const ONCE_TTL: Duration = Duration::from_secs(5 * 60);
 const WORKSPACE_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_ONCE_PER_OWNER: usize = 64;
@@ -117,6 +118,49 @@ impl NativeGrants {
 
     pub(crate) fn invalidate_owner(&self, module_id: &str) {
         self.active.lock().retain(|_, grant| grant.owner != module_id);
+    }
+
+    /// Called only when the registry publishes a generation, under its lifecycle lock.
+    pub(crate) fn enable_android_generation(&self, module_id: &str, generation: &str) -> Result<(), NativeError> {
+        #[cfg(target_os = "android")]
+        if !crate::platform::android::enable_system_generation(module_id, generation) {
+            return Err(NativeError::new("android_generation_conflict", "Another Android resource owner is still published"));
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (module_id, generation);
+        Ok(())
+    }
+
+    /// Closes the generation gate immediately; Android main-looper cleanup is queued.
+    pub(crate) fn invalidate_android_generation(&self, module_id: &str, generation: &str) {
+        #[cfg(target_os = "android")]
+        crate::platform::android::invalidate_system_generation(module_id, generation);
+        #[cfg(not(target_os = "android"))]
+        let _ = (module_id, generation);
+    }
+
+    /// Report actual resource release (not merely dispatch of the stop request).
+    /// Never call under registry locks. Timeout does not reopen the gate.
+    pub(crate) async fn await_android_generation_reclaimed(&self, module_id: &str, generation: &str) -> Result<(), NativeError> {
+        #[cfg(target_os = "android")]
+        {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let module_id = module_id.to_owned();
+                let generation = generation.to_owned();
+                loop {
+                    let (owner, generation) = (module_id.clone(), generation.clone());
+                    let released = tokio::task::spawn_blocking(move ||
+                        crate::platform::android::system_generation_reclaimed(&owner, &generation))
+                        .await.map_err(|_| worker_error())?
+                        .map_err(|e| NativeError::new("android_reclaim_failed", e))?;
+                    if released { return Ok::<(), NativeError>(()); }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+            }).await.map_err(|_| NativeError::new("android_reclaim_timeout", "Android resource release was not confirmed"))??;
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (module_id, generation);
+        Ok(())
     }
 
     fn connection(&self) -> Result<Connection, NativeError> {
@@ -283,7 +327,102 @@ impl NativeGrants {
         method: &str,
         params: Value,
     ) -> Result<Value, NativeError> {
+        self.dispatch_host_request_inner(module_id, None, capabilities, method, params).await
+    }
+
+    pub(crate) async fn dispatch_host_request_for_generation(
+        &self,
+        module_id: &str,
+        generation: &str,
+        capabilities: &[String],
+        method: &str,
+        params: Value,
+    ) -> Result<Value, NativeError> {
+        if matches!(method, "permissions.status" | "permissions.request") {
+            let name = params.get("capability").and_then(Value::as_str).ok_or_else(invalid_args)?;
+            if params.as_object().is_none_or(|o| o.len() != 1) { return Err(invalid_args()); }
+            let prompt = method == "permissions.request";
+            let target = match (name, prompt) {
+                (ANDROID_VPN, false) => "android.vpn.status",
+                (ANDROID_VPN, true) => "android.vpn.request",
+                (ANDROID_MICROPHONE, false) => "android.microphone.status",
+                (ANDROID_MICROPHONE, true) => "android.microphone.request",
+                _ => return Err(invalid_args()),
+            };
+            if !cfg!(target_os = "android") { return Ok(json!({"state":"unsupported"})); }
+            if !capabilities.iter().any(|c| c == name) { return Ok(json!({"state":"denied"})); }
+            return self.dispatch_host_request_inner(module_id, Some(generation), capabilities, target, json!({})).await;
+        }
+        self.dispatch_host_request_inner(module_id, Some(generation), capabilities, method, params).await
+    }
+
+    async fn dispatch_host_request_inner(
+        &self,
+        module_id: &str,
+        _generation: Option<&str>,
+        capabilities: &[String],
+        method: &str,
+        params: Value,
+    ) -> Result<Value, NativeError> {
         match method {
+            "android.vpn.status" | "android.vpn.request" | "android.microphone.status" | "android.microphone.request" => {
+                let capability = if method.starts_with("android.vpn.") { ANDROID_VPN } else { ANDROID_MICROPHONE };
+                require_capability(capabilities, capability)?;
+                if !params.is_null() && params.as_object().is_none_or(|p| !p.is_empty()) {
+                    return Err(invalid_args());
+                }
+                #[cfg(target_os = "android")]
+                {
+                    let kind = if capability == ANDROID_VPN { "vpn" } else { "microphone" };
+                    let prompt = method.ends_with(".request");
+                    let owner = module_id.to_owned();
+                    let generation = active_android_generation(module_id, _generation)?.to_owned();
+                    let state = tokio::task::spawn_blocking(move || crate::platform::android::system_consent(kind, &owner, &generation, prompt))
+                        .await.map_err(|_| worker_error())?
+                        .map_err(|e| NativeError::new("android_consent_unavailable", e))?;
+                    Ok(json!({ "state": match state { 0 => "granted", 1 => "pending", _ => "not_granted" } }))
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(NativeError::new("unsupported_platform", "Android system consent is unavailable on this platform"))
+            }
+            copper_native_module_protocol::android_sessions::VPN_START
+            | "android.vpn.session.exchange"
+            | copper_native_module_protocol::android_sessions::VPN_STATUS
+            | copper_native_module_protocol::android_sessions::VPN_STOP
+            | copper_native_module_protocol::android_sessions::VOICE_START
+            | copper_native_module_protocol::android_sessions::VOICE_STATUS
+            | copper_native_module_protocol::android_sessions::VOICE_STOP
+            | copper_native_module_protocol::android_sessions::VOICE_MUTE => {
+                let capability = if method.starts_with("android.vpn.") { ANDROID_VPN } else { ANDROID_MICROPHONE };
+                require_capability(capabilities, capability)?;
+                #[cfg(target_os = "android")]
+                {
+                    let owner = module_id.to_owned();
+                    let method = method.to_owned();
+                    let generation = active_android_generation(module_id, _generation)?.to_owned();
+                    let stop_vpn = method == copper_native_module_protocol::android_sessions::VPN_STOP;
+                    let mut result = tokio::task::spawn_blocking({
+                        let owner = owner.clone(); let generation = generation.clone();
+                        move || crate::platform::android::system_session(&method, &owner, &generation, params)
+                    }).await.map_err(|_| worker_error())?.map_err(|e| NativeError::new("android_session_failed", e))?;
+                    if stop_vpn {
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                        while result["state"] == "stopping" {
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(NativeError::new("vpn_stop_timeout", "VPN shutdown not confirmed"));
+                            }
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            let (owner, generation) = (owner.clone(), generation.clone());
+                            result = tokio::task::spawn_blocking(move || crate::platform::android::system_session(
+                                copper_native_module_protocol::android_sessions::VPN_STATUS, &owner, &generation, json!({})))
+                                .await.map_err(|_| worker_error())?.map_err(|e| NativeError::new("android_session_failed", e))?;
+                        }
+                    }
+                    Ok(result)
+                }
+                #[cfg(not(target_os = "android"))]
+                Err(NativeError::new("unsupported_platform", "Android sessions are unavailable on this platform"))
+            }
             "filesystem.resolve" => {
                 require_capability(capabilities, FILESYSTEM_SELECT)?;
                 let args: ResolveArgs = serde_json::from_value(params).map_err(|_| invalid_args())?;
@@ -434,6 +573,12 @@ struct InjectRegisterArgs {
     sha256: String,
     #[serde(default)]
     mod_version: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+fn active_android_generation<'a>(owner: &str, generation: Option<&'a str>) -> Result<&'a str, NativeError> {
+    generation.filter(|generation| crate::platform::android::system_generation_active(owner, generation))
+        .ok_or_else(|| NativeError::new("android_generation_inactive", "The Android resource owner is no longer published"))
 }
 
 pub(crate) fn require_capability(capabilities: &[String], capability: &str) -> Result<(), NativeError> {

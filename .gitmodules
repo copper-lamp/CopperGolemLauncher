@@ -1,3 +1,7 @@
 [submodule "native/preloader-android"]
 	path = native/preloader-android
 	url = https://github.com/LiteLDev/preloader-android
+[submodule "libs/bloader"]
+	path = native/bloader
+	url = https://github.com/copper-lamp/BLoader.git
+	branch = Servant

@@ -53,8 +53,8 @@ const targetDir = process.env.CARGO_TARGET_DIR
   : join(root, "target");
 const destDir = join(root, "src-tauri", "binaries");
 mkdirSync(destDir, { recursive: true });
-function stage(name) {
-  const source = join(targetDir, profile, `${name}${exe}`);
+function stage(name, outputDir = targetDir) {
+  const source = join(outputDir, profile, `${name}${exe}`);
   if (!existsSync(source)) throw new Error(`构建完成但找不到产物：${source}`);
   const dest = join(destDir, `${name}-${triple}${exe}`);
   copyFileSync(source, dest);
@@ -62,7 +62,10 @@ function stage(name) {
 }
 stage("copper-module-helper");
 if (!debug) {
-  run("cargo", ["build", "--locked", "-p", "cglctl", "--release"]);
-  run(join(targetDir, "release", `cglctl${exe}`), ["schema", "--json"]);
-  stage("cglctl");
+  // Cargo 的 build/cglctl 目录与 tauri-build 2.6.3 复制的 Linux 同名程序冲突。
+  // 隔离 CLI 的编译目录，保留安装包中的 cglctl / cglctl.exe 名称。
+  const cliTarget = join(targetDir, "sidecars", "cglctl");
+  run("cargo", ["build", "--locked", "-p", "cglctl", "--release", "--target-dir", cliTarget]);
+  run(join(cliTarget, profile, `cglctl${exe}`), ["schema", "--json"]);
+  stage("cglctl", cliTarget);
 }

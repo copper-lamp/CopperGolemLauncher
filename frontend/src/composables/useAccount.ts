@@ -39,6 +39,7 @@ export type LoginPhase = "idle" | "choose" | "device" | "web" | "done" | "failed
 const loginPhase = ref<LoginPhase>("idle");
 /** 设备码登录阶段；`idle` 表示当前没有设备码流程。 */
 const loginState = ref<LoginState | "idle">("idle");
+const loginAccountId = ref<string | null>(null);
 /** 登录失败/取消时后端给出的原因（仅用于日志与兜底展示）。 */
 const loginReason = ref<string | null>(null);
 /** 面向界面的错误码；优先于 reason 展示。 */
@@ -118,7 +119,8 @@ export async function initAccount(): Promise<void> {
       profileMismatch.value = payload;
       showToast(t("account.profile_mismatch_toast"), "error", 8000);
     }),
-    onAccountLoginState((state, reason, code) => {
+    onAccountLoginState((state, reason, code, accountId) => {
+      loginAccountId.value = accountId;
       loginState.value = state;
       loginReason.value = reason;
       loginErrorCode.value = code;
@@ -178,15 +180,16 @@ export function useAccount() {
   }
 
   /** 系统浏览器方式：先取设备码，用户点击后才打开浏览器。 */
-  async function startDeviceLogin() {
+  async function startDeviceLogin(accountId?: string) {
     if (loginWaiting.value) return;
     lastLoginMethod.value = "device";
+    deviceCode.value = null;
     loginPhase.value = "device";
     loginState.value = "waiting";
     loginReason.value = null;
     loginErrorCode.value = null;
     try {
-      const info = await accountBeginLogin();
+      const info = await accountBeginLogin(accountId);
       // 请求返回前用户已关闭弹层：撤销刚建立的流程，避免后台任务残留。
       if (loginPhase.value !== "device") {
         void cancelLogin();
@@ -288,6 +291,7 @@ async function beginWamSignIn() {
     loginWaiting.value = true;
     try {
       account.value = await accountWamSignIn();
+      await refreshAccounts();
       showToast(t("account.store_authorized"), "success");
     } catch (e) {
       showToast(String(e), "error");
@@ -333,6 +337,7 @@ async function beginWamSignIn() {
     loginWaiting: readonly(loginWaiting),
     loginPhase: readonly(loginPhase),
     loginState: readonly(loginState),
+    loginAccountId: readonly(loginAccountId),
     loginReason: readonly(loginReason),
     loginErrorCode: readonly(loginErrorCode),
     lastLoginMethod: readonly(lastLoginMethod),

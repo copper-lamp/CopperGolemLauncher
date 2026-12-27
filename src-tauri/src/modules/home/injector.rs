@@ -99,12 +99,19 @@ impl Drop for Suspended {
 
 /// 构造以 NUL 结尾的环境块。
 fn build_env_block(extra: &[(String, String)]) -> Vec<u16> {
+    build_env_block_mode(extra, false)
+}
+
+fn build_env_block_mode(extra: &[(String, String)], managed: bool) -> Vec<u16> {
     let mut entries: Vec<(String, String)> = std::env::vars().collect();
+    entries.retain(|(key, _)| !key.eq_ignore_ascii_case("COPPER_MANAGED_XUSER"));
     sanitize_dev_temp(&mut entries);
     for (key, value) in extra {
+        if key.eq_ignore_ascii_case("COPPER_MANAGED_XUSER") { continue; }
         entries.retain(|(existing, _)| !existing.eq_ignore_ascii_case(key));
         entries.push((key.clone(), value.clone()));
     }
+    if managed { entries.push(("COPPER_MANAGED_XUSER".into(), "1".into())); }
     let mut block: Vec<u16> = Vec::new();
     for (key, value) in entries {
         block.extend(key.encode_utf16());
@@ -466,7 +473,7 @@ fn create_process(
     Ok(info)
 }
 
-/// 以挂起方式启动游戏、注入 DLL 后恢复主线程，返回进程 id。
+/// 保留进程对象的独立句柄，监控与停止不需要按可复用的 PID 再次打开进程。
 pub fn launch_with_injection(
     exe: &Path,
     cwd: &Path,
@@ -474,7 +481,8 @@ pub fn launch_with_injection(
     env: &[(String, String)],
     dll: &Path,
     console: bool,
-) -> Result<u32, KernelError> {
+) -> Result<(u32, std::os::windows::io::OwnedHandle), KernelError> {
+    use std::os::windows::io::BorrowedHandle;
     let exe_wide = wide(&exe.to_string_lossy());
     let cwd_wide = wide(&cwd.to_string_lossy());
     let env_block = build_env_block(env);
@@ -498,8 +506,91 @@ pub fn launch_with_injection(
     if let Some((_,ready))=env.iter().find(|(key,_)|key=="COPPER_HOOK_READY_FILE") {
         wait_hook_ready(Path::new(ready),std::time::Duration::from_secs(15))?;
     }
+    // Suspended owns the original handle until this function returns.
+    let handle = unsafe { BorrowedHandle::borrow_raw(suspended.process.0 as _) }.try_clone_to_owned()?;
     suspended.resume();
-    Ok(pid)
+    Ok((pid, handle))
+}
+
+/// Only resume the exact child after the managed bridge confirms installation.
+#[cfg(target_arch = "x86_64")]
+pub fn launch_with_managed_injection(
+    exe: &Path, cwd: &Path, args: &[String], env: &[(String, String)],
+    dll: &Path, console: bool, payload: &[u8],
+) -> Result<(u32, std::os::windows::io::OwnedHandle), KernelError> {
+    use super::managed_transport::{self, Pipe};
+    use std::os::windows::io::{BorrowedHandle, FromRawHandle, OwnedHandle};
+    use std::time::{Duration, Instant};
+    let failed = |stage: &str| KernelError::Module(format!("managed XUser startup failed: {stage}")).with_code("game", "managed_bridge_failed");
+    managed_transport::validate_payload(payload)?;
+    if crate::pe::pe_machine(exe) != Some(0x8664) { return Err(failed("game must be x64")); }
+    let loader = managed_transport::deploy(dll)?;
+    let exe_wide = wide(&exe.to_string_lossy());
+    let cwd_wide = wide(&cwd.to_string_lossy());
+    let env_block = build_env_block_mode(env, true);
+    let mut command_line = build_command_line(&exe_wide, args);
+    let mut flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+    if console { flags |= CREATE_NEW_CONSOLE; }
+    let info = create_process(&exe_wide, &cwd_wide, &mut command_line, &env_block, flags)?;
+    let mut target = Suspended { process: info.hProcess, thread: info.hThread, resumed: false };
+    let pid = info.dwProcessId;
+    let pipe = Pipe::create(pid)?;
+    inject_into(&target, dll)?;
+    if let Some((_, ready)) = env.iter().find(|(key, _)| key == "COPPER_HOOK_READY_FILE") {
+        wait_hook_ready(Path::new(ready), Duration::from_secs(15))?;
+    }
+    inject_into(&target, &loader)?;
+    let entry = managed_initializer(pid, &loader)?;
+    let worker = unsafe { CreateRemoteThread(target.process, None, 0, Some(entry), None, 0, None) }
+        .map_err(|_| failed("create initializer thread"))?;
+    let _worker_owner = unsafe { OwnedHandle::from_raw_handle(worker.0) };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    pipe.send(payload, target.process, worker, deadline)?;
+    let remaining = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+    if unsafe { WaitForSingleObject(worker, remaining) } != WAIT_OBJECT_0 {
+        return Err(failed("initializer timeout"));
+    }
+    let mut result = 0;
+    if unsafe { GetExitCodeThread(worker, &mut result) }.is_err() || result != 1 {
+        return Err(failed("bridge initialization rejected"));
+    }
+    let handle = unsafe { BorrowedHandle::borrow_raw(target.process.0) }.try_clone_to_owned()?;
+    if unsafe { ResumeThread(target.thread) } != 1 { return Err(failed("resume primary thread")); }
+    target.resumed = true;
+    Ok((pid, handle))
+}
+
+/// A LoadLibraryW thread returns only a DWORD; resolve the real remote base
+/// via module snapshot and the export RVA from an inert local image mapping.
+#[cfg(target_arch = "x86_64")]
+fn managed_initializer(pid: u32, dll: &Path) -> Result<unsafe extern "system" fn(*mut c_void) -> u32, KernelError> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE};
+    use windows::Win32::System::LibraryLoader::{LoadLibraryExW, DONT_RESOLVE_DLL_REFERENCES};
+    use windows::Win32::Foundation::FreeLibrary;
+    let failed = || KernelError::Module("managed XUser initializer export unavailable".into()).with_code("game", "managed_bridge_failed");
+    unsafe {
+        let local = LoadLibraryExW(PCWSTR(wide(&dll.to_string_lossy()).as_ptr()), None, DONT_RESOLVE_DLL_REFERENCES).map_err(|_| failed())?;
+        let address = GetProcAddress(local, PCSTR(c"CopperManagedXUserInitialize".as_ptr().cast()));
+        let _ = FreeLibrary(local);
+        let rva = (address.ok_or_else(failed)? as usize).checked_sub(local.0 as usize).ok_or_else(failed)?;
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid).map_err(|_| failed())?;
+        let mut entry = MODULEENTRY32W { dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+        let mut found = None;
+        if Module32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry.szExePath.iter().position(|v| *v == 0).unwrap_or(entry.szExePath.len());
+                let path = Path::new(&String::from_utf16_lossy(&entry.szExePath[..end])).to_path_buf();
+                if path == dll || (std::fs::canonicalize(&path).ok().zip(std::fs::canonicalize(dll).ok()).is_some_and(|(a,b)| a == b)) {
+                    if rva < entry.modBaseSize as usize { found = Some(entry.modBaseAddr as usize + rva); }
+                    break;
+                }
+                if Module32NextW(snapshot, &mut entry).is_err() { break; }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        let address = found.ok_or_else(failed)?;
+        Ok(std::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void) -> u32>(address))
+    }
 }
 
 fn wait_hook_ready(path:&Path,timeout:std::time::Duration)->Result<(),KernelError>{

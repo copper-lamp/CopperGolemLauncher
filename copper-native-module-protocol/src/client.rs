@@ -6,11 +6,9 @@
 //! # let _ = request;
 //! ```
 //!
-//! Write the request with `crate::write_frame` on desktop, or pass a frame
-//! from `crate::encode_frame` to the Android host callback. Route the eventual
-//! `HostResponse` to `DESCRIBE_SDK.response(session, id, frame)`. Never wait
-//! for the response inside the Android callback. Release pending IDs on
-//! timeout, cancellation, and shutdown.
+//! In WASM, return requests from `wasm::Extension::on_message` and route the
+//! resulting `HostResponse` back through `Method::response`. Keep one sequence
+//! per instance. Drop pending IDs on cancellation or shutdown.
 use crate::{core_services as c, downloads as d, instance_source as i, providers as p, Outcome, WireMessage};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -59,6 +57,21 @@ impl<Q: Serialize, R: DeserializeOwned> Method<Q, R> {
         }
     }
 }
+
+use crate::android_sessions as android;
+
+pub const VPN_PERMISSION_STATUS: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::VPN_PERMISSION_STATUS);
+pub const VPN_PERMISSION_REQUEST: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::VPN_PERMISSION_REQUEST);
+pub const MICROPHONE_PERMISSION_STATUS: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::MICROPHONE_PERMISSION_STATUS);
+pub const MICROPHONE_PERMISSION_REQUEST: Method<c::PollEventsRequest, android::ConsentResponse> = Method::new(android::MICROPHONE_PERMISSION_REQUEST);
+
+pub const VPN_START: Method<android::VpnStartRequest, android::SessionResponse> = Method::new(android::VPN_START);
+pub const VPN_STATUS: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VPN_STATUS);
+pub const VPN_STOP: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VPN_STOP);
+pub const VOICE_START: Method<android::VoiceStartRequest, android::SessionResponse> = Method::new(android::VOICE_START);
+pub const VOICE_STATUS: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VOICE_STATUS);
+pub const VOICE_STOP: Method<c::PollEventsRequest, android::SessionResponse> = Method::new(android::VOICE_STOP);
+pub const VOICE_MUTE: Method<android::VoiceMuteRequest, android::SessionResponse> = Method::new(android::VOICE_MUTE);
 
 pub const DESCRIBE_SDK: Method<c::PollEventsRequest, c::SdkDescription> = Method::new(c::SDK_DESCRIBE);
 pub const POLL_EVENTS: Method<c::PollEventsRequest, c::PollEventsResponse> = Method::new(c::POLL_EVENTS);

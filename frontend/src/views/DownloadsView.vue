@@ -899,7 +899,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-/* 条目默认透明无边框；悬浮时才升为带阴影的卡片，避免长列表视觉噪音 */
+/* 平铺列表：仅在悬停或聚焦时高亮当前条目。 */
 .downloads__item {
   display: flex;
   align-items: center;
@@ -913,10 +913,10 @@ onBeforeUnmount(() => {
     box-shadow var(--copper-duration-fast) var(--copper-easing);
 }
 
-.downloads__item:hover {
-  background: var(--copper-surface);
-  box-shadow: var(--copper-shadow-card);
+@media (hover: hover) {
+  .downloads__item:hover { background-color: var(--copper-material-item-hover); }
 }
+.downloads__item:focus-within { background-color: var(--copper-material-item-hover); }
 
 /* 操作区默认隐藏，悬浮或键盘聚焦时才出现 */
 .downloads__item-actions {
@@ -930,6 +930,9 @@ onBeforeUnmount(() => {
 .downloads__item:hover .downloads__item-actions,
 .downloads__item:focus-within .downloads__item-actions {
   opacity: 1;
+}
+@media (hover: none) {
+  .downloads__item-actions { opacity: 1; }
 }
 
 .downloads__item-main {
@@ -946,7 +949,7 @@ onBeforeUnmount(() => {
 }
 
 .downloads__item-icon.is-downloading {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .downloads__item-icon.is-queued {
@@ -1049,10 +1052,13 @@ onBeforeUnmount(() => {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.downloads__action:hover:not(:disabled) {
-  background: var(--copper-hover);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .downloads__action:hover:not(:disabled) {
+    background-color: var(--copper-material-item-hover);
+    color: var(--copper-text);
+  }
 }
+.downloads__action:active:not(:disabled) { background-color: var(--copper-material-item-pressed); }
 
 .downloads__action:disabled {
   opacity: 0.35;
@@ -1061,12 +1067,12 @@ onBeforeUnmount(() => {
 
 /* 安装入口是主动作，与暂停 / 重试等次级操作区分开 */
 .downloads__action--accent {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .downloads__action--accent:hover {
   background: color-mix(in srgb, var(--copper-accent) 16%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 /* 带文字的操作按钮（清除记录）：icon 按钮的加宽形态 */
@@ -1093,7 +1099,9 @@ onBeforeUnmount(() => {
 
 .downloads__dialog-card {
   width: min(480px, calc(100vw - 48px));
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0;
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
@@ -1153,7 +1161,7 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: var(--copper-space-2);
   padding: var(--copper-space-3) var(--copper-space-4);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
 }
 
 /* 清除记录弹窗：警示腰带把「这会删东西」说在按钮之前 */

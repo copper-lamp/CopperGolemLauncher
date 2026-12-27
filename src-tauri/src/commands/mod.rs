@@ -32,6 +32,7 @@ pub mod settings;
 pub mod theme;
 pub mod tips;
 pub mod updater;
+pub(crate) mod wallpaper;
 
 use crate::error::CommandError;
 

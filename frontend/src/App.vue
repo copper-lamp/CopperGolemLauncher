@@ -32,6 +32,7 @@ import { useWindowMaximized } from "./composables/useWindowMaximized";
 import RouteTransition from "./components/RouteTransition.vue";
 import AndroidStorageRecovery from "./components/AndroidStorageRecovery.vue";
 
+const WallpaperLayer = defineAsyncComponent(() => import("./components/WallpaperLayer.vue"));
 const UpdateDialog = defineAsyncComponent(() => import("./components/update/UpdateDialog.vue"));
 const DiagnosticOverlay = defineAsyncComponent(() => import("./components/DiagnosticOverlay.vue"));
 
@@ -53,27 +54,16 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
   <AndroidStorageRecovery v-if="androidStorageStatus?.mode === 'recovery'" :error="androidStorageStatus.error" />
   <template v-else-if="isKernelReady">
 
-  <!-- 桌面 / 移动横屏：左导航 + 标题栏 + 内容区（同一套外壳） -->
-  <div v-if="!isMobile || isLandscape" class="app-shell" :class="{ 'app-shell--expanded-window': !isMobile && !isAndroid && (maximized || fullscreen), 'app-shell--fullscreen': !isMobile && !isAndroid && fullscreen }">
-    <SideNav :detailed="!isMobile && !isAndroid && (maximized || fullscreen)" :resizable="!isMobile && !isAndroid && (maximized || fullscreen)" />
+  <div class="app-shell" :class="{ 'app-shell--mobile': isMobile && !isLandscape, 'app-shell--expanded-window': !isMobile && !isAndroid && (maximized || fullscreen), 'app-shell--fullscreen': !isMobile && !isAndroid && fullscreen }">
+    <WallpaperLayer />
+    <SideNav v-if="!isMobile || isLandscape" :detailed="!isMobile && !isAndroid && (maximized || fullscreen)" :resizable="!isMobile && !isAndroid && (maximized || fullscreen)" />
     <div class="app-main">
-      <TitleBar :maximized="maximized" />
+      <TitleBar :maximized="isMobile && !isLandscape ? undefined : maximized" />
       <main class="app-content">
         <RouteTransition />
       </main>
     </div>
-    <ToastHost />
-  </div>
-
-  <!-- 移动竖屏：标题栏 + 内容区 + 底部标签栏 -->
-  <div v-else class="app-shell app-shell--mobile">
-    <div class="app-main">
-      <TitleBar />
-      <main class="app-content">
-        <RouteTransition />
-      </main>
-    </div>
-    <MobileNav />
+    <MobileNav v-if="isMobile && !isLandscape" />
     <ToastHost />
   </div>
 
@@ -92,6 +82,8 @@ const fullscreen = useWindowMaximized(mobileWindow, "fullscreen");
 </template>
 
 <style scoped>
+.app-shell { position: relative; isolation: isolate; }
+
 .app-main {
   flex: 1;
   display: flex;

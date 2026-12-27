@@ -4,7 +4,7 @@ use std::{collections::HashSet, fs, io::Write, path::{Path, PathBuf}, time::Dura
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::{commands::modules::hot_load_development, error::KernelError, registry::{install, native_backend::NativeBackends, native_install}, state::KernelContext};
+use crate::{error::KernelError, registry::{install, native_backend::NativeBackends, native_install}, state::KernelContext};
 
 pub(crate) fn root(app: &AppHandle) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -125,20 +125,8 @@ fn deploy(app: &AppHandle, archive: &Path, restart: &mut Option<String>) -> Resu
         } else {
             kernel.modules().set_enabled(kernel.inner(), id, true)?;
         }
-        let report = hot_load_development(kernel.inner(), id);
-        if !report.loaded || kernel.modules().active_addon_manifest(kernel.inner(), id).is_none() {
-            return Err(KernelError::Module(report.error.unwrap_or_else(|| "Module did not enter the running state".into())));
-        }
     }
-    #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
-    if native_install::is_native_target(kernel.inner(), id)? {
-        tauri::async_runtime::block_on(native.start_development_backend(app, id))
-            .map_err(|error| KernelError::Module(format!("Native startup failed ({}): {}", error.code, error.message)))?;
-    }
-    let window = app.get_webview_window("main")
-        .ok_or_else(|| KernelError::Module("The launcher WebView is not available".into()))?;
-    // Preserve the current route; starting a fresh document invalidates the JS module map.
-    window.eval("window.location.reload()")
-        .map_err(|error| KernelError::Module(format!("Module installed, but WebView refresh failed: {error}")))?;
+    // Activation still goes through the Worker/guest candidate transaction.
+    kernel.events().publish("modules-changed", json!({"id":id}));
     Ok(json!({"status":"applied", "id":id, "version":outcome.version, "sha256":outcome.package_sha256}))
 }

@@ -14,4 +14,4 @@ async function save(key:string,field:SettingField,value:unknown){const entry=set
     <component :is="section.component" />
   </section>
 </template></template>
-<style scoped>.contribution{margin-top:var(--copper-space-5);padding:var(--copper-space-5);background:var(--copper-surface);box-shadow:var(--copper-shadow-card);border-radius:var(--copper-radius-card)}.field{display:flex;align-items:center;gap:var(--copper-space-3);flex-wrap:wrap;padding:var(--copper-space-3) 0}.field label{flex:1;min-width:150px}.field span{color:var(--copper-danger)}</style>
+<style scoped>.contribution{margin-top:var(--copper-space-5);padding:var(--copper-space-5);background:var(--copper-material-card);box-shadow:var(--copper-shadow-card);border-radius:var(--copper-radius-card)}.field{display:flex;align-items:center;gap:var(--copper-space-3);flex-wrap:wrap;padding:var(--copper-space-3) 0}.field label{flex:1;min-width:150px}.field span{color:var(--copper-danger)}</style>

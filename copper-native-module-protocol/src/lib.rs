@@ -1,8 +1,12 @@
 //! Wire contract for supervised native Copper modules. No launcher dependencies.
+pub mod android_sessions;
 pub mod client;
 pub mod core_services;
 pub mod downloads;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod inprocess;
+pub mod wasm;
+pub mod network;
 pub mod instance_source;
 pub mod providers;
 

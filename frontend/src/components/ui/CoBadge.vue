@@ -8,6 +8,6 @@ const visible = computed(() => (props.label ?? "").trim().length > 0);
 </script>
 <template><span v-if="visible" class="co-badge" :class="`co-badge--${size}`" :style="style" :title="title">{{ label }}</span></template>
 <style scoped>
-.co-badge { display:inline-flex;align-items:center;flex-shrink:0;padding:2px 9px;border-radius:var(--copper-radius-full);font-size:var(--copper-font-size-xs);font-weight:600;letter-spacing:.3px;line-height:1.5;white-space:nowrap; }
-.co-badge--sm { padding:1px 7px;font-size:10px; }
+.co-badge { display:inline-flex;align-items:center;flex-shrink:0;padding:2px 9px;border-radius:var(--copper-radius-full);font-size:var(--copper-type-label);font-weight:var(--copper-weight-semibold);line-height:var(--copper-leading-control);max-inline-size:100%;overflow-wrap:anywhere; }
+.co-badge--sm { padding:1px 7px;font-size:var(--copper-type-caption); }
 </style>

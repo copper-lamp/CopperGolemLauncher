@@ -36,6 +36,7 @@ import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import CoRingProgress from "../../components/ui/CoRingProgress.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { isInstanceRunning, refreshRunningInstances, useRunningInstances } from "../../composables/useRunningInstances";
 import CoPage from "../../components/layout/CoPage.vue";
 import DefaultHome from "./DefaultHome.vue";
 import HomeHeading from "./HomeHeading.vue";
@@ -79,6 +80,27 @@ const expandedWindow = useWindowMaximized(computed(() => !isDesktop.value), true
 const mode = ref<HomeMode>(
   settings.get<string>("home.mode", "default") === "simple" ? "simple" : "default",
 );
+const androidSimple = computed(() => isAndroid.value && mode.value === "simple");
+const simpleViewport = ref<HTMLElement | null>(null);
+const screenCenterOffset = ref({ x: 0, y: 0 });
+watch([androidSimple, simpleViewport], ([enabled, viewport], _, onCleanup) => {
+  if (!enabled || !viewport) return;
+  const measure = () => {
+    const bounds = viewport.getBoundingClientRect();
+    screenCenterOffset.value = {
+      x: (window.innerWidth - bounds.width) / 2 - bounds.left,
+      y: (window.innerHeight - bounds.height) / 2 - bounds.top,
+    };
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(viewport);
+  window.addEventListener("resize", measure, { passive: true });
+  measure();
+  onCleanup(() => {
+    observer.disconnect();
+    window.removeEventListener("resize", measure);
+  });
+}, { flush: "post" });
 const versions = ref<VersionView[]>([]);
 const selectedName = ref("");
 const loading = ref(true);
@@ -124,12 +146,15 @@ const current = computed(() => {
   return versions.value.find((v) => v.name === selectedName.value) ?? null;
 });
 
+useRunningInstances();
+
 /** 实例选项：胶囊下拉里要显示封面，所以把 logo 一起带下去。 */
 const versionOptions = computed(() =>
   versions.value.map((v) => ({
     value: v.name,
     label: v.name,
     icon: v.logo_data_url,
+    runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
 );
 
@@ -405,8 +430,11 @@ async function stopNamed(name: string) {
     showToast(t("module.home.toast.stop_failed", { message: String(e) }), "error");
   } finally {
     // 返回 0 表示目标已经退出；旧会话可能没有收到退出事件。
-    await syncSessionState(name);
-    stopping.value = false;
+    try { await Promise.all([
+      name === selectedName.value ? syncSessionState(name) : Promise.resolve(),
+      refreshRunningInstances(),
+    ]); }
+    finally { stopping.value = false; }
   }
 }
 
@@ -436,7 +464,16 @@ function goDownload() {
     </Teleport>
     <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
       <div
-        :class="['home-simple', { 'home-simple--default': mode === 'default', 'home-simple--scrolling': scrollingDefault }]"
+        ref="simpleViewport"
+        :class="['home-simple', {
+          'home-simple--default': mode === 'default',
+          'home-simple--scrolling': scrollingDefault,
+          'home-simple--android-compact': androidSimple,
+        }]"
+        :style="androidSimple ? {
+          '--home-screen-dx': `${screenCenterOffset.x}px`,
+          '--home-screen-dy': `${screenCenterOffset.y}px`,
+        } : undefined"
         @scroll.passive="onHomeScroll"
       >
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
@@ -487,11 +524,9 @@ function goDownload() {
             <HomeHeading class="home-simple__welcome" :badge="editionBadge" :subtitle="welcome" />
 
             <!--
-              胶囊面板：整页的视觉中心。
+              胶囊面板：桌面以面板为中心，安卓以欢迎语和面板组成的整体为中心。
               左 = 实例选择（图标 + 名字，点开是圆角矩形浮层，最多同屏 5 项），
               右 = 详情（只显示图标，标题用 tooltip 补）+ 开始游戏。
-              注意：这一支走网格舞台（不是 flex 居中）—— 只有面板本身居中，
-              欢迎语挂在面板上方，否则整组居中会让面板看起来偏下。
             -->
             <div :class="['home-simple__dock', { 'home-simple__dock--client': clientMode }]">
               <!-- 客户端模式：客户端 -> 注入图标 -> 实例。两个下拉框平级，互不绑定。 -->
@@ -512,6 +547,7 @@ function goDownload() {
                   <CoInstanceSelect
                     v-model="selectedName"
                     :options="versionOptions"
+                    @open="refreshRunningInstances"
                     class="home-simple__dock-select"
                   />
                 </div>
@@ -520,6 +556,7 @@ function goDownload() {
                 v-else
                 v-model="selectedName"
                 :options="versionOptions"
+                @open="refreshRunningInstances"
                 class="home-simple__dock-select"
               />
 
@@ -573,6 +610,20 @@ function goDownload() {
 
 <style scoped>
 .home-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+@media (forced-colors: none) {
+  :global(html[data-theme="dark"][data-wallpaper-material="active"] .home-page) {
+    --home-wallpaper-text-shadow: 0 1px 2px rgb(0 0 0 / 85%), 0 1px 6px rgb(0 0 0 / 60%);
+  }
+}
+
+/* Only text drawn directly over the image; leave badges, cards and controls alone. */
+.home-page :is(.home-simple__empty, .home-simple__hint, .home-page__compatibility),
+.home-page :deep(.home-heading__title > span:first-child),
+.home-page :deep(:is(.home-heading__subtitle, .list__title, .worlds__group-title, .tips-rotator__text)) {
+  text-shadow: var(--home-wallpaper-text-shadow, none);
+}
+
 .home-page__mode {
   position: absolute;
   right: max(var(--copper-space-4), var(--copper-safe-right));
@@ -656,7 +707,9 @@ function goDownload() {
   width: min(720px, 100%);
   padding: 8px;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow);
 }
 
@@ -684,7 +737,7 @@ function goDownload() {
   align-items: center;
   gap: 1px;
   padding: 0 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   opacity: 0.85;
 }
 
@@ -697,7 +750,7 @@ function goDownload() {
   padding: 0 var(--copper-space-3);
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
@@ -709,12 +762,13 @@ function goDownload() {
     transform var(--copper-duration-fast) var(--copper-easing);
 }
 
-.home-simple__reinject:hover:not(:disabled) {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .home-simple__reinject:hover:not(:disabled) {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
-
-.home-simple__reinject:active:not(:disabled) {
+.home-simple__reinject:active:not(:disabled) { background-color: var(--copper-material-control-pressed);
   transform: scale(0.96);
 }
 
@@ -760,7 +814,7 @@ function goDownload() {
   height: 56px;
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   cursor: pointer;
   transition:
@@ -769,12 +823,13 @@ function goDownload() {
     transform var(--copper-duration-fast) var(--copper-easing);
 }
 
-.home-simple__detail:hover {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .home-simple__detail:hover {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
-
-.home-simple__detail:active {
+.home-simple__detail:active { background-color: var(--copper-material-control-pressed);
   transform: scale(0.96);
 }
 
@@ -784,6 +839,43 @@ function goDownload() {
   border-radius: var(--copper-radius-full);
   font-size: 15px;
   font-weight: 600;
+}
+
+/* Shift the center by padding the opposite edge, without overlapping the shell. */
+.home-simple--android-compact {
+  padding-top: calc(var(--copper-space-4) + max(0px, 2 * var(--home-screen-dy, 0px)));
+  padding-bottom: calc(var(--copper-space-4) + max(0px, -2 * var(--home-screen-dy, 0px)));
+  padding-left: max(0px, 2 * var(--home-screen-dx, 0px));
+  padding-right: max(0px, -2 * var(--home-screen-dx, 0px));
+}
+
+.home-simple--android-compact .home-simple__center {
+  padding-bottom: 0;
+}
+
+.home-simple--android-compact .home-simple__stage {
+  flex: none;
+  grid-template-rows: auto auto;
+  row-gap: var(--copper-space-4);
+  padding-bottom: 0;
+}
+
+.home-simple--android-compact .home-simple__dock {
+  width: min(580px, calc(100% - 2 * var(--copper-space-4)));
+}
+
+.home-simple--android-compact .home-simple__dock-actions {
+  width: auto;
+}
+
+@media (max-width: 480px) {
+  .home-simple--android-compact .home-simple__play {
+    padding-inline: var(--copper-space-3);
+  }
+
+  .home-simple--android-compact .home-simple__detail {
+    width: 44px;
+  }
 }
 
 .home-simple__empty {

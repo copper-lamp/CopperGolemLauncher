@@ -12,6 +12,7 @@ import { ref } from "vue";
 import { homeGameRunning } from "../api/home";
 import { onGameExited, onGameLaunched } from "../events";
 import { currentPlatform } from "./usePlatform";
+import { sessionEvent } from "./useRunningInstances";
 
 /** 会话状态。 */
 export type GameSessionState = "idle" | "launching" | "running";
@@ -75,11 +76,13 @@ export async function initGameSession(): Promise<void> {
 
   await Promise.all([
     onGameLaunched(({ name }) => {
+      sessionEvent(name, true);
       stateRevision += 1;
       gameSessionName.value = name;
       gameSessionState.value = "running";
     }),
     onGameExited(({ name }) => {
+      sessionEvent(name, false);
       // 只接受属于当前会话的退出，避免启动 A 时收到 B 的退出把状态清掉。
       if (gameSessionName.value === name) endSession();
       else if (!gameSessionName.value) stateRevision += 1;

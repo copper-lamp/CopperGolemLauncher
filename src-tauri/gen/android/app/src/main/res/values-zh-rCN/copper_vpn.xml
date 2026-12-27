@@ -1,0 +1,7 @@
+<resources>
+    <string name="copper_vpn_title">铜内核 VPN</string>
+    <string name="copper_vpn_request">%1$s 请求通过中继 %2$s 连接，仅转发启动器发往以下地址的流量：%3$s。中继运营方可以读取或修改未单独加密的流量。如果其他 VPN 正在运行，安卓可能会替换该 VPN。</string>
+    <string name="copper_vpn_connect">连接 VPN</string>
+    <string name="copper_vpn_notification">由 %1$s 请求的 VPN 会话</string>
+    <string name="copper_vpn_stop">断开连接</string>
+</resources>

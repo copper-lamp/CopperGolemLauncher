@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type Component 
 import { ChevronDown, Check } from "@lucide/vue";
 import { activeModalId } from "../../services/modalCoordinator";
 export interface SelectOption { value: string; label: string; disabled?: boolean; icon?: Component; image?: string | null; hint?: string }
-const props = withDefaults(defineProps<{ modelValue: string; options: SelectOption[]; placeholder?: string; disabled?: boolean; label?: string; emptyText?: string; searchable?: boolean; searchLabel?: string }>(), { placeholder: "", disabled: false, label: "", emptyText: "", searchable: false, searchLabel: "" });
+const props = withDefaults(defineProps<{ modelValue: string; options: SelectOption[]; placeholder?: string; disabled?: boolean; label?: string; emptyText?: string; searchable?: boolean; searchLabel?: string; solidDown?: boolean }>(), { placeholder: "", disabled: false, label: "", emptyText: "", searchable: false, searchLabel: "" });
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const id = useId();
 const trigger = ref<HTMLButtonElement>(); const panel = ref<HTMLElement>(); const search = ref<HTMLInputElement>();
@@ -12,7 +12,7 @@ const selected = computed(() => props.options.find(o => o.value === props.modelV
 const filtered = computed(() => props.options.filter(o => o.label.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())));
 function place() {
   if (!trigger.value) return;
-  const r = trigger.value.getBoundingClientRect(); if (r.bottom < 0 || r.top > window.innerHeight || !trigger.value.isConnected) { close(); return; } const below = window.innerHeight - r.bottom - 8; const above = r.top - 8; const up = below < 220 && above > below;
+  const r = trigger.value.getBoundingClientRect(); if (r.bottom < 0 || r.top > window.innerHeight || !trigger.value.isConnected) { close(); return; } const below = window.innerHeight - r.bottom - 8; const above = r.top - 8; const up = !props.solidDown && below < 220 && above > below;
   position.value = { position: "fixed", left: `${Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, 200) - 8))}px`, width: `${Math.min(Math.max(r.width, 200), window.innerWidth - 16)}px`, maxHeight: `${Math.max(64, Math.min(360, up ? above - 6 : below - 6))}px`, ...(up ? { bottom: `${window.innerHeight - r.top + 6}px` } : { top: `${r.bottom + 6}px` }) };
 }
 async function show() {
@@ -53,7 +53,7 @@ onBeforeUnmount(() => { cleanup(); window.clearTimeout(typingTimer); });
     <slot name="value" :option="selected"><component :is="selected.icon" v-if="selected?.icon" :size="18" /><img v-if="selected?.image" :src="selected.image" alt="" /><span class="co-select__value">{{ selected?.label ?? placeholder }}</span></slot>
     <ChevronDown :size="16" class="co-select__chevron" :class="{ 'is-open': open }" />
   </button>
-  <Teleport to="body"><Transition name="co-pop"><div v-if="open" ref="panel" :data-co-select-owner="`${id}-trigger`" class="co-select__panel" :style="position" tabindex="-1" @keydown="keydown">
+  <Teleport to="body"><Transition name="co-pop"><div v-if="open" ref="panel" :data-co-select-owner="`${id}-trigger`" class="co-select__panel" :class="{ 'co-select__panel--solid-down': solidDown }" :style="position" tabindex="-1" @keydown="keydown">
     <input v-if="searchable" ref="search" v-model="query" class="co-select__search" :aria-label="searchLabel || label || placeholder" :placeholder="searchLabel" :aria-controls="id" :aria-activedescendant="active >= 0 ? `${id}-${active}` : undefined" role="combobox" aria-expanded="true" />
     <div :id="id" role="listbox" :aria-label="label || placeholder || undefined" :aria-activedescendant="active >= 0 ? `${id}-${active}` : undefined" class="co-select__list">
       <div v-for="(option, index) in filtered" :id="`${id}-${index}`" :key="option.value" role="option" :aria-selected="option.value === modelValue" :aria-disabled="option.disabled || undefined" class="co-select__option" :class="{ 'is-active': active === index, 'is-disabled': option.disabled }" @pointermove="!option.disabled && (active = index)" @pointerdown.prevent @click="choose(index)">
@@ -63,19 +63,23 @@ onBeforeUnmount(() => { cleanup(); window.clearTimeout(typingTimer); });
   </div></Transition></Teleport>
 </template>
 <style scoped>
-.co-select { display:inline-flex; align-items:center; gap:8px; min-width:0; min-height:var(--copper-control-h); padding:7px 12px; border:0; border-radius:var(--copper-radius-control); background:var(--copper-surface-2); color:var(--copper-text); font:inherit; cursor:pointer; box-shadow:var(--copper-shadow-raised); transition:transform var(--copper-motion-component-press) var(--copper-easing-jelly),background var(--copper-duration-fast); text-align:left; }
-.co-select:hover:not(:disabled) { background:var(--copper-surface-3); }
-.co-select:active:not(:disabled) { transform:scale(.98); }
+.co-select { display:inline-flex; align-items:center; gap:8px; min-width:0; min-height:var(--copper-control-h); padding:7px 12px; border:0; border-radius:var(--copper-radius-control); background:var(--copper-material-control); color:var(--copper-text); font:inherit; cursor:pointer; box-shadow:var(--copper-shadow-raised); transition:transform var(--copper-motion-component-press) var(--copper-easing-jelly),background var(--copper-duration-fast); text-align:left; }
+@media (hover: hover) {
+  .co-select:hover:not(:disabled) { background-color: var(--copper-material-control-hover); }
+}
+.co-select:active:not(:disabled) { background-color: var(--copper-material-control-pressed); transform:scale(.98); }
 .co-select:disabled { opacity:.5; cursor:not-allowed; }
 .co-select__caption { color:var(--copper-text-secondary); }
 .co-select__value { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .co-select__chevron { margin-left:auto; flex-shrink:0; transition:transform var(--copper-motion-component-enter) var(--copper-easing-jelly); }
 .co-select__chevron.is-open { transform:rotate(180deg); }
 .co-select img,.co-select__option img { width:24px; height:24px; object-fit:cover; border-radius:var(--copper-radius-sm); }
-.co-select__panel { z-index:1600; display:flex; flex-direction:column; padding:6px; border-radius:var(--copper-radius-card); background:var(--copper-surface); color:var(--copper-text); box-shadow:var(--copper-shadow-card); overflow:hidden; transform-origin:top center; }
+.co-select__panel--solid-down.co-select__panel { z-index: 1050; background: var(--copper-surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.co-select__panel { z-index:1600; display:flex; flex-direction:column; padding:6px; border-radius:var(--copper-radius-card); background:var(--copper-material-popover); -webkit-backdrop-filter:var(--copper-material-popover-filter); backdrop-filter:var(--copper-material-popover-filter); color:var(--copper-text); box-shadow:var(--copper-shadow-card); overflow:hidden; transform-origin:top center; }
 .co-select__list { overflow-y:auto; min-height:0; overscroll-behavior:contain; }
 .co-select__option { display:flex; align-items:center; gap:10px; min-height:38px; padding:9px 10px; border-radius:var(--copper-radius-control); cursor:pointer; }
-.co-select__option.is-active { background:var(--copper-hover); }
+.co-select__option.is-active:not(.is-disabled) { background-color:var(--copper-material-item-hover); }
+.co-select__option:active:not(.is-disabled) { background-color:var(--copper-material-item-pressed); }
 .co-select__option[aria-selected="true"] { color:var(--copper-accent); }
 .co-select__option.is-disabled { opacity:.45; cursor:not-allowed; }
 .co-select__option-label { flex:1; min-width:0; overflow-wrap:anywhere; }

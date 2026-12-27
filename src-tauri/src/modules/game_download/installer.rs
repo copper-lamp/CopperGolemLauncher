@@ -1924,7 +1924,7 @@ async fn prepare_package(
     // 加密 MSIXVC 必须拿到商店 content key——拿不到就**显式失败**，不静默回退：
     // 旧的“回退兼容 DLL”路径依赖本机 Store 授权状态且返回码晦涩，已被上游弃用。
     progress.enter(PHASE_AUTHORIZING, Some(pkg.version_id.clone()));
-    let lease = store_content_key(ctx, &pkg.dest).await?;
+    let lease = store_content_key(ctx, &pkg.dest, &pkg.kind).await?;
 
     // md5 自验（引擎只保留 sha256，清单提供的是 md5）。GB 级包要读完全文件，
     // 因此这里按已读字节上报——否则「校验中」这一步会面无表情地卡上好几分钟。
@@ -2324,6 +2324,7 @@ fn auth_error(stage: &'static str, detail: String) -> KernelError {
 async fn store_content_key(
     ctx: &Ctx,
     dest: &Path,
+    #[cfg_attr(not(windows), allow(unused_variables))] channel: &str,
 ) -> Result<Option<native_install::ContentKeyLease>, KernelError> {
     if !native_install::requires_store_key(dest) {
         return Ok(None);
@@ -2331,6 +2332,14 @@ async fn store_content_key(
 
     let identifiers = native_install::read_identity(dest)
         .map_err(|e| auth_error("package", e.to_string()))?;
+
+    let key_dir = ctx.store_key_dir();
+    #[cfg(windows)]
+    let record_channel = |key_id: &str| {
+        if let Err(error) = crate::services::store_key_cache::record_channel(&key_dir, channel, key_id) {
+            log::warn!("[game-download] 无法记录本地授权渠道: {error}");
+        }
+    };
 
     // 1) 本地缓存命中 → 离线安装（账户未变时有效，账户不匹配会走下面在线链）。
     let account = ctx.account.current().ok_or_else(|| {
@@ -2342,7 +2351,9 @@ async fn store_content_key(
     // Store scope 的 WebAccount.Id 是 PUID；没有 PUID 时退回 XUID 会让取票
     // 永远报 AccountChanged，因此这里必须优先用登录时保存的 PUID。
     let wam_account_id = account.wam_account_id.clone().unwrap_or_else(|| xuid.clone());
-    if let Ok(Some(lease)) = native_install::load_cached_key(&ctx.store_key_dir(), &identifiers.key_id, &xuid) {
+    if let Ok(Some(lease)) = native_install::load_cached_key(&key_dir, &identifiers.key_id, &xuid) {
+        #[cfg(windows)]
+        record_channel(&identifiers.key_id);
         log::info!(
             "[game-download] 命中本地授权缓存 key_id={}（离线）",
             identifiers.key_id
@@ -2354,7 +2365,7 @@ async fn store_content_key(
     // 静默路径本身不需要窗口，也不会弹窗。
     let request = native_install::StoreInstallRequest::new(
         &xuid,
-        store_market(ctx),
+        store_market(&ctx.settings),
         ctx.cache_home().join("store-device"),
     )
     .with_wam_account_id(wam_account_id)
@@ -2366,7 +2377,17 @@ async fn store_content_key(
             .user_agent("XboxLm-PC/Microsoft.GamingServices")
             .build()
     }).await.map_err(|error| auth_error("client", error.to_string()))?;
-    match native_install::acquire_package_content_key(store_http, &request, dest).await {
+    let result = native_install::acquire_package_content_key(store_http, &request, dest).await;
+    #[cfg(windows)]
+    match &result {
+        Ok(lease) if lease.license_type() == crate::services::store_entitlement::LicenseType::Full =>
+            ctx.account.observe_store_install(&account, channel, "authorized"),
+        Ok(_) => ctx.account.observe_store_install(&account, channel, "trial"),
+        Err(native_install::NativeInstallError::Entitlement(StoreEntitlementError::ServiceRefused { code, .. })) =>
+            ctx.account.observe_store_install(&account, channel, if *code == 501 { "device_full" } else { "denied" }),
+        _ => (),
+    }
+    match result {
         Ok(lease) => {
             log::info!(
                 "[game-download] 已取得商店内容密钥 key_id={} license={:?}",
@@ -2374,8 +2395,14 @@ async fn store_content_key(
                 lease.license_type()
             );
             // 缓存失败不影响安装（下次再走在线链）。
-            if let Err(e) = native_install::save_cached_key(&ctx.store_key_dir(), &lease, &xuid) {
-                log::warn!("[game-download] 授权缓存写入失败（不影响本次安装）: {e}");
+            match native_install::save_cached_key(&key_dir, &lease, &xuid) {
+                Ok(()) => {
+                    #[cfg(windows)]
+                    if lease.license_type() == crate::services::store_entitlement::LicenseType::Full {
+                        record_channel(lease.key_id());
+                    }
+                }
+                Err(e) => log::warn!("[game-download] 授权缓存写入失败（不影响本次安装）: {e}"),
             }
             Ok(Some(lease))
         }
@@ -2392,9 +2419,8 @@ async fn store_content_key(
 }
 
 /// 商店市场代码：优先取系统区域设置中的两位大写地区，否则回退 `US`。
-fn store_market(ctx: &Ctx) -> String {
-    let locale = ctx
-        .settings
+pub(crate) fn store_market(settings: &SettingsService) -> String {
+    let locale = settings
         .get::<String>("locale")
         .unwrap_or_else(|| "zh-CN".into());
     let candidate = locale

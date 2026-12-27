@@ -72,7 +72,7 @@ onUnmounted(() => stopRotation());
 
 .tips-rotator__icon {
   flex-shrink: 0;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .tips-rotator__text {

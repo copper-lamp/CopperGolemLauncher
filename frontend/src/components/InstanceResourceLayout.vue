@@ -30,6 +30,12 @@ defineProps<{ expanded?: boolean }>();
   gap: var(--copper-space-3);
 }
 
+.resource-layout__main {
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  padding: var(--copper-space-2);
+}
+
 /* 触屏收窄间距，避免 3fr 副栏在窄横屏下过挤。 */
 @media (hover: none) {
   .resource-layout {

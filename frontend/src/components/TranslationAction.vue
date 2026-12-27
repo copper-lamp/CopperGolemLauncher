@@ -26,7 +26,7 @@ const m = useTranslationMessages();
   max-width: min(280px, 45vw);
   padding: var(--copper-space-2) var(--copper-space-3);
   border-radius: var(--copper-radius-control);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-raised);
   color: var(--copper-danger);
   font-size: var(--copper-font-size-xs);

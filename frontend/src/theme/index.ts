@@ -18,14 +18,65 @@ export type { ThemeMode } from "../api/theme";
 
 const root = document.documentElement;
 
-/** 计算强调色上的可读前景（黑 / 白）。 */
-function readableForeground(hex: string): string {
-  const value = hex.replace("#", "");
-  const r = parseInt(value.slice(0, 2), 16);
-  const g = parseInt(value.slice(2, 4), 16);
-  const b = parseInt(value.slice(4, 6), 16);
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return luminance > 140 ? "#0f1419" : "#ffffff";
+const palettes = {
+  "#c97b3d": { name: "orange", light: "#e08325", preview: "#e08325", dark: "#e08325", ink: "#ffffff", lightText: "#95470c" },
+  "#d9a441": { name: "gold", light: "#ffbd23", preview: "#ffdc66", dark: "#ffc941", ink: "#241a06", lightText: "#6c4800" },
+  "#c2554f": { name: "red", light: "#bf243a", preview: "#ff7584", dark: "#c32f43", ink: "#ffffff" },
+  "#b8557f": { name: "pink", light: "#cb1476", preview: "#ff78cb", dark: "#c92379", ink: "#ffffff" },
+  "#8d6bd1": { name: "purple", light: "#7135bc", preview: "#c5a1ff", dark: "#7945bf", ink: "#ffffff" },
+  "#5b7fd4": { name: "blue", light: "#2255c3", preview: "#8ab2ff", dark: "#305fca", ink: "#ffffff" },
+  "#3f9bc4": { name: "cyan", light: "#006bad", preview: "#8dd9ff", dark: "#126ba9", ink: "#ffffff" },
+  "#43a08a": { name: "teal", light: "#00735c", preview: "#51e0bb", dark: "#007b63", ink: "#ffffff" },
+  "#5f9c4a": { name: "green", light: "#277227", preview: "#8de57f", dark: "#2d7c2c", ink: "#ffffff" },
+  "#7c8794": { name: "slate", light: "#3a5e83", preview: "#a7c7ee", dark: "#476888", ink: "#ffffff" },
+} as const;
+
+function accentPreset(base: string) {
+  const key = base.toLowerCase() as keyof typeof palettes;
+  return Object.prototype.hasOwnProperty.call(palettes, key) ? palettes[key] : undefined;
+}
+
+export const accentPresets = Object.entries(palettes).map(([value, palette]) => ({ value, ...palette }));
+
+export function displayAccent(base: string, mode: "dark" | "light"): string {
+  const palette = accentPreset(base);
+  if (palette) return palette[mode];
+  return mode === "light" ? base : whiteAccent(accentRgb(base));
+}
+
+function luminance([r, g, b]: number[]): number {
+  const linear = (channel: number) => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+function accentRgb(color: string): number[] {
+  return [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
+}
+
+export function accentInk(color: string): string {
+  const light = luminance(accentRgb(color));
+  return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff";
+}
+
+/** 白字按钮优先保留原强调色；必要时按相同比例压暗 RGB。 */
+function whiteAccent(rgb: number[]): string {
+  const maxLuminance = 1.05 / 4.5 - 0.05;
+  let channels = rgb;
+  if (luminance(rgb) > maxLuminance) {
+    let low = 0;
+    let high = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = (low + high) / 2;
+      const candidate = rgb.map(value => Math.floor(value * mid));
+      if (luminance(candidate) <= maxLuminance) low = mid;
+      else high = mid;
+    }
+    channels = rgb.map(value => Math.floor(value * low));
+  }
+  return `#${channels.map(value => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -63,32 +114,43 @@ function scheduleTimeTheme(): void {
 }
 
 /** 响应式主题状态：默认与内核默认一致，启动时被快照覆盖。 */
-export const themeState = reactive<{ mode: ThemeMode; accent: string }>({
+export const themeState = reactive<{ mode: ThemeMode; accent: string; resolvedMode: "dark" | "light" }>({
   mode: "dark",
+  resolvedMode: "dark",
   accent: "#c97b3d",
 });
 
 function applyMode(mode: ThemeMode) {
   const resolved =
     mode === "auto" ? (darkMedia.matches ? "dark" : "light") : mode === "time" ? timeTheme() : mode;
+  themeState.resolvedMode = resolved;
   root.dataset.theme = resolved;
   root.dataset.themeMode = mode;
+  applyAccent(themeState.accent);
   scheduleTimeTheme();
 }
 
 function applyAccent(accent: string) {
-  const normalized = accent.startsWith("#") ? accent : `#${accent}`;
-  root.style.setProperty("--copper-accent", normalized);
-  root.style.setProperty(
-    "--copper-accent-foreground",
-    readableForeground(normalized),
-  );
+  const value = accent.replace(/^#/, "");
+  const hex = /^[0-9a-f]{6}$/i.test(value) ? value : "c97b3d";
+  const mode = themeState.resolvedMode;
+  const base = `#${hex}`;
+  const palette = accentPreset(base);
+  const color = displayAccent(base, mode);
+  const ink = palette?.ink ?? (mode === "dark" ? "#ffffff" : accentInk(color));
+  const preview = mode === "dark" ? palette?.preview ?? color : color;
+  const text = mode === "light" ? palette && "lightText" in palette ? palette.lightText : color : preview;
+  root.style.setProperty("--copper-accent", color);
+  root.style.setProperty("--copper-accent-foreground", ink);
+  root.style.setProperty("--copper-accent-preview", preview);
+  root.style.setProperty("--copper-accent-text", text);
+  root.style.setProperty("--copper-accent-action-bg", palette || mode === "dark" ? color : whiteAccent(accentRgb(color)));
+  root.style.setProperty("--copper-accent-action-fg", palette?.ink ?? "#ffffff");
 }
 
 /** 把当前状态渲染到 document。 */
 function render() {
   applyMode(themeState.mode);
-  applyAccent(themeState.accent);
 }
 
 /** 初始化：拉取快照、应用主题，并监听系统偏好与外部变更。 */

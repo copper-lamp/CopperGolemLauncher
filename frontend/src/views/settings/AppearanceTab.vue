@@ -12,10 +12,11 @@ import { computed } from "vue";
 import { Check, Monitor, Moon, Palette, Sun, SunMoon } from "@lucide/vue";
 
 import SettingSection from "./SettingSection.vue";
+import WallpaperSettings from "./WallpaperSettings.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
-import { themeState, setThemeMode, setAccent, type ThemeMode } from "../../theme";
+import { themeState, setThemeMode, setAccent, accentPresets, type ThemeMode } from "../../theme";
 
 const { t } = useI18n();
 const { get, set } = useSettings();
@@ -54,32 +55,13 @@ const motionOptions = computed(() =>
 );
 
 /** 预设色板：覆盖常见的暖铜、冷色与低饱和，最后一格是自由取色。 */
-const swatches = [
-  "#c97b3d",
-  "#d9a441",
-  "#c2554f",
-  "#b8557f",
-  "#8d6bd1",
-  "#5b7fd4",
-  "#3f9bc4",
-  "#43a08a",
-  "#5f9c4a",
-  "#7c8794",
-];
+const swatches = accentPresets;
 
 function normalize(hex: string): string {
   return hex.toLowerCase();
 }
 
 /** 色块上的对勾颜色：按亮度选黑/白，浅色块上白勾会看不见。 */
-function swatchInk(hex: string): string {
-  const value = hex.replace("#", "");
-  const r = parseInt(value.slice(0, 2), 16);
-  const g = parseInt(value.slice(2, 4), 16);
-  const b = parseInt(value.slice(4, 6), 16);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150 ? "#101418" : "#ffffff";
-}
-
 function applyAccent(value: string): void {
   if (/^#[0-9a-f]{6}$/i.test(value)) void setAccent(value);
 }
@@ -131,22 +113,20 @@ function pickAccent(event: Event): void {
       <div class="accent">
         <button
           v-for="color in swatches"
-          :key="color"
+          :key="color.value"
           type="button"
           class="accent__swatch"
-          :style="{ background: color }"
-          :aria-label="color"
-          :aria-pressed="normalize(themeState.accent) === color"
-          @click="applyAccent(color)"
+          :style="{ '--swatch-color': themeState.resolvedMode === 'dark' ? color.preview : color.light }"
+          :aria-pressed="normalize(themeState.accent) === color.value"
+          @click="applyAccent(color.value)"
         >
-          <Check
-            v-if="normalize(themeState.accent) === color"
-            :size="13"
-            :style="{ color: swatchInk(color) }"
-          />
+          <span class="accent__dot" aria-hidden="true" />
+          <span>{{ t('settings.appearance.colors.' + color.name) }}</span>
+          <Check v-if="normalize(themeState.accent) === color.value" :size="15" aria-hidden="true" />
         </button>
-        <label class="accent__custom" :style="{ background: themeState.accent }" :title="t('settings.appearance.accent_custom')">
-          <Palette :size="13" />
+        <label class="accent__custom" :title="t('settings.appearance.accent_custom')">
+          <Palette :size="16" aria-hidden="true" />
+          <span>{{ t("settings.appearance.accent_custom") }}</span>
           <input
             type="color"
             class="accent__input"
@@ -158,6 +138,8 @@ function pickAccent(event: Event): void {
       </div>
       <p class="appearance-tab__hint">{{ t("settings.appearance.accent_hint") }}</p>
     </SettingSection>
+
+    <WallpaperSettings />
 
     <SettingSection title-key="settings.appearance.motion">
       <div class="motion">
@@ -175,10 +157,13 @@ function pickAccent(event: Event): void {
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--copper-space-3);
   padding: var(--copper-space-3) 0 var(--copper-space-2);
 }
+
+.settings-body--stack-controls .theme-grid,
+.settings-layout--android .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .theme-card {
   display: flex;
@@ -211,7 +196,7 @@ function pickAccent(event: Event): void {
   position: relative;
   display: flex;
   align-self: stretch;
-  height: 86px;
+  height: clamp(86px, 10vw, 120px);
   overflow: hidden;
   border-radius: calc(var(--copper-radius-card) - 6px);
 }
@@ -338,31 +323,24 @@ function pickAccent(event: Event): void {
 .accent__swatch,
 .accent__custom {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  gap: var(--copper-space-2);
+  padding: var(--copper-space-2) var(--copper-space-3);
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--copper-radius-control);
+  background: var(--copper-surface-2);
+  color: var(--copper-text);
   cursor: pointer;
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, #000 32%, transparent);
-  transition: transform var(--copper-motion-component-press) ease;
+  font: inherit;
+  font-size: var(--copper-type-label);
 }
-
-.accent__swatch:hover,
-.accent__custom:hover {
-  transform: scale(1.08);
-}
-
-.accent__check {
-  color: #ffffff;
-}
-
-.accent__custom {
-  color: #ffffff;
-  background: var(--copper-accent);
-}
+.accent__swatch:hover, .accent__custom:hover { background: var(--copper-surface-3); }
+.accent__swatch[aria-pressed="true"] { background: color-mix(in srgb, var(--swatch-color) 18%, var(--copper-surface-2)); font-weight: var(--copper-weight-semibold); }
+.accent__dot { width: 16px; height: 16px; flex: 0 0 auto; border-radius: var(--copper-radius-full); background: var(--swatch-color); }
+.accent__custom > svg { color: var(--copper-accent-preview); }
+.accent__custom:focus-within { outline: var(--copper-focus-width) solid var(--copper-focus-ring); outline-offset: var(--copper-focus-offset); }
 
 .accent__input {
   position: absolute;

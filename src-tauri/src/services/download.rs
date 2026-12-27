@@ -1033,6 +1033,7 @@ mod tests {
             existing_policy: copper_downloader::error::ExistingFilePolicy::SkipIfValid,
             alternate_urls: vec!["https://mirror.example/pkg.msixvc".into()],
             internal: true,
+            no_redirect: false,
         };
         insert_row(&db, 1, "failed", Some(&options), 100);
 

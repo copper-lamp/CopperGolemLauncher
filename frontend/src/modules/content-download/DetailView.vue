@@ -40,7 +40,7 @@ import TipsRotator from "../../components/TipsRotator.vue";
 import CoPage from "../../components/layout/CoPage.vue";
 import CoSplitLayout from "../../components/layout/CoSplitLayout.vue";
 import CoBadge from "../../components/ui/CoBadge.vue";
-import CoTabStrip from "../../components/ui/CoTabStrip.vue";
+import CoSegmented from "../../components/ui/CoSegmented.vue";
 import {
   sourceBadgeLabel,
   sourceBadgeTone,
@@ -59,7 +59,6 @@ import { currentPlatform, usePlatform } from "../../composables/usePlatform";
 import { renderReadme, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
-import { useTranslationMessages } from "../../services/translation-messages";
 import { useTranslation } from "../../composables/useTranslation";
 import { translationDocument } from "../../services/translation";
 import {
@@ -159,7 +158,6 @@ const tocOpen = ref(false);
 watch(drawerMode, () => { tocOpen.value = false; });
 onBeforeRouteLeave(() => { tocOpen.value = false; });
 const translation = useTranslation();
-const translationMessages = useTranslationMessages();
 const { busy: translationBusy, translated: showTranslation, error: translationError } = translation;
 const translatedReadme = ref<string | null>(null);
 const displayedReadme = computed(() => showTranslation.value ? translatedReadme.value ?? readmeHtml.value : readmeHtml.value);
@@ -454,27 +452,40 @@ function normalizeDocuments(value: unknown): DetailDocument[] {
 const documentItems = computed<DetailDocument[]>(() => documents.value.map((item) => item.key === "readme" ? { ...item, html: displayedReadme.value ?? item.html } : item));
 const activeDocument = computed(() => documentItems.value.find((item) => item.key === activeDetailTab.value) ?? null);
 /**
- * 标签项：版本永远排第一，其后才是文档。
+ * 分段选项：版本永远排第一，其后才是文档。
  *
- * 不用消息计数或文档数量做徽标：数量随加载变化会推挤文字，而标签条需要稳定。
+ * 不用消息计数或文档数量做徽标，避免加载时推挤选项。
  */
-const documentTabItems = computed(() => [
-  { value: "versions", label: t(`${KB}.versions`), panelId: "cd-sec-versions" },
-  { value: "readme", label: t(`${KB}.readme`), panelId: "cd-panel-readme" },
+const documentOptions = computed(() => [
+  { value: "versions", label: t(`${KB}.versions`) },
+  { value: "readme", label: t(`${KB}.readme`) },
   ...documentItems.value.filter(({ key }) => key !== "readme" && key !== "versions").map(({ key, label }) => ({
     value: key,
     label,
-    panelId: "cd-panel-" + key,
   })),
 ]);
 /** 当前标签的显示名（面板 aria-label 与标题共用）。 */
 const activeTabLabel = computed(() =>
-  documentTabItems.value.find((item) => item.value === activeDetailTab.value)?.label ?? "",
+  documentOptions.value.find((item) => item.value === activeDetailTab.value)?.label ?? "",
 );
 // 主文档标签始终可用，只有动态扩展标签消失时才回到版本页。
-watch(documentTabItems, (items) => {
+watch(documentOptions, (items) => {
   if (!items.some((item) => item.value === activeDetailTab.value)) activeDetailTab.value = "versions";
 });
+
+function onDocumentSwitchKeydown(event: KeyboardEvent) {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  if (!(event.currentTarget instanceof HTMLElement)) return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll("button:not(:disabled)"));
+  const current = buttons.findIndex((button) => button === event.target);
+  if (current < 0) return;
+  const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+  const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (current + step + buttons.length) % buttons.length;
+  const next = buttons[index] as HTMLButtonElement;
+  event.preventDefault();
+  next.focus();
+  next.click();
+}
 
 function readmeFormat(src: string): ReadmeFormat {
   return src === "lip" || src === "lla" ? "markdown" : "html";
@@ -854,7 +865,7 @@ onUnmounted(() => {
     <div ref="detailRoot" class="cd-detail" :class="{ 'cd-detail--no-toc': drawerMode || loading || !detail, 'cd-detail--drawer': drawerMode }">
       <CoSplitLayout aside-position="end">
       <template v-if="loading">
-        <CoSkeleton variant="detail" :rows="4" :label="translationMessages.contentLoading" />
+        <CoSkeleton variant="detail-page" :label="t(`${MB_KEY}.loadingDetail`)" />
         <!-- 详情拉取期间展示内核随机提示 -->
         <TipsRotator compact />
       </template>
@@ -957,15 +968,20 @@ onUnmounted(() => {
         </section>
 
         <section id="cd-sec-intro" class="cd-doc-section">
-          <!-- 标签条常驻：详情到手即可切换，文档加载状态只影响文档面板 -->
-          <div class="cd-doc-tabs">
-            <CoTabStrip v-model="activeDetailTab" :items="documentTabItems" scrollable />
+          <!-- 切换器随正文滚动；文档加载状态只影响文档面板。 -->
+          <div class="cd-doc-switch" @keydown="onDocumentSwitchKeydown">
+            <CoSegmented
+              v-model="activeDetailTab"
+              :options="documentOptions"
+              class="cd-doc-switch__control"
+              role="group"
+              :aria-label="[t(`${KB}.versions`), t(`${KB}.readme`)].join(' / ')"
+            />
           </div>
           <section
             v-if="activeDetailTab === 'versions'"
             id="cd-sec-versions"
             class="cd-versions cd-detail-tab-panel"
-            role="tabpanel"
             :aria-label="activeTabLabel"
           >
               <p v-if="isLip" class="cd-doc__state">{{ t(`${KB}.installTarget`, { target: targetLabel }) }}</p>
@@ -1014,17 +1030,13 @@ onUnmounted(() => {
             v-else
             :id="'cd-panel-' + activeDetailTab"
             class="cd-doc-panel-wrap cd-detail-tab-panel"
-            role="tabpanel"
             :aria-label="activeTabLabel"
           >
-            <div v-if="readmeLoading" class="cd-doc__state" role="status">
-              <LoaderCircle :size="15" class="spin" />
-              {{ t(`${KB}.docLoading`) }}
-            </div>
+            <CoSkeleton v-if="readmeLoading" variant="document" :viewport="scrollEl" :label="t(`${KB}.docLoading`)" />
             <template v-else-if="activeDocument">
               <h2 :id="'cd-sec-doc-' + activeDocument.key" class="cd-block__title">{{ activeTabLabel }}</h2>
               <div ref="documentPanelRef" class="cd-doc-panel">
-                <div class="cd-doc" v-html="activeDocument.html" />
+                <div class="cd-doc" :class="{ 'cd-doc--selectable': activeDocument.key === 'readme' }" v-html="activeDocument.html" />
               </div>
             </template>
             <template v-else-if="docsError">
@@ -1175,7 +1187,9 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
 }
 
 .cd-rail__title {
@@ -1240,7 +1254,7 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   padding: var(--copper-space-4);
 }
 
@@ -1289,9 +1303,11 @@ onUnmounted(() => {
 }
 
 .cd-info__name {
-  font-size: var(--copper-font-size-xl);
-  font-weight: 700;
-  line-height: 1.25;
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-page-title);
+  font-weight: var(--copper-weight-bold);
+  line-height: var(--copper-leading-tight);
+  overflow-wrap: anywhere;
 }
 
 .cd-info__desc {
@@ -1317,7 +1333,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   text-decoration: none;
 }
@@ -1508,7 +1524,7 @@ onUnmounted(() => {
 }
 
 .cd-doc :deep(a) {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   text-decoration: none;
 }
 
@@ -1647,7 +1663,7 @@ onUnmounted(() => {
   border: 0;
   box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   overflow: hidden;
   /* 锚点跳转落点让开吸顶的标签条。 */
   scroll-margin-top: 72px;
@@ -1667,9 +1683,11 @@ onUnmounted(() => {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.cd-version-card__head:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .cd-version-card__head:hover { background-color: var(--copper-material-item-hover); }
 }
+.cd-version-card__head:focus-visible { background-color: var(--copper-material-item-hover); }
+.cd-version-card__head:active { background-color: var(--copper-material-item-pressed); }
 
 .cd-version-card__caret {
   flex-shrink: 0;
@@ -1709,11 +1727,11 @@ onUnmounted(() => {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.cd-file:hover,
-.cd-file:focus-visible {
-  background: var(--copper-surface-2);
-  outline: none;
+@media (hover: hover) {
+  .cd-file:hover { background-color: var(--copper-material-item-hover); }
 }
+.cd-file:focus-visible { background-color: var(--copper-material-item-hover); }
+.cd-file:active { background-color: var(--copper-material-item-pressed); }
 
 .cd-file__icon {
   flex-shrink: 0;
@@ -1775,7 +1793,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   opacity: 0;
   transition: opacity var(--copper-duration-fast) var(--copper-easing);
@@ -1809,7 +1827,7 @@ onUnmounted(() => {
 .cd-btn--primary {
   border-color: var(--copper-accent);
   background: var(--copper-accent);
-  color: var(--copper-on-accent, #fff);
+  color: var(--copper-accent-foreground);
 }
 
 .cd-btn--primary:hover {
@@ -1867,7 +1885,9 @@ onUnmounted(() => {
   width: min(420px, calc(100vw - var(--copper-space-6)));
   padding: var(--copper-space-4);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0;
   box-shadow: var(--copper-shadow-card);
 }
@@ -1928,7 +1948,7 @@ onUnmounted(() => {
 .cd-modal__btn--primary {
   border-color: var(--copper-accent);
   background: var(--copper-accent);
-  color: var(--copper-on-accent, #fff);
+  color: var(--copper-accent-foreground);
 }
 
 .cd-modal__btn--primary:hover:not(:disabled) {
@@ -2129,7 +2149,7 @@ onUnmounted(() => {
   left: calc(2px + var(--depth, 0) * 16px);
   top: 50%;
   transform: translateY(-50%) rotate(-45deg);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   animation: rail-plane-in 240ms var(--copper-easing);
 }
 
@@ -2150,14 +2170,26 @@ onUnmounted(() => {
   margin-top: var(--copper-space-6);
 }
 
-/* 标签条直接贴住 CoPage 滚动区上沿；由标签按钮本身负责触控高度。 */
-.cd-doc-tabs {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  background: color-mix(in srgb, var(--copper-bg) 88%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* 只给分段控件铺材质；选项放不下时仅切换区横向滚动。 */
+.cd-doc-switch {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+
+.cd-doc-switch__control {
+  /* 壁纸材质允许无底色；切换入口仍需有一层可读的轨道。 */
+  --copper-segment-track: var(--copper-material-card-solid);
+  display: flex;
+  inline-size: max-content;
+  max-inline-size: none;
+  min-block-size: var(--copper-control-h);
+}
+
+@supports (background-color: color-mix(in srgb, black, white)) {
+  .cd-doc-switch__control {
+    --copper-segment-track: color-mix(in srgb, var(--copper-material-panel) 10%, var(--copper-material-card-solid));
+  }
 }
 
 .cd-detail-page {
@@ -2191,9 +2223,8 @@ html[data-form-factor="mobile"] .cd-detail-page {
   pointer-events: none;
 }
 
-/* 概览文字和吸顶标签可延伸到按钮左侧，保持各自独立的点击区。 */
-.cd-detail--drawer .cd-info__head,
-.cd-detail--drawer .cd-doc-tabs {
+/* 为抽屉目录按钮留出独立点击区。 */
+.cd-detail--drawer .cd-info__head {
   padding-inline-end: var(--cd-toc-clearance);
 }
 
@@ -2222,10 +2253,12 @@ html[data-form-factor="mobile"] .cd-detail-page {
 }
 
 .cd-doc {
-  max-width: 78ch;
+  max-width: min(70ch, 38em);
   color: var(--copper-text);
-  font-size: 14px;
-  line-height: 1.75;
+  font-family: var(--copper-font-reading);
+  font-size: var(--copper-type-reading);
+  line-height: var(--copper-leading-reading);
+  overflow-wrap: anywhere;
 }
 
 .cd-doc :where(p, ul, ol, blockquote, table, pre, figure) {
@@ -2240,13 +2273,13 @@ html[data-form-factor="mobile"] .cd-detail-page {
   scroll-margin-top: 96px;
 }
 
-.cd-doc h1 { font-size: 24px; }
-.cd-doc h2 { font-size: 20px; }
-.cd-doc h3 { font-size: 16px; }
-.cd-doc h4 { font-size: 14px; }
+.cd-doc h1 { font-size: var(--copper-type-display); }
+.cd-doc h2 { font-size: var(--copper-type-page-title); }
+.cd-doc h3 { font-size: var(--copper-type-section-title); }
+.cd-doc h4 { font-size: var(--copper-type-card-title); }
 
 .cd-doc a {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -2357,6 +2390,7 @@ html[data-form-factor="mobile"] .cd-detail-page {
   /* TOC lives in the separate sticky rail; reserve its entire hit target on this row. */
   gap: var(--copper-space-2);
 }
+.cd-detail--drawer { --co-skeleton-detail-thumb: clamp(48px, 16vw, 96px); }
 .cd-detail--drawer .cd-info__thumb {
   width: clamp(48px, 16vw, 96px);
   height: clamp(48px, 16vw, 96px);

@@ -42,6 +42,9 @@ const URL_PREFIX: &str = "cglmod://localhost";
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AddonFrontendView {
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contributions: Option<super::manifest::AddonContributions>,
     /// 模块完整 id。
     pub id: String,
     /// i18n 命名空间（单段）。
@@ -81,9 +84,20 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
         if !is_valid_module_id(id) {
             continue;
         }
+        if let Some((manifest, install_id)) = super::native_install::v5_frontend_manifest(kernel, id) {
+            out.push(AddonFrontendView {
+                id: id.to_owned(), namespace: manifest.i18n_namespace.clone(), display_name: manifest.display_name.clone(),
+                entry_url: format!("{URL_PREFIX}/v5/{id}/{install_id}/{}", manifest.frontend.register),
+                style_urls: Vec::new(), frontend_events: Vec::new(), extensions: Vec::new(),
+                sdk_version: manifest.frontend.sdk_version, native_backend: Some(manifest.is_native()),
+                install_id: Some(install_id), contributions: Some(manifest.contributions),
+            });
+            continue;
+        }
         let Some(manifest) = kernel.modules().active_addon_manifest(kernel, id) else {
             continue;
         };
+        if manifest.is_v5() { continue; }
         let Ok(dir) = crate::registry::modules::resolve_addon_dir(&modules_dir, id) else {
             continue;
         };
@@ -109,6 +123,8 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
 
         out.push(AddonFrontendView {
             id: id.to_string(),
+            display_name: manifest.display_name.clone(),
+            contributions: None,
             namespace: manifest.i18n_namespace.clone(),
             entry_url: format!("{URL_PREFIX}/{id}/{}", register.replace('\\', "/")),
             style_urls,
@@ -170,6 +186,16 @@ pub fn serve_asset(
     let modules_dir = kernel.paths().modules_dir().clone();
 
     let path = request.uri().path().trim_start_matches('/');
+    if let Some(path) = path.strip_prefix("v5/") {
+        let mut parts = path.splitn(3, '/');
+        let (Some(id), Some(install), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return not_found(); };
+        if !is_valid_module_id(id) || install.len() != 36 || uuid::Uuid::parse_str(install).is_err() { return not_found(); }
+        let Some(relative) = safe_relative_path(path) else { return not_found(); };
+        return match super::native_install::resolve_frontend_generation(&kernel, id, install, &relative) {
+            Ok(bytes) => asset_response(origin, tauri::http::StatusCode::OK, mime_for(&relative), Cow::Owned(bytes), true),
+            Err(_) => not_found(),
+        };
+    }
     let mut parts = path.splitn(2, '/');
     let id = parts.next().unwrap_or("");
     let rest = parts.next().unwrap_or("");
@@ -183,6 +209,7 @@ pub fn serve_asset(
     let Some(manifest) = kernel.modules().active_addon_manifest(&kernel, id) else {
         return not_found();
     };
+    if manifest.is_v5() { return not_found(); }
     let Ok(dir) = crate::registry::modules::resolve_addon_dir(&modules_dir, id) else {
         return not_found();
     };
@@ -236,9 +263,15 @@ fn asset_response(
     let mut response = tauri::http::Response::builder()
         .status(status)
         .header(tauri::http::header::CONTENT_TYPE, content_type)
-        .header(tauri::http::header::VARY, "Origin");
+        .header(tauri::http::header::VARY, "Origin")
+        .header("X-Content-Type-Options", "nosniff");
     // Native packages can reuse resource URLs, including relative imports.
     // A miss during a slot transition must not hide a later successful load.
+    // V5 HTML is fetched as data and opened only inside the shell-created sandbox.
+    // Never render an asset as a privileged standalone document.
+    if no_store && matches!(content_type, "text/html" | "image/svg+xml") {
+        response = response.header("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'");
+    }
     if no_store || cfg!(debug_assertions) {
         response = response.header(tauri::http::header::CACHE_CONTROL, "no-store");
     }
@@ -257,6 +290,9 @@ fn mime_for(path: &Path) -> &'static str {
         Some("html") => "text/html",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }

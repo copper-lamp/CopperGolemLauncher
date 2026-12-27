@@ -205,6 +205,11 @@ fn show_startup_window(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cglm-wasm-worker")) {
+        let result = registry::wasm::stdio_worker();
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     let boot = std::time::Instant::now();
     let boot_wall = services::telemetry::wall_now();
     init_logging();
@@ -224,6 +229,7 @@ pub fn run() {
         if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
     }));
     builder
+        .manage(commands::wallpaper::WallpaperState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // 附加模块前端产物经自定义协议暴露（Windows/安卓映射为 http://cglmod.localhost）。
@@ -415,6 +421,8 @@ pub fn run() {
             }
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            app.manage(registry::native_backend::v5::ExtensionGenerations::default());
             app.manage(registry::native_grants::NativeGrants::new(
                 kernel.paths().data_dir().join("host"),
                 kernel.paths().modules_dir().to_path_buf(),
@@ -503,6 +511,12 @@ pub fn run() {
             commands::settings::settings_get,
             commands::settings::settings_set,
             commands::settings::settings_set_many,
+            commands::wallpaper::wallpaper_status,
+            commands::wallpaper::wallpaper_choose,
+            commands::wallpaper::wallpaper_import,
+            commands::wallpaper::wallpaper_open,
+            commands::wallpaper::wallpaper_clear,
+            commands::wallpaper::wallpaper_next,
             commands::translation::translation_routing,
             commands::translation::translation_providers,
             commands::translation::translation_config,
@@ -552,6 +566,18 @@ pub fn run() {
             commands::account::account_list,
             commands::account::account_select,
             commands::account::account_remove,
+            #[cfg(windows)]
+            commands::account::account_windows_system_probe,
+            #[cfg(windows)]
+            commands::account::account_windows_xbox_selection,
+            #[cfg(windows)]
+            commands::account::account_windows_avatar_preview,
+            #[cfg(windows)]
+            commands::account::account_windows_select_xbox,
+            #[cfg(windows)]
+            commands::account::account_windows_store_status,
+            #[cfg(windows)]
+            commands::account::account_windows_retry_store,
             commands::account::account_begin_login,
             commands::account::account_begin_web_login,
             commands::account::account_open_login_page,
@@ -594,6 +620,16 @@ pub fn run() {
             commands::native_backend::module_native_call,
             commands::native_backend::module_native_cancel,
             commands::native_backend::module_native_deactivate,
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            commands::native_backend::module_v5_prepare,
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            commands::native_backend::module_v5_publish,
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            commands::native_backend::module_v5_dispose,
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            commands::native_backend::module_v5_call,
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            commands::native_backend::module_v5_cancel,
             commands::native_grants::native_select_scope,
             commands::native_grants::native_list_workspaces,
             commands::native_grants::native_revoke_scope,
@@ -635,6 +671,12 @@ pub fn run() {
             commands::home::home_launch,
             commands::home::home_connect_server,
             commands::home::home_launch_world,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_launch,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_list,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_stop,
             #[cfg(not(target_os = "android"))]
             commands::home::home_game_running,
             #[cfg(not(target_os = "android"))]
@@ -730,6 +772,10 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 services::telemetry::stop();
+                #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+                if let Some(generations) = app.try_state::<registry::native_backend::v5::ExtensionGenerations>() {
+                    generations.shutdown(app);
+                }
                 if let Some(native) = app.try_state::<registry::native_backend::NativeBackends>() {
                     native.shutdown();
                 }

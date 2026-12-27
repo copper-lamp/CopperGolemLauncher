@@ -397,8 +397,8 @@ function go(target: number) {
 }
 
 .co-pager__circle--current {
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
+  background: var(--co-pager-current-bg, var(--copper-accent));
+  color: var(--co-pager-current-fg, var(--copper-accent-foreground));
   font-weight: 600;
 }
 
@@ -520,8 +520,8 @@ function go(target: number) {
 /* 当前页：唯一有底色的页码位。它是面包屑上的「定位点」，
  * 用强调色实底而不是加粗——加粗在 12px 下几乎看不出差别。 */
 .co-pager__num--current {
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
+  background: var(--co-pager-current-bg, var(--copper-accent));
+  color: var(--co-pager-current-fg, var(--copper-accent-foreground));
   font-weight: 600;
   cursor: default;
 }

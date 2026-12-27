@@ -39,28 +39,21 @@ pub(super) struct NativeChild {
 }
 
 impl NativeChild {
-    /// Spawn a previously verified installed executable, with no arguments.
-    /// Returns blocking host stdin (writer), stdout (reader), stderr (reader).
-    /// Console applications start without a console; GUI windows are not restricted.
+    /// Only launch the installed host itself, never the extension or its working directory.
     pub(super) fn spawn(
-        exe: &Path,
-        install_dir: &Path,
+        _exe: &Path,
+        _install_dir: &Path,
         data_dir: &Path,
     ) -> io::Result<(Self, File, File, File)> {
-        let application = absolute_wide_path(exe)?;
-        // The install root is read-only by package contract, not by this job.
-        // Use it for relative resources, never the writable module data root.
-        // Keep load-time private DLLs beside the image; unqualified loads still
-        // follow Windows loader rules. We neither add a PATH nor change the host
-        // process's DLL configuration. Modules needing other DLL directories
-        // should use explicit paths / appropriate loader flags themselves.
-        let cwd = absolute_wide_path(install_dir)?;
+        let host = std::env::current_exe()?;
+        let application = absolute_wide_path(&host)?;
+        let cwd = absolute_wide_path(host.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let environment = child_environment(data_dir)?;
         let mut command_line = Vec::with_capacity(application.len() + 2);
         // lpApplicationName fixes the image; quoting here only provides argv[0].
         command_line.push(b'"' as u16);
         command_line.extend_from_slice(&application[..application.len() - 1]);
-        command_line.extend([b'"' as u16, 0]);
+        command_line.extend("\" --cglm-wasm-worker\0".encode_utf16());
 
         let job = create_kill_on_close_job()?;
         let (stdin_read, stdin_write) = anonymous_pipe()?;

@@ -21,7 +21,6 @@ import {
   ArrowUp,
 } from "@lucide/vue";
 import { kernelInfo } from "../../api/theme";
-import { useAccount } from "../../composables/useAccount";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import { useI18n } from "../../i18n";
 import { usePlatform } from "../../composables/usePlatform";
@@ -58,7 +57,6 @@ const gd = useGameDownload();
 const sourceLabel = computed(() => gd.sourceLabel.value);
 const sourceFallback = computed(() => gd.sourceFallbackError.value);
 watch(gd.extensionRevision, () => { if (!isAndroid.value) void gd.loadManifest(false); });
-const { account } = useAccount();
 const { platform, isAndroid, isWindows } = usePlatform();
 const play = usePlayCatalog();
 const diagnosticVersion = ref("unknown");
@@ -66,15 +64,17 @@ const diagnosticCopied = ref(false);
 
 void kernelInfo().then((info) => { diagnosticVersion.value = info.version; }).catch(() => {});
 const storeDeviceGroupFull = computed(() => gd.storeDeviceGroupFull.value);
-const currentAccount = computed(() => account.value);
+const deviceManagementUrl = "https://account.microsoft.com/devices/content";
+const deviceLinkFailed = ref(false);
 const xuidSuffix = computed(() => {
-  const value = storeDeviceGroupFull.value?.xuid_suffix ?? account.value?.xuid?.slice(-4) ?? null;
+  const value = storeDeviceGroupFull.value?.xuid_suffix ?? null;
   return value && /^\d{4}$/.test(value) ? value : null;
 });
 
 function dismissDeviceGroupFull() { gd.dismissStoreDeviceGroupFull(); }
 async function openDeviceManagement() {
-  await openExternal("https://account.microsoft.com/devices");
+  try { await openExternal(deviceManagementUrl); deviceLinkFailed.value = false; }
+  catch { deviceLinkFailed.value = true; }
 }
 async function retryStoreInstall(instance: string) {
   if (await gd.retry(instance)) dismissDeviceGroupFull();
@@ -358,13 +358,14 @@ function cancelInstanceName() {
         <button class="gd-page__store-close" type="button" :aria-label="t(`${MB_KEY}.storeFull.close`)" @click="dismissDeviceGroupFull"><X :size="18" /></button>
         <h2 id="store-device-full-title">{{ t(`${MB_KEY}.storeFull.title`) }}</h2>
         <p>{{ t(`${MB_KEY}.storeFull.explanation`) }}</p>
-        <p class="gd-page__store-account">{{ storeDeviceGroupFull.gamertag || currentAccount?.gamertag || t(`${MB_KEY}.storeFull.unknownAccount`) }}<span v-if="xuidSuffix"> · {{ t(`${MB_KEY}.storeFull.xuidSuffix`, { suffix: xuidSuffix }) }}</span></p>
+        <p class="gd-page__store-account">{{ storeDeviceGroupFull.gamertag || t(`${MB_KEY}.storeFull.unknownAccount`) }}<span v-if="xuidSuffix"> · {{ t(`${MB_KEY}.storeFull.xuidSuffix`, { suffix: xuidSuffix }) }}</span></p>
         <ol>
           <li>{{ t(`${MB_KEY}.storeFull.step1`) }}</li>
           <li>{{ t(`${MB_KEY}.storeFull.step2`) }}</li>
           <li>{{ t(`${MB_KEY}.storeFull.step3`) }}</li>
         </ol>
         <p class="gd-page__store-note">{{ t(`${MB_KEY}.storeFull.note`) }}</p>
+        <p v-if="deviceLinkFailed" role="alert">{{ t("account.windows.open_failed") }} {{ deviceManagementUrl }}</p>
         <div class="gd-page__store-actions">
           <button class="gd-page__retry" type="button" @click="openDeviceManagement">{{ t(`${MB_KEY}.storeFull.openDevices`) }}</button>
           <button v-for="instance in storeDeviceGroupFull.instances" :key="instance" class="gd-page__retry" type="button" @click="retryStoreInstall(instance)">{{ t(`${MB_KEY}.storeFull.retry`, { instance }) }}</button>
@@ -408,7 +409,7 @@ function cancelInstanceName() {
 
     <!-- 骨架 -->
     <div v-if="pageLoading && !hasVersions" class="gd-page__scope">
-      <CoSkeleton variant="list" :rows="4" :label="t('common.loading')" />
+      <CoSkeleton variant="game-download" :rows="4" :label="t(`${MB_KEY}.loading_versions`)" />
       <!-- 清单拉取期间展示内核随机提示，骨架之外再给一点可读内容 -->
       <TipsRotator compact />
     </div>
@@ -662,7 +663,7 @@ function cancelInstanceName() {
   margin-top: var(--copper-space-2);
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -690,7 +691,7 @@ function cancelInstanceName() {
 .gd-play-task__cancel {
   border: 0;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
 }
@@ -773,7 +774,9 @@ function cancelInstanceName() {
   padding: var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -907,7 +910,7 @@ function cancelInstanceName() {
 /* 已生效的非默认档位：立刻可读地告诉用户「列表被筛过了」。 */
 .gd-filter__trigger--on {
   border-color: var(--copper-accent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   background: color-mix(in srgb, var(--copper-accent) 8%, var(--copper-surface));
 }
 
@@ -955,7 +958,9 @@ function cancelInstanceName() {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: none;
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
@@ -978,9 +983,11 @@ function cancelInstanceName() {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.gd-filter__option:hover {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .gd-filter__option:hover { background-color: var(--copper-material-item-hover); }
 }
+.gd-filter__option:focus-visible { background-color: var(--copper-material-item-hover); }
+.gd-filter__option:active { background-color: var(--copper-material-item-pressed); }
 
 .gd-filter__option-mark {
   flex-shrink: 0;
@@ -990,7 +997,7 @@ function cancelInstanceName() {
 
 .gd-filter__option-mark--on,
 .gd-filter__option--selected {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 /* ---------------------------------------------------------------- 全部版本 */
@@ -1004,7 +1011,7 @@ function cancelInstanceName() {
   overflow: hidden;
   border: none;
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -1023,9 +1030,11 @@ function cancelInstanceName() {
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.gd-group__head:hover {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .gd-group__head:hover { background-color: var(--copper-material-item-hover); }
 }
+.gd-group__head:focus-visible { background-color: var(--copper-material-item-hover); }
+.gd-group__head:active { background-color: var(--copper-material-item-pressed); }
 
 .gd-group__title {
   font-weight: 700;
@@ -1094,22 +1103,6 @@ function cancelInstanceName() {
   gap: var(--copper-space-1);
 }
 
-/* ---------------------------------------------------------------- 骨架 */
-
-.gd-top--skeleton {
-  box-shadow: none;
-}
-
-.gd-top--skeleton .gd-skeleton-line {
-  height: 14px;
-  border-radius: var(--copper-radius-sm);
-  background: var(--copper-surface-3);
-}
-
-.gd-top--skeleton .gd-skeleton-line--short {
-  width: 60%;
-}
-
 .spin {
   animation: spin 1.2s linear infinite;
 }
@@ -1120,7 +1113,9 @@ function cancelInstanceName() {
   }
 }
 .gd-page__store-dialog { position: fixed; inset: 0; z-index: 110; display: grid; place-items: center; padding: var(--copper-space-4); background: var(--copper-overlay); }
-.gd-page__store-panel { position: relative; width: min(540px, 100%); max-height: min(84vh, 760px); overflow: auto; display: flex; flex-direction: column; gap: var(--copper-space-3); padding: var(--copper-space-5); background: var(--copper-surface); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
+.gd-page__store-panel { position: relative; width: min(540px, 100%); max-height: min(84vh, 760px); overflow: auto; display: flex; flex-direction: column; gap: var(--copper-space-3); padding: var(--copper-space-5); background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter); border-radius: var(--copper-radius-card); box-shadow: var(--copper-shadow-card); }
 .gd-page__store-panel h2, .gd-page__store-panel p { margin: 0; }
 .gd-page__store-panel h2 { padding-right: 32px; font-size: var(--copper-font-size-lg); }
 .gd-page__store-panel p, .gd-page__store-panel li { color: var(--copper-text-secondary); font-size: var(--copper-font-size-sm); line-height: 1.55; overflow-wrap: anywhere; }
@@ -1147,7 +1142,9 @@ function cancelInstanceName() {
   flex-direction: column;
   gap: var(--copper-space-3);
   padding: 20px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
 }

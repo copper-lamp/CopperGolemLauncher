@@ -325,6 +325,9 @@ function goBack() {
 }
 
 .gd-detail__form {
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  padding: var(--copper-space-3);
   display: flex;
   flex-direction: column;
   gap: var(--copper-space-3);
@@ -350,7 +353,7 @@ function goBack() {
   gap: 6px;
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -370,7 +373,7 @@ function goBack() {
 .gd-detail__task-cancel {
   border: 0;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
 }

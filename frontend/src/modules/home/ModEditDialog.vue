@@ -149,7 +149,9 @@ async function save() {
 
 .mod-dialog__card {
   width: min(420px, calc(100vw - 48px));
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   border: 0; box-shadow: var(--copper-shadow-card);
   border-radius: var(--copper-radius-card);
   box-shadow: var(--copper-shadow-card);
@@ -225,7 +227,7 @@ async function save() {
   justify-content: flex-end;
   gap: var(--copper-space-2);
   padding: var(--copper-space-3) var(--copper-space-4);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-inset, var(--copper-surface-2));
 }
 
 @keyframes mod-dialog-fade {

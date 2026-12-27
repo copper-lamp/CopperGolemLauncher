@@ -196,9 +196,9 @@ onUnmounted(() => {
   flex-direction: column;
   gap: var(--copper-space-4);
   padding: var(--copper-space-4);
-  border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface);
-  box-shadow: var(--copper-shadow-subtle);
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  box-shadow: var(--copper-shadow-card);
 }
 
 /* 虚线框：安装快捷方式。不描边实线，虚线本身就是"可以扔进来"的提示。 */

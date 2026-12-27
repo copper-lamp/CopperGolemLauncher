@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="copper_voice_channel">Live voice</string>
+    <string name="copper_voice_notification_title">CopperGolem live voice</string>
+    <string name="copper_voice_notification_connecting">Connecting to the voice relay</string>
+    <string name="copper_voice_notification_live">Microphone in use</string>
+    <string name="copper_voice_notification_muted">Microphone muted</string>
+    <string name="copper_voice_notification_stop">Stop voice</string>
+</resources>

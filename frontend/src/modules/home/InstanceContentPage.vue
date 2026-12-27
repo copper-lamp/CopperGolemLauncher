@@ -288,9 +288,11 @@ onUnmounted(() => { disposed = true; offContentChanged?.(); });
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.item:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .item:not(.item--active, :disabled):hover { background-color: var(--copper-material-item-hover); }
 }
+.item:not(.item--active, :disabled):focus-visible { background-color: var(--copper-material-item-hover); }
+.item:not(.item--active, :disabled):active { background-color: var(--copper-material-item-pressed); }
 
 .item--active {
   background: color-mix(in srgb, var(--copper-accent) 14%, transparent);

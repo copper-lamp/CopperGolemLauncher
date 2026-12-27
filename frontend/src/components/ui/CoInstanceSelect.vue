@@ -21,7 +21,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: string;
     /** 选项：`icon` 为实例封面的 data URL，缺失时用占位图标。 */
-    options: Array<{ value: string; label: string; icon?: string | null }>;
+    options: Array<{ value: string; label: string; icon?: string | null; runningLabel?: string }>;
     /** 占位图标（实例用 Gamepad2，客户端用 PlugZap）。 */
     icon?: Component;
     variant?: "pill" | "block";
@@ -33,6 +33,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  open: [];
   "update:modelValue": [value: string];
 }>();
 
@@ -79,6 +80,7 @@ watch(() => props.disabled, disabled => { if (disabled) close(); });
 
 watch(open, (value) => {
   if (value) {
+    emit("open");
     document.addEventListener("pointerdown", onDocumentPointerDown);
     document.addEventListener("keydown", onKeydown);
   } else {
@@ -156,6 +158,8 @@ async function onControlKeydown(event: KeyboardEvent) {
             <component :is="selectIcon" v-else :size="20" :stroke-width="1.6" />
           </span>
           <span class="instance-select__option-label" :title="option.label">{{ option.label }}</span>
+          <span v-if="option.runningLabel" class="instance-select__running" role="img"
+            :aria-label="option.runningLabel" :title="option.runningLabel" />
         </button>
       </div>
     </Transition>
@@ -163,6 +167,10 @@ async function onControlKeydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
+.instance-select__running {
+  margin-inline-start: auto; flex: 0 0 8px; height: 8px;
+  border-radius: 50%; background: var(--copper-success);
+}
 .instance-select {
   position: relative;
   min-width: 0;
@@ -267,7 +275,9 @@ async function onControlKeydown(event: KeyboardEvent) {
   gap: 2px;
   padding: 6px;
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow);
 }
 

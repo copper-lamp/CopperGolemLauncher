@@ -43,6 +43,8 @@ parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
 sha1 = "0.10"
 sha2 = "0.10"
+chrono = "0.4"
+zeroize = "1"
 ed25519-dalek = { version = "2", features = ["signature"] }
 openssl = "0.10"
 semver = "1"
@@ -54,6 +56,8 @@ tempfile = "3"
 # 内置 LIP 的 git 客户端：解压 packfile 对象与 delta 流。
 flate2 = "1"
 png = "0.17"
+# Wallpaper raster decoding with explicit format and allocation limits.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 base64 = "0.21"
 quick-xml = "0.41"
 async-trait = "0.1"
@@ -74,6 +78,8 @@ copper-native-module-protocol = { path = "../copper-native-module-protocol" }
 copper-core-hook = { path = "../native/hook" }
 
 [target.'cfg(windows)'.dependencies]
+# keyring 3 has no default backend; match BMCBL and persist in Credential Manager.
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream", "gzip"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
@@ -121,8 +127,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # 桌面平台专属依赖：
 # - keyring：系统密钥环，无 Android 后端（Android 走 Keystore，见 platform/secret.rs）。
 # - self-replace：更新时自替换可执行文件，移动端由应用商店分发，不适用。
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+[target.'cfg(all(not(windows), not(any(target_os = "android", target_os = "ios"))))'.dependencies]
 keyring = "3"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 self-replace = "1"
 tauri-plugin-single-instance = "2"
 
@@ -134,3 +142,11 @@ tauri-plugin-single-instance = "2"
 # 用了等于在真机上留一颗「第一次读写凭证就崩溃」的雷。
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+tokio-util = { version = "0.7", features = ["codec"] }
+futures-util = { version = "0.3", features = ["sink"] }
+wasmi = { version = "0.46", default-features = false, features = ["std"] }
+wasmparser = { version = "0.228.0", default-features = false, features = ["validate", "features"] }

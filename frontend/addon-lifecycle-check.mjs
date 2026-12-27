@@ -74,7 +74,7 @@ const context = {
 Object.assign(deps, evaluateModule(context, moduleSource("addonScope").replace(/^import .*?;$/gm, "")));
 const source = moduleSource("addonRuntime").replace(/^import .*?;$/gm, "")
   .replaceAll("await import(/* @vite-ignore */ entry.href)", "await globalThis.deps.importAddon(entry.href, descriptor.sdk_version)");
-const { loadAddonFrontends } = evaluateModule(context, "const {listen,call,registerModule,unregisterModule,createAddonScope,createAddonRouteRefresh,activateSdkAddon}=globalThis.deps;\n" + source);
+const { loadAddonFrontends } = evaluateModule(context, "const {listen,call,registerModule,unregisterModule,createAddonScope,createAddonRouteRefresh,activateSdkAddon}=globalThis.deps; const createInstalledWorkerRuntime=()=>({reconcile(){}});\n" + source);
 const router = {
   hasRoute: name => routes.has(name),
   addRoute(route) { routes.add(route.name); return () => routes.delete(route.name); },

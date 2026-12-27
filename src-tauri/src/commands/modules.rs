@@ -84,7 +84,8 @@ pub fn modules_runtime_reload(
 
 /// 切换模块启用状态：附加模块即时热装载/热卸载，内置模块下次启动生效。
 #[tauri::command]
-pub fn modules_set_enabled(
+pub async fn modules_set_enabled(
+    _app: tauri::AppHandle,
     kernel: State<'_, KernelContext>,
     native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
@@ -101,6 +102,12 @@ pub fn modules_set_enabled(
         if !enabled {
             // Prevent any new activation before waiting for the existing session.
             crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            {
+                use tauri::Manager;
+                _app.state::<crate::registry::native_backend::v5::ExtensionGenerations>().retire_module(&_app, &id).await
+                    .map_err(|error| into_command_error(KernelError::Module(error.message)))?;
+            }
             native.retire_checked(&id).map_err(|error| {
                 into_command_error(KernelError::Module(error.to_string()))
             })?;
@@ -112,6 +119,11 @@ pub fn modules_set_enabled(
         native_install::set_enabled(kernel, &id, enabled, native_digest.as_deref(), native_approval_id.as_deref())
             .map_err(into_command_error)?;
         if enabled {
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            if native_install::v5_frontend_manifest(kernel, &id).is_some() {
+                kernel.events().publish("modules-changed", serde_json::json!({ "id": id }));
+                return Ok(());
+            }
             let report = hot_load(kernel, &id);
             if !report.loaded {
                 return Err(into_command_error(KernelError::Module(
@@ -366,7 +378,8 @@ pub fn modules_installed_addons(kernel: State<'_, KernelContext>) -> CommandResu
 /// 2. 内置模块（`origin == Builtin`）—— 随内核编译，物理上就不存在可删的目录；
 /// 3. 模块正在运行 —— 运行中的模块必须先停止，否则会留下无法回收的幽灵模块。
 #[tauri::command]
-pub fn modules_uninstall(
+pub async fn modules_uninstall(
+    _app: tauri::AppHandle,
     kernel: State<'_, KernelContext>,
     native: State<'_, crate::registry::native_backend::NativeBackends>,
     id: String,
@@ -411,6 +424,12 @@ pub fn modules_uninstall(
 
     if is_native {
         crate::registry::native_install::disable_for_retirement(kernel, &id).map_err(into_command_error)?;
+        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+        {
+            use tauri::Manager;
+            _app.state::<crate::registry::native_backend::v5::ExtensionGenerations>().retire_module(&_app, &id).await
+                .map_err(|error| into_command_error(KernelError::Module(error.message)))?;
+        }
         native.retire_checked(&id).map_err(|error| {
             into_command_error(KernelError::Module(error.to_string()))
         })?;

@@ -24,6 +24,8 @@ pub struct VersionView {
     pub enable_editor_mode: bool,
     /// 以控制台子系统启动（改写游戏 exe 的 PE Subsystem，启动链路消费）。
     pub enable_console: bool,
+    pub use_copper_account: bool,
+    pub copper_account_supported: bool,
     /// 该游戏版本是否支持编辑器模式。不支持时 `enable_editor_mode` 会被忽略，
     /// 前端据此禁用开关并说明原因，而不是给一个必然启动失败的 `-Editor true`。
     pub editor_supported: bool,
@@ -89,6 +91,8 @@ pub(crate) fn to_view(root: &std::path::Path, mut meta: VersionMeta) -> VersionV
         enable_isolation: true,
         enable_editor_mode: meta.enable_editor_mode,
         enable_console: meta.enable_console,
+        use_copper_account: meta.uses_copper_account(),
+        copper_account_supported: meta.supports_copper_account(),
         registered: meta.registered,
         loader: meta.loader.clone(),
         mode: effective_mode(&meta),

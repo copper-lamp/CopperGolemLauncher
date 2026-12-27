@@ -10,7 +10,9 @@ import { showToast } from "../composables/useToast";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useRoute, useRouter } from "vue-router";
 
+import ExtensionCommands from "../modules/views/ExtensionCommands.vue";
 import AccountMenu from "./AccountMenu.vue";
+import WindowsAccountMenu from "./WindowsAccountMenu.vue";
 import AndroidAccountCard from "./AndroidAccountCard.vue";
 import UpdateBadge from "./update/UpdateBadge.vue";
 import { setDiagnosticOpen } from "../diag";
@@ -26,7 +28,7 @@ const route = useRoute();
 const router = useRouter();
 
 // 移动端没有窗口装饰，最小化 / 最大化 / 关闭按钮无意义，需隐藏（见 docs/平台适配.md 2.5）。
-const { isMobile, isAndroid } = usePlatform();
+const { isMobile, isAndroid, isWindows } = usePlatform();
 defineProps<{ maximized?: boolean }>();
 
 /**
@@ -211,6 +213,7 @@ function close() {
     </div>
     <div class="titlebar__spacer" :data-tauri-drag-region="nativeDragRegion" aria-hidden="true" />
     <!-- 更新入口：位于操作按钮左侧，独立控件，不参与操作区的 flex 布局 -->
+    <ExtensionCommands />
     <UpdateBadge />
     <!-- 页面注入操作区：各模块经 <Teleport to="#copper-titlebar-actions"> 放置按钮/切换。 -->
     <div class="titlebar__actions" id="copper-titlebar-actions" />
@@ -246,6 +249,7 @@ function close() {
       </div>
       <button class="titlebar__back" :title="t('titlebar.notifications')" :aria-label="t('titlebar.notifications')" @click="showToast(t('titlebar.notifications_pending'))"><Bell :size="18" /></button>
       <AndroidAccountCard v-if="isAndroid" />
+      <WindowsAccountMenu v-else-if="isWindows" />
       <AccountMenu v-else />
       <template v-if="!isMobile && appWindow">
         <div class="titlebar__sep" />
@@ -289,7 +293,9 @@ function close() {
   height: var(--copper-titlebar-h);
   flex-shrink: 0;
   padding-left: var(--copper-space-3);
-  background: var(--copper-bg);
+  background: var(--copper-material-wallpaper-tint, var(--copper-bg));
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
 }
 
 .titlebar__left {
@@ -567,7 +573,9 @@ button.titlebar__crumb:hover {
   width: min(360px, calc(100vw - 24px));
   padding: 12px;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface, var(--copper-bg));
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-lg, 0 8px 28px rgb(0 0 0 / 18%));
   color: var(--copper-text);
 }

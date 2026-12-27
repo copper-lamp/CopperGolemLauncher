@@ -262,12 +262,56 @@ fn build_hook_dll(
     );
 }
 
+// BLoader is a pinned, independent workspace. Always let its own incremental
+// build determine freshness; never embed an unverified prebuilt DLL.
+fn export_bloader_dll_path() {
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64") {
+        return;
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let source = root.join("..").join("native").join("bloader");
+    let manifest = source.join("Cargo.toml");
+    assert!(
+        manifest.is_file(),
+        "pinned BLoader source is missing; run `git submodule update --init --recursive -- native/bloader` from the repository root"
+    );
+    let patch = root.join("..").join("native").join("bloader-copper.patch");
+    println!("cargo:rerun-if-changed={}", patch.display());
+    assert!(patch.is_file(), "managed BLoader patch missing: {}", patch.display());
+    let git_apply = |options: &[&str]| {
+        std::process::Command::new("git").current_dir(&source).arg("apply")
+            .args(options).arg(&patch).status().expect("start git apply for BLoader")
+    };
+    if !git_apply(&["--reverse", "--check"]).success() {
+        assert!(git_apply(&["--check"]).success(), "BLoader patch does not match pinned source");
+        assert!(git_apply(&[]).success(), "apply managed BLoader patch failed");
+    }
+    for name in ["src", "resources", "vendor", "Cargo.toml", "Cargo.lock", "build.rs"] {
+        println!("cargo:rerun-if-changed={}", source.join(name).display());
+    }
+    let target_dir = root.join("..").join("target").join("bloader-embed");
+    let target = std::env::var("TARGET").unwrap();
+    let profile = std::env::var("PROFILE").unwrap();
+    let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap());
+    cargo.current_dir(&source).args(["build", "--locked", "--manifest-path"])
+        .arg(&manifest).args(["--target", &target])
+        .env("CARGO_TARGET_DIR", &target_dir);
+    if profile == "release" { cargo.arg("--release"); }
+    let status = cargo.status().expect("start pinned BLoader build");
+    assert!(status.success(), "pinned BLoader build failed: {status}");
+    let dll = target_dir.join(target).join(if profile == "release" { "release" } else { "debug" }).join("BLoader.dll");
+    assert!(dll.is_file(), "BLoader artifact missing: {}", dll.display());
+    println!("cargo:rustc-env=COPPER_BLOADER_DLL={}", dll.display());
+    println!("cargo:rerun-if-changed={}", dll.display());
+}
+
 fn main() {
     // 只在目标平台是 Windows 时嵌清单：构建脚本跑在宿主上，用 `cfg(windows)` 会在
     // 「Windows 宿主 + 安卓目标」时错误地嵌进一份 COFF 资源库（见文件头说明）。
     if target_is_windows() {
         embed_app_manifest();
         export_hook_dll_path();
+        export_bloader_dll_path();
     }
     // `new_without_app_manifest()` 对所有平台都给：它关掉的是 `tauri-build` 自己那份
     // `RT_MANIFEST`。本 crate 的 Windows 资源由上面的 `embed_app_manifest()` 独占提供，

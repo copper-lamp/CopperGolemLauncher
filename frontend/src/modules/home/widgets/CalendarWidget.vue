@@ -511,7 +511,9 @@ function occurrenceLabel(day: DayKey): string {
   min-width: 0;
   padding: clamp(10px, 4%, 18px);
   border-radius: 20px;
-  background: var(--copper-surface);
+  background: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
 }
 .calendar__sheet-header { align-items: flex-start; }
@@ -545,7 +547,7 @@ function occurrenceLabel(day: DayKey): string {
   background: var(--calendar-tile);
 }
 .calendar__check { width: 30px; padding: 0; border-radius: 9px; background: var(--copper-surface); box-shadow: var(--copper-shadow-subtle); }
-.calendar__entry--done .calendar__check { color: var(--copper-accent); }
+.calendar__entry--done .calendar__check { color: var(--copper-accent-text); }
 .calendar__entry-copy { flex: 1; min-width: 0; padding-top: 2px; overflow-wrap: anywhere; }
 .calendar__entry-name { font-size: 13px; font-weight: 650; }
 .calendar__entry--done .calendar__entry-name { color: var(--copper-text-secondary); text-decoration: line-through; }
@@ -563,8 +565,8 @@ function occurrenceLabel(day: DayKey): string {
   padding: 4px 7px;
   border: none;
   border-radius: var(--copper-radius-control);
-  background: var(--copper-surface);
-  color: var(--copper-accent);
+  background: var(--copper-material-card);
+  color: var(--copper-accent-text);
   box-shadow: var(--copper-shadow-subtle);
   font: inherit;
   font-size: var(--widget-meta-size);
@@ -596,8 +598,8 @@ function occurrenceLabel(day: DayKey): string {
 }
 textarea.calendar__input { resize: vertical; }
 .calendar__form-actions { display: flex; justify-content: flex-end; }
-.calendar__save { background: var(--copper-accent); color: var(--copper-surface); }
-.calendar__save:hover, .calendar__save:focus-visible { background: var(--copper-accent); color: var(--copper-surface); filter: brightness(.92); }
+.calendar__save { background: var(--copper-accent); color: var(--copper-accent-foreground); }
+.calendar__save:hover, .calendar__save:focus-visible { background: var(--copper-accent); color: var(--copper-accent-foreground); box-shadow: var(--copper-shadow-raised); }
 .calendar__validation { margin: 0; color: var(--copper-danger); font-size: 12px; }
 .calendar-month-enter-active, .calendar-caption-enter-active, .calendar-sheet-enter-active {
   transition: transform var(--copper-motion-component-enter) var(--copper-easing), opacity var(--copper-motion-component-enter) var(--copper-easing);

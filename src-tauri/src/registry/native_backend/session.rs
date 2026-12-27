@@ -1,7 +1,7 @@
 use super::{cancelled, transport, NativeError};
 use crate::registry::{manifest::ModuleManifest, native_grants::NativeGrants, native_install, package};
 use crate::state::KernelContext;
-use copper_native_module_protocol::{encode_frame, Outcome, WireMessage, IPC_VERSION, MAX_IN_FLIGHT};
+use copper_native_module_protocol::{encode_frame, Outcome, WireMessage, MAX_IN_FLIGHT};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::{collections::{HashMap, VecDeque}, path::Path, sync::{Arc, Weak}, time::Duration};
@@ -82,17 +82,14 @@ impl ModuleSlot {
             .map_err(|_| NativeError::new("integrity_failed", "Native module installation is not available"))?;
         let receipt = native_install::prepare_load(&kernel, id, &dir, manifest)
             .map_err(|_| NativeError::new("integrity_failed", "Native module installation does not match its receipt"))?;
+        let sha = receipt.executable_sha256.as_deref().ok_or_else(NativeError::inactive)?;
         let data_root = kernel.paths().data_dir();
         let durable_root = data_root.join("module_data").join(id);
         let mut guard = PendingUpgrade::new(app.clone(), id, &receipt.digest, receipt.pending_upgrade);
-        // An in-process candidate cannot be probed: the probe would map the
-        // candidate library, and a mapped library can never be unloaded, so the
-        // real generation could not start afterwards. The first real handshake is
-        // the probe; a failure rolls the upgrade back and asks for a restart.
-        if receipt.pending_upgrade && !transport::in_process() {
+        if receipt.pending_upgrade {
             let probe = tempfile::Builder::new().prefix("cglm-probe-").tempdir_in(data_root)
                 .map_err(|_| NativeError::new("data_unavailable", "Cannot open isolated upgrade data"))?;
-            let session = self.spawn(app, id, manifest, &dir, probe.path(), &receipt.executable_sha256, true)?;
+            let session = self.spawn(app, id, manifest, &dir, probe.path(), sha, true)?;
             guard.session = Some(session.clone());
             session.await_ready().await?;
             session.shutdown_checked()?;
@@ -104,7 +101,7 @@ impl ModuleSlot {
         if durable != root.join("module_data").join(id) {
             return Err(NativeError::new("data_unavailable", "Module data directory must not be redirected"));
         }
-        let session = self.spawn(app, id, manifest, &dir, &durable, &receipt.executable_sha256, false)?;
+        let session = self.spawn(app, id, manifest, &dir, &durable, sha, false)?;
         if receipt.pending_upgrade { guard.session = Some(session.clone()); }
         session.await_ready().await?;
         if receipt.pending_upgrade {
@@ -119,28 +116,21 @@ impl ModuleSlot {
         let mut state = self.state.lock();
         if state.retired { return Err(NativeError::inactive()); }
         if !probe {
-            if transport::in_process() {
-                // A mapped library cannot be unloaded, so a second generation of
-                // this image can never run in this process, whatever happened to
-                // the first one. Ask for a launcher restart instead of pretending.
-                if transport::already_loaded(id) { return Err(transport::restart_required()); }
-            } else {
-                let now = Instant::now();
-                state.starts.retain(|t| now - *t < RESTART_WINDOW);
-                if state.starts.len() >= MAX_STARTS {
-                    return Err(NativeError::new("restart_limit", "Native module restart limit reached; try again later"));
-                }
-                state.starts.push_back(now);
+            let now = Instant::now();
+            state.starts.retain(|t| now - *t < RESTART_WINDOW);
+            if state.starts.len() >= MAX_STARTS {
+                return Err(NativeError::new("restart_limit", "Native module restart limit reached; try again later"));
             }
+            state.starts.push_back(now);
         }
         if let Some(previous) = &state.session {
             previous.shutdown_checked()?;
         }
         state.session = None;
-        let verified = package::verify_native_executable(dir, manifest, sha)
+        let mut verified = package::verify_native_executable(dir, manifest, sha)
             .map_err(|_| NativeError::new("integrity_failed", "Native executable failed verification"))?;
-        let caps = manifest.native_backend().ok_or_else(NativeError::inactive)?.capabilities.clone();
-        let session = Session::start(app, id, caps, verified.path(), dir, data, probe)?;
+        let backend = manifest.native_backend().ok_or_else(NativeError::inactive)?;
+        let session = Session::start(app, id, backend.capabilities.clone(), &mut verified, sha, dir, data, probe, backend.ipc_version, uuid::Uuid::new_v4())?;
         state.session = Some(session.clone());
         Ok(session)
     }
@@ -184,12 +174,19 @@ pub(super) struct Session {
     outbox: mpsc::Sender<Vec<u8>>,
     status: watch::Sender<Status>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, NativeError>>>>,
+    published: std::sync::atomic::AtomicBool,
+    revoked: tokio_util::sync::CancellationToken,
+    drained: tokio_util::sync::CancellationToken,
+    last_activity: Mutex<Instant>,
 }
 
 impl Session {
-    fn start(app: &AppHandle, id: &str, caps: Vec<String>, exe: &Path, dir: &Path, data: &Path, probe: bool) -> Result<Arc<Self>, NativeError> {
-        let identity = uuid::Uuid::new_v4().to_string();
-        let channel = transport::open(exe, dir, data, id, &identity)?;
+    fn start(app: &AppHandle, id: &str, caps: Vec<String>, exe: &mut package::VerifiedNativeExecutable, digest: &str, dir: &Path, data: &Path, probe: bool, wire_version: u32, generation: uuid::Uuid) -> Result<Arc<Self>, NativeError> {
+        if cfg!(any(windows, target_os = "android")) && wire_version != 2 {
+            return Err(NativeError::new("legacy_backend", "Only WASM IPC 2 is permitted"));
+        }
+        let identity = generation.to_string();
+        let channel = transport::open(exe, digest, dir, data, id, generation)?;
         let (outbox, mut frames) = mpsc::channel::<Vec<u8>>(MAX_IN_FLIGHT * 2);
         let (status, _) = watch::channel(Status::Starting);
         let session = Arc::new(Self {
@@ -199,6 +196,10 @@ impl Session {
             outbox,
             status,
             pending: Mutex::new(HashMap::new()),
+            published: std::sync::atomic::AtomicBool::new(wire_version == 1),
+            revoked: tokio_util::sync::CancellationToken::new(),
+            drained: tokio_util::sync::CancellationToken::new(),
+            last_activity: Mutex::new(Instant::now()),
         });
         let writer = Arc::downgrade(&session);
         let sink = channel.transport.clone();
@@ -211,14 +212,43 @@ impl Session {
                 if writer.upgrade().is_none_or(|s| !s.running()) { break; }
             }
         })?;
-        session.send(&WireMessage::Hello { version: IPC_VERSION, module_id: id.to_owned(), session: session.identity.clone() })?;
-        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, channel.inbound, probe, data.to_path_buf()));
+        session.send(&WireMessage::Hello { version: wire_version, module_id: id.to_owned(), session: session.identity.clone() })?;
+        tauri::async_runtime::spawn(Self::drive(Arc::downgrade(&session), app.clone(), caps, channel.inbound, probe, data.to_path_buf(), wire_version));
         Ok(session)
     }
 
-    fn running(&self) -> bool { !matches!(*self.status.borrow(), Status::Failed(_)) }
+    pub(super) fn busy_or_recent(&self) -> bool {
+        !self.pending.lock().is_empty() || self.last_activity.lock().elapsed() < Duration::from_secs(120)
+    }
 
-    async fn await_ready(&self) -> Result<(), NativeError> {
+    pub(super) fn set_published(&self, active: bool) {
+        self.published.store(active, std::sync::atomic::Ordering::Release);
+        if !active { self.revoked.cancel(); }
+    }
+
+    pub(super) async fn await_drained(&self) -> Result<(), NativeError> {
+        time::timeout(Duration::from_secs(3), self.drained.cancelled()).await
+            .map_err(|_| NativeError::new("tasks_pending", "Extension host tasks have not exited"))
+    }
+
+    pub(super) fn ready_to_publish(&self) -> bool {
+        self.backend.alive() && matches!(*self.status.borrow(), Status::Ready)
+    }
+
+    fn published(&self) -> bool {
+        self.published.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn start_candidate(app: &AppHandle, manifest: &ModuleManifest, dir: &Path, data: &Path, sha: &str, generation: uuid::Uuid) -> Result<Arc<Self>, NativeError> {
+        let mut image = package::verify_native_executable(dir, manifest, sha)
+            .map_err(|_| NativeError::new("integrity_failed", "Extension backend failed verification"))?;
+        let backend = manifest.native_backend().ok_or_else(NativeError::inactive)?;
+        Self::start(app, &manifest.id, backend.capabilities.clone(), &mut image, sha, dir, data, false, backend.ipc_version, generation)
+    }
+
+    pub(super) fn running(&self) -> bool { !matches!(*self.status.borrow(), Status::Failed(_)) }
+
+    pub(super) async fn await_ready(&self) -> Result<(), NativeError> {
         let mut status = self.status.subscribe();
         loop {
             match status.borrow_and_update().clone() {
@@ -235,32 +265,37 @@ impl Session {
         self.outbox.try_send(data).map_err(|_| NativeError::busy())
     }
 
-    async fn drive(session: Weak<Self>, app: AppHandle, caps: Vec<String>, mut incoming: mpsc::Receiver<std::io::Result<Option<WireMessage>>>, probe: bool, data: std::path::PathBuf) {
+    async fn drive(session: Weak<Self>, app: AppHandle, caps: Vec<String>, mut incoming: mpsc::Receiver<std::io::Result<Option<WireMessage>>>, probe: bool, data: std::path::PathBuf, wire_version: u32) {
         let (mut status, module_id, identity) = match session.upgrade() {
             Some(s) => (s.status.subscribe(), s.module_id.clone(), s.identity.clone()),
             None => return,
         };
-        let handshake = time::sleep(HANDSHAKE_TIMEOUT);
+        let Some((revoked, drained)) = session.upgrade().map(|s| (s.revoked.clone(), s.drained.clone())) else { return; };
+        // Drop last: the session has released link, observations and the task set.
+        let _drain = drained.drop_guard();
+        let handshake = time::sleep(if wire_version == 2 { Duration::from_secs(20) } else { HANDSHAKE_TIMEOUT });
         tokio::pin!(handshake);
         let mut ready = false;
         let mut tasks = tokio::task::JoinSet::new();
-        let instance_source = Arc::new(crate::registry::instance_source::SessionSources::default());
-        let observations = if !probe && caps.iter().any(|cap| cap == copper_native_module_protocol::core_services::OBSERVE) {
-            let download_owner = caps.iter().any(|cap| cap == copper_native_module_protocol::downloads::READ_CAPABILITY)
-                .then(|| module_id.clone());
-            Some(Arc::new(super::observations::Observations::new(app.state::<KernelContext>().events().clone(), download_owner)))
-        } else { None };
-        let log_budget = Arc::new(Mutex::new(crate::registry::core_services_host::LogBudget::default()));
-        let notice_budget = Arc::new(Mutex::new(crate::registry::core_services_host::LogBudget::default()));
+        let services = Arc::new(super::services::Services::new(&app, &module_id, &caps, probe));
         let mut host_pending = std::collections::HashSet::new();
         let mut exit_checks = time::interval(Duration::from_millis(250));
         let error = loop {
             tokio::select! {
+                biased;
+                _ = revoked.cancelled() => {
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
+                    return;
+                }
                 _ = &mut handshake, if !ready => break NativeError::new("handshake_timeout", "Native module did not complete its handshake"),
                 changed = status.changed() => {
                     if changed.is_err() || matches!(*status.borrow_and_update(), Status::Failed(_)) {
                         tasks.abort_all();
-                        app.state::<NativeGrants>().invalidate_owner(&module_id);
+                        while tasks.join_next().await.is_some() {}
+                        if wire_version == 1 { app.state::<NativeGrants>().invalidate_owner(&module_id); }
+                        #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+                        if wire_version == 2 { super::v5::backend_stopped(&app, &identity); }
                         return;
                     }
                 }
@@ -273,13 +308,14 @@ impl Session {
                 result = tasks.join_next(), if !tasks.is_empty() => {
                     let Some(s) = session.upgrade() else { return; };
                     let Some(Ok((id, outcome))) = result else { break NativeError::new("host_failure", "Host capability task failed"); };
+                    *s.last_activity.lock() = Instant::now();
                     host_pending.remove(&id);
                     if let Err(e) = s.send(&WireMessage::HostResponse { session: identity.clone(), id, outcome }) { break e; }
                 }
                 frame = incoming.recv() => {
                     let Some(s) = session.upgrade() else { return; };
                     match frame {
-                        Some(Ok(Some(WireMessage::Ready { version, module_id: id, session }))) if !ready && version == IPC_VERSION && id == module_id && session == identity => {
+                        Some(Ok(Some(WireMessage::Ready { version, module_id: id, session }))) if !ready && version == wire_version && id == module_id && session == identity => {
                             ready = true;
                             s.status.send_if_modified(|status| {
                                 if !matches!(status, Status::Starting) { return false; }
@@ -291,59 +327,35 @@ impl Session {
                             if let Some(tx) = s.pending.lock().remove(&id) {
                                 let result = match outcome {
                                     Outcome::Ok { value } => Ok(value),
-                                    Outcome::Error { .. } => Err(NativeError::new("backend_error", "Native module rejected the request")),
+                                    Outcome::Error { code, .. } => {
+                                        let public = ["invalid_arguments", "invalid_route", "unsupported_transport", "no_instance",
+                                            "vnt_join_failed", "vpn_failed", "game_launch_failed", "busy", "no_routes", "revision_conflict"]
+                                            .into_iter().find(|allowed| *allowed == code.as_str()).unwrap_or("backend_error");
+                                        Err(NativeError::new(public, "Extension rejected the request"))
+                                    }
                                 };
                                 let _ = tx.send(result);
                             }
                         }
                         Some(Ok(Some(WireMessage::HostRequest { session, id, method, params }))) if ready && (!probe || crate::registry::native_injections::is_probe_method(&method)) && session == identity && super::request_uuid(&id).is_ok() && method.len() <= 128 => {
+                            *s.last_activity.lock() = Instant::now();
                             if host_pending.len() >= MAX_IN_FLIGHT || !host_pending.insert(id.clone()) {
                                 break NativeError::new("protocol_error", "Native module exceeded its host request limits");
                             }
+                            if wire_version == 2 && !s.published() {
+                                host_pending.remove(&id);
+                                if let Err(e) = s.send(&WireMessage::HostResponse { session: identity.clone(), id,
+                                    outcome: Outcome::Error { code: "candidate_not_published".into(), message: "Candidate has no published host grants".into() } }) { break e; }
+                                continue;
+                            }
                             let (app, module_id, caps) = (app.clone(), module_id.clone(), caps.clone());
-                            let sources = instance_source.clone();
+                            let generation = identity.clone();
+                            let services = services.clone();
                             let data = data.clone();
-                            let observations = observations.clone();
-                            let log_budget = log_budget.clone();
-                            let notice_budget = notice_budget.clone();
+                            let active = revoked.clone();
                             tasks.spawn(async move {
-                                let result = if crate::registry::instance_source::is_method(&method) {
-                                    sources.dispatch(app, &caps, &method, params).await
-                                } else if method == copper_native_module_protocol::core_services::NOTICE_SHOW {
-                                    notice_budget.lock().notify(&app, &module_id, &caps, params)
-                                } else if method == copper_native_module_protocol::core_services::LOG_WRITE {
-                                    log_budget.lock().write(&module_id, &caps, params)
-                                } else if method == copper_native_module_protocol::core_services::POLL_EVENTS {
-                                    match observations {
-                                        Some(observer) => observer.poll(params),
-                                        None => Err(NativeError::new("capability_denied", "Event observation is not granted")),
-                                    }
-                                } else if method == copper_native_module_protocol::providers::DISCOVER {
-                                    super::providers::discover(&app, &caps, params)
-                                } else if method == copper_native_module_protocol::providers::CALL {
-                                    super::providers::call(&app, &module_id, &caps, params).await
-                                } else if crate::registry::core_services_host::is_method(&method) {
-                                    crate::registry::core_services_host::dispatch(&app, &module_id, &caps, &method, params).await
-                                } else if method == copper_native_module_protocol::downloads::RESTORE_BACKUP {
-                                    crate::registry::download_host::restore_backup(&app, &module_id, &caps, params).await
-                                } else if method == copper_native_module_protocol::downloads::INSTALL_CONTENT {
-                                    crate::registry::download_host::install_content(&app, &module_id, &caps, params).await
-                                } else if method == copper_native_module_protocol::downloads::SUBMIT {
-                                    let params = super::providers::apply_download_mirror(&app, &module_id, &caps, params).await;
-                                    crate::registry::download_host::submit(&app, &module_id, &caps, &data, params).await
-                                } else if let Some(action) = copper_native_module_protocol::downloads::Control::from_method(&method) {
-                                    crate::registry::download_host::control(&app, &module_id, &caps, action, params).await
-                                } else if method == copper_native_module_protocol::downloads::LIST {
-                                    crate::registry::download_host::list(&app, &module_id, &caps, params).await
-                                } else if method == copper_native_module_protocol::downloads::GET {
-                                    crate::registry::download_host::get(&app, &module_id, &caps, params).await
-                                } else if crate::registry::theme_host::is_method(&method) {
-                                    crate::registry::theme_host::dispatch(&app, &caps, &method, params).await
-                                } else if crate::registry::workshop_host::is_method(&method) {
-                                    crate::registry::workshop_host::dispatch(&app, &module_id, &caps, &data, &method, params).await
-                                } else {
-                                    app.state::<NativeGrants>().dispatch_host_request(&module_id, &caps, &method, params).await
-                                };
+                                if active.is_cancelled() { return (id, Outcome::Error { code: "inactive".into(), message:"Generation retired".into() }); }
+                                let result = services.dispatch(app, module_id, generation, caps, method, params, data, wire_version).await;
                                 let outcome = match result {
                                     Ok(value) => Outcome::Ok { value },
                                     Err(e) => Outcome::Error { code: e.code.into(), message: e.message },
@@ -359,9 +371,12 @@ impl Session {
             }
         };
         tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
         if let Some(s) = session.upgrade() {
             s.fail(error);
-            app.state::<NativeGrants>().invalidate_owner(&module_id);
+            if wire_version == 1 { app.state::<NativeGrants>().invalidate_owner(&module_id); }
+            #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "android", target_arch = "aarch64")))]
+            if wire_version == 2 { super::v5::backend_stopped(&app, &identity); }
         }
     }
 
@@ -370,8 +385,9 @@ impl Session {
     }
 
     pub(super) async fn request_with_timeout_policy(&self, method: &str, params: Value, deadline: Instant, mut cancellation: watch::Receiver<bool>, retire_on_timeout: bool) -> Result<Value, NativeError> {
-        if *cancellation.borrow() { return Err(NativeError::cancelled()); }
+        if self.revoked.is_cancelled() || *cancellation.borrow() { return Err(NativeError::cancelled()); }
         if Instant::now() >= deadline { return Err(NativeError::new("timeout", "Native module request expired before dispatch")); }
+        *self.last_activity.lock() = Instant::now();
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         {
@@ -385,6 +401,7 @@ impl Session {
         guard.sent = true;
         tokio::select! {
             biased;
+            _ = self.revoked.cancelled() => Err(NativeError::inactive()),
             _ = cancelled(&mut cancellation) => Err(NativeError::cancelled()),
             result = rx => result.unwrap_or_else(|_| Err(NativeError::new("process_exit", "Native module response was lost"))),
             _ = time::sleep_until(deadline) => {
@@ -410,7 +427,7 @@ impl Session {
         for (_, tx) in self.pending.lock().drain() { let _ = tx.send(Err(error.clone())); }
     }
 
-    fn shutdown_checked(&self) -> Result<(), NativeError> {
+    pub(super) fn shutdown_checked(&self) -> Result<(), NativeError> {
         if self.running() {
             let _ = self.send(&WireMessage::Shutdown { session: self.identity.clone() });
             self.mark_stopped(NativeError::inactive());

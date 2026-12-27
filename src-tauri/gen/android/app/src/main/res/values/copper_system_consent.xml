@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="copper_microphone_consent">Microphone access</string>
+    <string name="copper_system_consent_request">Extension %1$s is requesting this Android capability. Continue to the system prompt?</string>
+    <string name="copper_voice_start">%1$s requests voice. Microphone audio will be sent to %2$s, room %3$s. %4$s</string>
+    <string name="copper_voice_shared">Game controls enabled.</string>
+    <string name="copper_voice_private">Game controls disabled.</string>
+    <string name="copper_voice_retry">Voice could not start. If Android requested a permission, grant it and retry.</string>
+</resources>

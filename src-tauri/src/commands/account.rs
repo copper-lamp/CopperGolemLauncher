@@ -23,7 +23,7 @@ pub fn account_current(kernel: State<'_, KernelContext>) -> CommandResult<Option
 /// 全部已登录账户（当前启动账户排在最前）。
 #[tauri::command]
 pub fn account_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec<AccountInfo>> {
-    Ok(kernel.account().list())
+    kernel.account().list_checked().map_err(into_command_error)
 }
 
 /// 切换当前启动账户。
@@ -44,10 +44,167 @@ pub fn account_remove(
     kernel: State<'_, KernelContext>,
     account_id: String,
 ) -> CommandResult<()> {
-    kernel
-        .account()
-        .remove(&account_id)
-        .map_err(into_command_error)
+    kernel.account().remove(&account_id).map_err(into_command_error)?;
+    #[cfg(windows)]
+    if kernel.settings().get::<String>("windows.xbox.selection").as_deref() == Some(account_id.as_str()) {
+        kernel.settings().set("windows.xbox.selection", &Option::<String>::None).map_err(into_command_error)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn account_windows_system_probe() -> CommandResult<crate::services::system_xbox_account::SystemXboxAccount> {
+    tauri::async_runtime::spawn_blocking(crate::services::system_xbox_account::probe).await
+        .map_err(|_| into_command_error(KernelError::Account("读取系统 Xbox 账号失败，请重试".into())))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn account_windows_avatar_preview(url: String) -> Option<String> {
+    use base64::Engine as _;
+    use crate::services::system_xbox_account::valid_avatar_url;
+    const MAX_BYTES: usize = 256 * 1024;
+    let url = valid_avatar_url(&url)?;
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 || valid_avatar_url(attempt.url().as_str()).is_none() {
+                attempt.stop()
+            } else { attempt.follow() }
+        })).build().ok()).as_ref()?;
+    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    if response.content_length().is_some_and(|len| len > MAX_BYTES as u64) { return None; }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_BYTES - bytes.len() { return None; }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mime = match image::guess_format(&bytes).ok()? {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::WebP => "image/webp",
+        image::ImageFormat::Gif => "image/gif",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn account_windows_xbox_selection(kernel: State<'_, KernelContext>) -> Option<String> {
+    kernel.settings().get("windows.xbox.selection")
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn account_windows_select_xbox(kernel: State<'_, KernelContext>, account_id: Option<String>) -> CommandResult<()> {
+    if let Some(id) = account_id.as_deref() {
+        if !kernel.account().list_checked().map_err(into_command_error)?.iter().any(|row| row.id == id) {
+            return Err(into_command_error(KernelError::Account("Xbox 账户不存在，请刷新列表后重试".into())));
+        }
+    }
+    kernel.settings().set("windows.xbox.selection", &account_id).map_err(into_command_error)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn account_windows_store_status(kernel: State<'_, KernelContext>) -> Option<crate::services::account::StoreInstallStatus> {
+    store_status_with_disk(kernel.inner())
+}
+
+#[cfg(windows)]
+fn store_status_with_disk(kernel: &KernelContext) -> Option<crate::services::account::StoreInstallStatus> {
+    let ctx = crate::modules::game_download::installer::Ctx::from_kernel(kernel);
+    let dir = ctx.store_key_dir();
+    let release = crate::services::store_key_cache::has_channel_key(&dir, "release");
+    let preview = crate::services::store_key_cache::has_channel_key(&dir, "preview");
+    let online = kernel.account().store_install_status();
+    if online.is_none() && !release && !preview { return None; }
+    let login_required = online.is_none();
+    let mut status = online.unwrap_or_default();
+    status.login_required = login_required;
+    if release { status.release = Some("authorized"); }
+    if preview { status.preview = Some("authorized"); }
+    Some(status)
+}
+
+#[cfg(windows)]
+#[derive(serde::Serialize)]
+pub(crate) struct StoreRetryView {
+    status: Option<crate::services::account::StoreInstallStatus>,
+    issues: Vec<StoreRetryIssue>,
+}
+
+#[cfg(windows)]
+#[derive(serde::Serialize)]
+struct StoreRetryIssue {
+    channel: Option<&'static str>,
+    reason: &'static str,
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) async fn account_windows_retry_store(kernel: State<'_, KernelContext>) -> CommandResult<StoreRetryView> {
+    Ok(retry_store(kernel.inner()).await)
+}
+
+#[cfg(windows)]
+async fn retry_store(kernel: &KernelContext) -> StoreRetryView {
+    use crate::services::{native_install::{self, NativeInstallError, StoreInstallRequest}, store_entitlement::{LicenseType, StoreEntitlementError}};
+    static RETRY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let service = kernel.account();
+    let current = |reason| StoreRetryView {
+        status: store_status_with_disk(kernel),
+        issues: vec![StoreRetryIssue { channel: None, reason }],
+    };
+    let Ok(_guard) = RETRY.try_lock() else { return current("busy"); };
+    let Some(account) = service.current() else { return current("interaction"); };
+    let (Some(xuid), Some(wam)) = (&account.xuid, &account.wam_account_id) else { return current("interaction"); };
+    let Some(saved) = store_status_with_disk(kernel) else { return current("interaction"); };
+    let targets = [
+        ("release", saved.release, ("9NBLGGH2JHXJ", "Microsoft.MinecraftUWP_8wekyb3d8bbwe")),
+        ("preview", saved.preview, ("9P5X4QVLC2XR", "Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe")),
+    ];
+    let requested: Vec<_> = targets.into_iter().filter(|(_, state, _)| *state != Some("authorized")).collect();
+    if requested.is_empty() { return StoreRetryView { status: Some(saved), issues: Vec::new() }; }
+    let ctx = crate::modules::game_download::installer::Ctx::from_kernel(kernel);
+    let request = StoreInstallRequest::new(xuid, "US", ctx.cache_home().join("store-device"))
+        .with_wam_account_id(wam)
+        .with_owner_window(kernel.window().get());
+    let client = match crate::services::http_client::client_builder(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none()).user_agent("XboxLm-PC/Microsoft.GamingServices").build() {
+        Ok(client) => client,
+        Err(_) => return current("transient"),
+    };
+    let products: Vec<_> = requested.iter().map(|(_, _, product)| *product).collect();
+    let results = native_install::retry_store_channels(&client, &request, &products).await;
+    if !service.current().is_some_and(|row| row.id == account.id && row.wam_account_id == account.wam_account_id && row.xuid == account.xuid) {
+        return current("account_changed");
+    }
+    let results = match results {
+        Ok(results) => results,
+        Err(NativeInstallError::DeviceCache(error)) => { log::warn!("[store-retry] existing device unavailable: {error}"); return current("device_unavailable"); },
+        Err(NativeInstallError::Entitlement(StoreEntitlementError::InteractionRequired | StoreEntitlementError::AccountChanged))
+        => return current("interaction"),
+        Err(NativeInstallError::Auth(error)) => { log::warn!("[store-retry] WAM ticket unavailable: {error}"); return current("interaction"); },
+        Err(error) => { log::warn!("[store-retry] shared authorization failed: {error}"); return current("transient"); },
+    };
+    let mut issues = Vec::new();
+    for ((channel, _, _), result) in requested.into_iter().zip(results) {
+        let status = match result {
+            Ok(LicenseType::Full) => "authorized",
+            Ok(LicenseType::Trial) => "trial",
+            Err(NativeInstallError::Entitlement(StoreEntitlementError::ServiceRefused { code: 501, .. })) => "device_full",
+            Err(NativeInstallError::Entitlement(StoreEntitlementError::ServiceRefused { .. })) => "denied",
+            Err(NativeInstallError::Entitlement(StoreEntitlementError::MalformedCatalogResponse | StoreEntitlementError::CatalogProductMismatch | StoreEntitlementError::NoSupportedPackage | StoreEntitlementError::CatalogResponseTooLarge)) => { issues.push(StoreRetryIssue { channel: Some(channel), reason: "catalog_failed" }); continue; }
+            Err(NativeInstallError::Entitlement(StoreEntitlementError::MalformedLicenseResponse | StoreEntitlementError::LicenseRecordTooLarge)) => { issues.push(StoreRetryIssue { channel: Some(channel), reason: "license_invalid" }); continue; }
+            Err(_) => { issues.push(StoreRetryIssue { channel: Some(channel), reason: "transient" }); continue; }
+        };
+        service.observe_store_install(&account, channel, status);
+    }
+    StoreRetryView { status: store_status_with_disk(kernel), issues }
 }
 
 /// 发起设备码登录：返回授权信息（前端展示链接与用户码），后台自动轮询。
@@ -57,10 +214,11 @@ pub fn account_remove(
 #[tauri::command]
 pub async fn account_begin_login(
     kernel: State<'_, KernelContext>,
+    account_id: Option<String>,
 ) -> CommandResult<DeviceCodeInfo> {
     kernel
         .account()
-        .begin_login()
+        .begin_login(account_id.as_deref())
         .await
         .map_err(into_command_error)
 }
@@ -183,7 +341,14 @@ fn main_window_hwnd(_app: &AppHandle) -> Result<isize, crate::error::KernelError
 /// 退出登录（清除密钥环与数据库记录）。
 #[tauri::command]
 pub fn account_logout(kernel: State<'_, KernelContext>) -> CommandResult<()> {
-    kernel.account().logout().map_err(into_command_error)
+    kernel.account().logout().map_err(into_command_error)?;
+    #[cfg(windows)]
+    if let Some(id) = kernel.settings().get::<String>("windows.xbox.selection") {
+        if !kernel.account().list().iter().any(|row| row.id == id) {
+            kernel.settings().set("windows.xbox.selection", &Option::<String>::None).map_err(into_command_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// 刷新当前账户令牌。

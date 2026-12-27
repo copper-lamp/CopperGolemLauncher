@@ -338,9 +338,10 @@ function versionRange(item: ContentItem): string {
   return lo || hi || t(MB_KEY + ".unknownVersion");
 }
 
-/** 卡片上最多展示 3 个标签，其余折叠成「+n」。 */
+/** 桌面最多 3 项，移动端 1 项，其余折叠成「+n」。 */
+const tagLimit = computed(() => drawerMode.value ? 1 : 3);
 function visibleTags(item: ContentItem): string[] {
-  return (item.categories ?? []).slice(0, 3);
+  return (item.categories ?? []).slice(0, tagLimit.value);
 }
 
 /** 按内核错误的 kind / context.code 区分失败类别，不解析本地化消息文本。 */
@@ -660,23 +661,24 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   <CoPage ref="pageRef" :scroll="false" width="full">
     <Teleport defer to="#copper-titlebar-inline-actions">
       <TranslationAction :busy="translationBusy" :translated="showTranslation" :error="translationError" :disabled="visibleLoading || !visibleItems.length" @toggle="toggleTranslation" />
+      <button
+        v-if="drawerMode"
+        class="list-page__filters-toggle"
+        type="button"
+        :aria-label="t(MB_KEY + '.filterTitle')"
+        :title="t(MB_KEY + '.filterTitle')"
+        aria-haspopup="dialog"
+        :aria-expanded="filtersOpen"
+        aria-controls="content-filter-rail"
+        @click="filtersOpen = true"
+      ><SlidersHorizontal :size="22" /></button>
     </Teleport>
 
     <div class="list-page" :class="{ 'list-page--drawer': drawerMode }">
       <div class="list-page__grid" :class="{ 'list-page__grid--drawer': drawerMode }">
-        <button
-          v-if="drawerMode"
-          class="list-page__filters-toggle"
-          type="button"
-          :aria-label="t(MB_KEY + '.filterTitle')"
-          :title="t(MB_KEY + '.filterTitle')"
-          aria-haspopup="dialog"
-          :aria-expanded="filtersOpen"
-          aria-controls="content-filter-rail"
-          @click="filtersOpen = true"
-        ><SlidersHorizontal :size="22" /></button>
       <!-- 左：结果列表 -->
-      <section ref="resultsRef" class="list-page__results" @scroll="onResultsScroll">
+      <div class="list-page__result-pane">
+      <section ref="resultsRef" class="list-page__results" :class="{ 'list-page__results--back-to-top': showBackToTop }" @scroll="onResultsScroll">
         <div v-if="visibleLoading && visibleItems.length === 0" class="list-page__state">
           <CoSkeleton variant="list" :rows="6" :label="translationMessages.contentLoading" />
           <TipsRotator compact />
@@ -741,19 +743,20 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
               <FavoriteButton :item="item" compact class="content-card__favorite" />
             </div>
 
-            <!-- 标签行整宽铺在图标下方那一排，从卡片左内边距起排。 -->
+            <!-- 标题、摘要及标签从同一内容列起排。 -->
             <div class="content-card__tags">
               <span v-for="name in visibleTags(item)" :key="name" class="content-card__tag">
                 {{ localizedTag(name) }}
               </span>
-              <span v-if="(item.categories?.length ?? 0) > 3" class="content-card__tag">
-                +{{ (item.categories?.length ?? 0) - 3 }}
+              <span v-if="(item.categories?.length ?? 0) > tagLimit" class="content-card__tag content-card__tag--more">
+                +{{ (item.categories?.length ?? 0) - tagLimit }}
               </span>
             </div>
           </article>
 
           <footer v-if="drawerMode && visibleTotalPages > 1" class="list-page__footer">
             <CoPagination
+              class="market-pager"
               shape="circle"
               :page="visiblePage"
               :total-pages="visibleTotalPages"
@@ -764,6 +767,10 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
           </footer>
         </div>
       </section>
+        <button v-if="showBackToTop" class="list-page__back-to-top" type="button" :aria-label="t(MB_KEY + '.backToTop')" :title="t(MB_KEY + '.backToTop')" @click="backToTop">
+          <ArrowUp :size="22" />
+        </button>
+      </div>
 
       <!-- 右：搜索（独立）+ 按钮（独立）+ 卡片（翻页 / 平铺筛选） -->
       <MarketplaceDrawer
@@ -792,6 +799,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         <div class="rail__card">
           <div class="rail__pager">
             <CoPagination
+              class="market-pager"
               shape="circle"
               :page="visiblePage"
               :total-pages="visibleTotalPages"
@@ -936,9 +944,6 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
         </div>
       </aside>
       </MarketplaceDrawer>
-        <button v-if="showBackToTop" class="list-page__back-to-top" type="button" :aria-label="t(MB_KEY + '.backToTop')" :title="t(MB_KEY + '.backToTop')" @click="backToTop">
-          <ArrowUp :size="22" />
-        </button>
       </div>
     </div>
   </CoPage>
@@ -964,14 +969,27 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   align-items: stretch;
 }
 
-/* 左：列表自己的滚动容器。滚动条贴内容区右缘，不推动右栏。 */
-.list-page__results {
+/* 按钮定位在结果视口，不跟随列表滚动或导航宽度。 */
+.list-page__result-pane {
+  --market-back-to-top-size: 52px;
+  --market-back-to-top-inset: var(--copper-space-3);
   position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.list-page__results {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 2px;
+}
+
+.list-page__results--back-to-top {
+  padding-block-end: calc(var(--market-back-to-top-size) + 2 * var(--market-back-to-top-inset));
 }
 
 .list-page__refresh {
@@ -1032,7 +1050,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   width: 100%;
   padding: var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
 }
 
 .list-page__skeleton-thumb {
@@ -1064,19 +1082,22 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .content-card {
   display: grid;
   position: relative;
-  grid-template-columns: 64px minmax(0, 1fr) minmax(96px, 22%);
+  --market-thumb-size: 100px;
+  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(96px, 22%);
   grid-template-areas:
     "thumb title aside"
     "thumb desc  aside"
-    "tags  tags  aside";
+    "thumb tags  aside";
+  grid-template-rows: 26px minmax(0, 1fr) 20px;
+  block-size: 140px;
   align-items: start;
   column-gap: 14px;
-  row-gap: 10px;
+  row-gap: 6px;
   width: 100%;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 20px 16px;
   text-align: left;
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   border: none;
   border-radius: var(--copper-radius-card);
   box-shadow: none;
@@ -1084,8 +1105,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.content-card:hover {
-  background: var(--copper-surface-2);
+@media (hover: hover) {
+  .content-card:hover { background-color: var(--copper-material-card-hover); }
 }
 
 .content-card:hover .content-card__name {
@@ -1098,8 +1119,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 64px;
-  height: 64px;
+  width: var(--market-thumb-size);
+  height: var(--market-thumb-size);
   border-radius: var(--copper-radius-lg);
   background: var(--copper-surface-2);
   overflow: hidden;
@@ -1119,6 +1140,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   grid-area: title;
   display: flex;
   align-items: center;
+  min-block-size: 26px;
   gap: 6px;
   min-width: 0;
 }
@@ -1128,9 +1150,10 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   min-width: 0;
   color: var(--copper-text);
   text-decoration: none;
-  font-size: var(--copper-font-size-lg);
-  font-weight: 700;
-  line-height: 1.35;
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-section-title);
+  font-weight: var(--copper-weight-bold);
+  line-height: var(--copper-leading-tight);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1142,17 +1165,22 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   inset: 0;
   border-radius: inherit;
 }
-.content-card:focus-within { background: var(--copper-surface-2); }
+.content-card:has(:focus-visible) { background-color: var(--copper-material-card-hover); }
+.content-card:active { background-color: var(--copper-material-card-pressed); }
 .content-card__badges {
   display: flex;
   align-items: center;
   gap: var(--copper-space-1);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
 }
+.content-card__badges :deep(.co-badge) { white-space: nowrap; }
 .content-card__aside {
   grid-area: aside;
-  align-self: center;
+  align-self: stretch;
+  justify-content: space-between;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1163,37 +1191,68 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   position: relative;
   z-index: 1;
 }
+.list-page__grid--drawer .list-page__rows { gap: 6px; }
 .list-page__grid--drawer .content-card {
-  grid-template-columns: 44px minmax(0, 1fr) minmax(72px, 24%);
-  grid-template-areas: "thumb title aside" "desc desc aside" "tags tags aside";
-  column-gap: var(--copper-space-2);
-  padding: var(--copper-space-2);
+  --market-thumb-size: 46px;
+  grid-template-columns: var(--market-thumb-size) minmax(0, 1fr) minmax(0, 26%);
+  grid-template-areas: "thumb title aside" "thumb desc aside" "thumb tags aside";
+  grid-template-rows: 20px 16px 16px;
+  block-size: 72px;
+  align-content: center;
+  gap: 2px 8px;
+  padding: 6px 8px;
 }
-.list-page__grid--drawer .content-card__thumb { width: 44px; height: 44px; }
-.list-page__grid--drawer .content-card__title-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "name" "badges";
+.list-page__grid--drawer .content-card__thumb { align-self: center; }
+.list-page__grid--drawer .content-card__title-row { min-block-size: 0; }
+.list-page__grid--drawer .content-card__name { font-size: var(--copper-font-size-md); }
+.list-page__grid--drawer .content-card__badges { flex: 0 0 auto; max-width: 50%; }
+.list-page__grid--drawer .content-card__badges :deep(.co-badge) {
+  font-size: var(--copper-font-size-xs);
+  padding: 0 5px;
 }
-.list-page__grid--drawer .content-card__name { grid-area: name; }
-.list-page__grid--drawer .content-card__badges { grid-area: badges; }
+.list-page__grid--drawer .content-card__desc {
+  font-size: var(--copper-font-size-sm);
+  -webkit-line-clamp: 1;
+}
+.list-page__grid--drawer .content-card__tags,
+.list-page__grid--drawer .content-card__tag { height: 16px; line-height: 16px; }
+.list-page__grid--drawer .content-card__aside {
+  flex-direction: row;
+  justify-content: flex-end;
+  align-items: center;
+}
 .list-page__grid--drawer .content-card__meta {
-  gap: 4px;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-items: end;
+  gap: 3px 7px;
   font-size: var(--copper-font-size-xs);
 }
 .list-page__grid--drawer .content-card__meta-item { min-width: 0; }
+.list-page__grid--drawer .content-card__meta-item:last-child { grid-column: 1 / -1; }
+.list-page__grid--drawer .content-card__favorite { flex-shrink: 0; }
+
+/* 竖屏优先留出标题宽度，右侧采用两行简要数据。 */
+@media (max-width: 580px) {
+  .list-page__grid--drawer .content-card { grid-template-columns: 40px minmax(0, 1fr) minmax(66px, 29%); --market-thumb-size: 40px; }
+  .list-page__grid--drawer .content-card__meta { grid-template-columns: minmax(0, 1fr); }
+  .list-page__grid--drawer .content-card__meta-item:first-child { display: none; }
+}
 
 .content-card__desc {
   grid-area: desc;
   min-width: 0;
-  min-height: 3em;
+  min-height: 0;
+  max-block-size: 100%;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   color: var(--copper-text-secondary);
-  font-size: var(--copper-font-size-sm);
-  line-height: 1.5;
+  font-size: var(--copper-type-body);
+  line-height: 1.3;
 }
 
 /* 标签行保留原来的 20px 高度，只裁切标签。 */
@@ -1220,6 +1279,16 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   text-transform: capitalize;
 }
 
+.content-card__tag:not(.content-card__tag--more) {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 右列：三项元信息纵向排列，和星标一起居中。 */
 .content-card__meta {
   max-width: 100%;
@@ -1228,9 +1297,10 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   flex-direction: column;
   align-items: flex-end;
   justify-content: center;
-  gap: 8px;
+  gap: 5px;
   color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-md);
+  line-height: var(--copper-leading-tight);
 }
 
 .content-card__meta-item {
@@ -1303,6 +1373,11 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 /* 搜索按钮：同样是独立组件。 */
+.market-pager {
+  --co-pager-current-bg: var(--copper-accent-action-bg);
+  --co-pager-current-fg: var(--copper-accent-action-fg);
+}
+
 .rail__go {
   display: flex;
   align-items: center;
@@ -1311,8 +1386,8 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   padding: 0 var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-full);
-  background: var(--copper-accent);
-  color: var(--copper-accent-foreground);
+  background: var(--copper-accent-action-bg);
+  color: var(--copper-accent-action-fg);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
   font-weight: 600;
@@ -1320,8 +1395,13 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   transition: background-color var(--copper-duration-fast) var(--copper-easing);
 }
 
+.rail__go:active {
+  background-image: none;
+  transform: translateY(1px);
+}
+
 .rail__go:hover {
-  background: color-mix(in srgb, var(--copper-accent) 88%, #fff);
+  box-shadow: var(--copper-shadow-subtle);
 }
 
 /* 卡片：顶部翻页，下面平铺筛选。 */
@@ -1334,7 +1414,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   gap: var(--copper-space-2);
   padding: var(--copper-space-2) var(--copper-space-3);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -1460,7 +1540,7 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 .filter-group__retry {
   border: none;
   background: transparent;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
   cursor: pointer;
   text-decoration: underline;
@@ -1491,17 +1571,16 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   cursor: default;
 }
 
-/* 返回顶部：钉在页面左下角（侧边导航右侧的留白里），主题色实心圆，比普通图标按钮大一号。 */
+/* 电脑端结果区左下角；移动端结果区右下角。 */
 .list-page__back-to-top {
-  position: fixed;
-  z-index: 20;
-  left: calc(var(--copper-nav-w) + var(--copper-space-4));
-  right: auto;
-  bottom: max(var(--copper-space-4), env(safe-area-inset-bottom));
+  position: absolute;
+  z-index: 2;
+  left: var(--market-back-to-top-inset);
+  bottom: var(--market-back-to-top-inset);
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
+  width: var(--market-back-to-top-size);
+  height: var(--market-back-to-top-size);
   border: none;
   border-radius: 50%;
   background: var(--copper-accent);
@@ -1514,26 +1593,22 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
 }
 
 .list-page__back-to-top:hover {
-  background: color-mix(in srgb, var(--copper-accent) 88%, #000);
   transform: translateY(-2px);
 }
 
 .list-page__grid--drawer {
   position: relative;
-  --market-action-inset: var(--copper-space-3);
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  row-gap: var(--copper-space-2);
+  grid-template-rows: minmax(0, 1fr);
 }
 
-/* 给筛选按钮单独的操作行，不覆盖第一张结果卡片的收藏按钮。 */
+/* 筛选入口属于标题栏，不参与结果列表布局。 */
 .list-page__filters-toggle {
-  justify-self: end;
-  margin-inline-end: var(--market-action-inset);
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
   border: 0;
   border-radius: var(--copper-radius-full);
   background: var(--copper-accent);
@@ -1542,21 +1617,19 @@ onUnmounted(() => { ++loadSeq; loading.value = false; if (refreshTimer) clearInt
   cursor: pointer;
 }
 
+.list-page__grid--drawer .list-page__result-pane {
+  --market-back-to-top-size: 44px;
+}
+
 .list-page__grid--drawer .list-page__back-to-top {
-  position: absolute;
   left: auto;
-  right: var(--market-action-inset);
-  bottom: var(--copper-space-2);
-  width: 44px;
-  height: 44px;
+  right: var(--market-back-to-top-inset);
 }
 
 .list-page__footer {
   min-width: 0;
   display: flex;
   justify-content: center;
-  /* 滚到底时给右下角的返回顶部按钮留出空间。 */
-  padding-bottom: calc(44px + var(--copper-space-3));
 }
 
 .list-page__footer > :deep(.co-pager) {

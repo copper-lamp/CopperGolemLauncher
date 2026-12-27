@@ -66,7 +66,7 @@ CopperGolem follows semantic versioning. Current release status:
 
 | Platform | Version | Status |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock | `0.1.4` | Pre-release (closed beta, NSIS / MSI installer) |
+| Windows x64 · Minecraft Bedrock | `0.1.4` | Pre-release (NSIS / MSI; multiple Xbox accounts, per-instance account selection, and V5 WASM extensions) |
 | Android arm64 · Minecraft Bedrock | `0.1.4` | Pre-release (closed-beta APK attached to the release, debug-signed) |
 
 > [!NOTE]

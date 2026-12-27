@@ -108,6 +108,17 @@ impl SettingsService {
         &self,
         entries: &HashMap<String, Value>,
     ) -> Result<(), KernelError> {
+        if entries.contains_key(super::wallpaper::DIRECTORY_KEY) {
+            return Err(KernelError::InvalidArgument("Wallpaper directory is native-owned".into()));
+        }
+        self.persist_many(entries)
+    }
+
+    pub(super) fn set_wallpaper_directory<T: Serialize>(&self, value: &T) -> Result<(), KernelError> {
+        self.persist_many(&HashMap::from([(super::wallpaper::DIRECTORY_KEY.to_owned(), serde_json::to_value(value)?)]))
+    }
+
+    fn persist_many(&self, entries: &HashMap<String, Value>) -> Result<(), KernelError> {
         if entries.contains_key(EPOCH) || entries.get(ENABLED).is_some_and(|value| !value.is_boolean()) {
             return Err(KernelError::InvalidArgument("Invalid telemetry setting".into()));
         }
@@ -138,7 +149,9 @@ impl SettingsService {
         if let Some(epoch) = epoch_value { cache.insert(EPOCH.to_owned(), epoch); }
         if privacy_changed { telemetry::update_policy(self.policy_for(&cache, Instant::now())); }
         drop(cache);
-        self.events.publish("settings.changed", Value::Object(changed.into_iter().collect()));
+        if changed.remove(super::wallpaper::DIRECTORY_KEY).is_none() || !changed.is_empty() {
+            self.events.publish("settings.changed", Value::Object(changed.into_iter().collect()));
+        }
         Ok(())
     }
 
@@ -164,6 +177,7 @@ impl SettingsService {
             map.insert(k.clone(), v.clone());
         }
         map.remove(EPOCH);
+        map.remove(super::wallpaper::DIRECTORY_KEY);
         map
     }
 }

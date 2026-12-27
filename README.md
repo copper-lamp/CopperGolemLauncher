@@ -70,7 +70,7 @@ Windows 开发自动化可用 `cglctl.exe schema --json` 发现本机命令。�
 
 | 平台 | 版本 | 状态 |
 | --- | --- | --- |
-| Windows x64 · Minecraft Bedrock（基岩版） | `0.1.4` | 预发布（NSIS / MSI；支持外部模块与 .cglm v4 安卓模块） |
+| Windows x64 · Minecraft Bedrock（基岩版） | `0.1.4` | 预发布（NSIS / MSI；支持 Xbox 多账号、按实例选择账号和 V5 WASM 扩展） |
 | Android arm64 · Minecraft Bedrock（基岩版） | `0.1.4` | 预发布（内测 APK；支持原生模组、游戏内模组面板与 Xbox 账户登录，debug 签名） |
 
 > [!NOTE]

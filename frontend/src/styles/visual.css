@@ -1,69 +1,110 @@
-/* Shared visual contract. Semantic sizes (circles, pills, shell) stay independent. */
+/* Public material contract for host and in-window extensions. */
 :root {
-  --copper-radius-card:16px;
-  --copper-radius-control:var(--copper-radius-card);
-  --radius-card:var(--copper-radius-card);
-  --radius-control:var(--copper-radius-control);
-  --copper-shadow-card:0 8px 30px rgb(0 0 0 / .22),0 2px 8px rgb(0 0 0 / .12);
-  --shadow-card:var(--copper-shadow-card);
-  --copper-easing-jelly:cubic-bezier(.22,1.28,.42,1);
-  --copper-motion-component-enter:180ms;
-  --copper-motion-component-exit:120ms;
-  --copper-motion-component-press:80ms;
-  --copper-motion-page-enter:220ms;
-  --copper-motion-page-exit:140ms;
-  --copper-motion-loading-enter:160ms;
-  --copper-motion-loading-exit:120ms;
-  --copper-update-blue:#002fa7;
-  --copper-update-blue-hover:#1646bc;
-  --copper-update-foreground:#ffffff;
-  --copper-badge-release:#173d33;--copper-badge-release-fg:#9fe5c8;
-  --copper-badge-beta:#41371c;--copper-badge-beta-fg:#ecd184;
-  --copper-badge-alpha:#46252e;--copper-badge-alpha-fg:#f6b0c0;
-  --copper-badge-preview:#3f2945;--copper-badge-preview-fg:#e0b9ec;
-  --copper-badge-ll-mod:#442e20;--copper-badge-ll-mod-fg:#f2c097;
-  --copper-badge-downloaded:#203651;--copper-badge-downloaded-fg:#a9cfff;
-  --copper-badge-behavior-pack:#183c43;--copper-badge-behavior-pack-fg:#91dce9;
-  --copper-badge-texture-pack:#2b3052;--copper-badge-texture-pack-fg:#bdc6ff;
-  --copper-badge-shader:#422747;--copper-badge-shader-fg:#e8b4ed;
-  --copper-badge-source-curseforge:#303c1e;--copper-badge-source-curseforge-fg:#c5e594;
-  --copper-badge-source-lip:#44273a;--copper-badge-source-lip-fg:#f1b0d2;
-  --copper-badge-source-lla:#203c2b;--copper-badge-source-lla-fg:#a2dfb5;
-  --copper-badge-success:#173d33;--copper-badge-success-fg:#9fe5c8;
-  --copper-badge-warning:#41371c;--copper-badge-warning-fg:#ecd184;
-  --copper-badge-danger:#46252e;--copper-badge-danger-fg:#f6b0c0;
-  --copper-badge-accent:#442e20;--copper-badge-accent-fg:#f2c097;
-  --copper-badge-neutral:#303044;--copper-badge-neutral-fg:#ccc6ed;
+  --copper-material-card: var(--copper-material-card-solid);
+  --copper-material-panel: var(--copper-material-card-solid);
+  --copper-material-popover: var(--copper-material-popover-solid);
+  --copper-material-panel-filter: none;
+  --copper-material-popover-filter: none;
+  --copper-material-control: var(--copper-surface-2);
+  --copper-material-control-hover: var(--copper-surface-3);
+  --copper-material-control-pressed: var(--copper-surface-3);
+  --copper-material-card-hover: var(--copper-surface-2);
+  --copper-material-card-pressed: var(--copper-surface-3);
+  --copper-material-panel-hover: var(--copper-material-card-hover);
+  --copper-material-panel-pressed: var(--copper-material-card-pressed);
+  --copper-material-popover-hover: var(--copper-material-card-hover);
+  --copper-material-popover-pressed: var(--copper-material-card-pressed);
+  --copper-material-item-hover: var(--copper-hover);
+  --copper-material-item-pressed: var(--copper-active);
 }
-html[data-theme="light"] {
-  --copper-update-blue:#002fa7;
-  --copper-update-blue-hover:#1646bc;
-  --copper-update-foreground:#ffffff;
-  --copper-shadow-card:0 8px 30px rgb(45 53 65 / .09),0 2px 8px rgb(45 53 65 / .05);
-  --copper-badge-release:#e1f3eb;--copper-badge-release-fg:#22664c;
-  --copper-badge-beta:#f7efd4;--copper-badge-beta-fg:#795d12;
-  --copper-badge-alpha:#f9e6eb;--copper-badge-alpha-fg:#9d354d;
-  --copper-badge-preview:#f1e7f5;--copper-badge-preview-fg:#7f428f;
-  --copper-badge-ll-mod:#f8eadf;--copper-badge-ll-mod-fg:#8e4c20;
-  --copper-badge-downloaded:#e4eefb;--copper-badge-downloaded-fg:#2c60a3;
-  --copper-badge-behavior-pack:#dff1f4;--copper-badge-behavior-pack-fg:#226774;
-  --copper-badge-texture-pack:#e9ecfc;--copper-badge-texture-pack-fg:#46569e;
-  --copper-badge-shader:#f4e5f6;--copper-badge-shader-fg:#8c4096;
-  --copper-badge-source-curseforge:#edf3dc;--copper-badge-source-curseforge-fg:#566f25;
-  --copper-badge-source-lip:#f8e4ef;--copper-badge-source-lip-fg:#973c70;
-  --copper-badge-source-lla:#e3f2e7;--copper-badge-source-lla-fg:#356e46;
-  --copper-badge-success:#e1f3eb;--copper-badge-success-fg:#22664c;
-  --copper-badge-warning:#f7efd4;--copper-badge-warning-fg:#795d12;
-  --copper-badge-danger:#f9e6eb;--copper-badge-danger-fg:#9d354d;
-  --copper-badge-accent:#f8eadf;--copper-badge-accent-fg:#8e4c20;
-  --copper-badge-neutral:#eeebf7;--copper-badge-neutral-fg:#635385;
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-wallpaper-material="active"] {
+    --copper-material-wallpaper-tint: var(--copper-material-card-tint);
+    --copper-material-wallpaper-popover-tint: var(--copper-material-popover-tint);
+    --copper-material-card: var(--copper-material-card-tint);
+    --copper-material-panel: var(--copper-material-card-tint);
+    --copper-material-popover: var(--copper-material-popover-tint);
+    --copper-material-inset: color-mix(in srgb, var(--copper-material-card) 86%, var(--copper-surface-2));
+    --copper-material-control: color-mix(in srgb, var(--copper-material-panel) 88%, var(--copper-surface-2));
+    --copper-material-control-hover: color-mix(in srgb, var(--copper-material-control) 93%, var(--copper-text));
+    --copper-material-control-pressed: color-mix(in srgb, var(--copper-material-control) 87%, var(--copper-text));
+    --copper-material-card-hover: color-mix(in srgb, var(--copper-material-card) 94%, var(--copper-text));
+    --copper-material-card-pressed: color-mix(in srgb, var(--copper-material-card) 89%, var(--copper-text));
+    --copper-material-panel-hover: color-mix(in srgb, var(--copper-material-panel) 94%, var(--copper-text));
+    --copper-material-panel-pressed: color-mix(in srgb, var(--copper-material-panel) 89%, var(--copper-text));
+    --copper-material-popover-hover: color-mix(in srgb, var(--copper-material-popover) 94%, var(--copper-text));
+    --copper-material-popover-pressed: color-mix(in srgb, var(--copper-material-popover) 89%, var(--copper-text));
+    --copper-material-panel-filter: blur(var(--copper-material-card-blur));
+    --copper-material-popover-filter: blur(var(--copper-material-popover-blur));
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    :root[data-wallpaper-material="active"] {
+      --copper-material-wallpaper-tint: initial;
+      --copper-material-wallpaper-popover-tint: initial;
+      --copper-material-card: var(--copper-material-card-solid);
+      --copper-material-panel: var(--copper-material-card-solid);
+      --copper-material-popover: var(--copper-material-popover-solid);
+      --copper-material-panel-filter: none;
+      --copper-material-popover-filter: none;
+      --copper-material-inset: initial;
+      --copper-material-control: var(--copper-surface-2);
+      --copper-material-control-hover: var(--copper-surface-3);
+      --copper-material-control-pressed: var(--copper-surface-3);
+      --copper-material-card-hover: var(--copper-surface-2);
+      --copper-material-card-pressed: var(--copper-surface-3);
+      --copper-material-panel-hover: var(--copper-material-card-hover);
+      --copper-material-panel-pressed: var(--copper-material-card-pressed);
+      --copper-material-popover-hover: var(--copper-material-card-hover);
+      --copper-material-popover-pressed: var(--copper-material-card-pressed);
+    }
+  }
 }
+.co-material-card, .co-material-popover {
+  border-radius: var(--copper-radius-card);
+  box-shadow: var(--copper-shadow-card);
+}
+.co-material-card { background-color: var(--copper-material-card); }
+.co-material-panel {
+  background-color: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
+}
+.co-material-popover {
+  background-color: var(--copper-material-popover);
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
+}
+.co-material-card {
+  --co-material-hover: var(--copper-material-card-hover);
+  --co-material-pressed: var(--copper-material-card-pressed);
+}
+.co-material-panel {
+  --co-material-hover: var(--copper-material-panel-hover);
+  --co-material-pressed: var(--copper-material-panel-pressed);
+}
+.co-material-popover {
+  --co-material-hover: var(--copper-material-popover-hover);
+  --co-material-pressed: var(--copper-material-popover-pressed);
+}
+/* Opt in on the actual interactive element, not its enclosing panel. */
+@media (hover: hover) {
+  :is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):hover {
+    background-color: var(--co-material-hover);
+  }
+}
+:is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):focus-visible {
+  background-color: var(--co-material-hover);
+}
+:is(.co-material-card, .co-material-panel, .co-material-popover).co-material-interactive:not(:disabled, [aria-disabled="true"]):active {
+  background-color: var(--co-material-pressed);
+}
+
 /* Shared Vue transitions: only transform and opacity; no animation frame loop. */
 .co-pop-enter-active { transition:transform var(--copper-motion-component-enter) var(--copper-easing-jelly),opacity var(--copper-motion-component-enter); }
-.co-pop-leave-active { transition:transform var(--copper-motion-component-exit) ease-in,opacity var(--copper-motion-component-exit); }
+.co-pop-leave-active { transition:transform var(--copper-motion-component-exit) var(--copper-easing-exit),opacity var(--copper-motion-component-exit); }
 .co-pop-enter-from,.co-pop-leave-to { transform:translateY(-5px) scale(.97);opacity:0; }
 .fade-enter-active { transition:transform var(--copper-motion-page-enter) var(--copper-easing-jelly),opacity var(--copper-motion-page-enter); }
-.fade-leave-active { transition:transform var(--copper-motion-page-exit) ease-in,opacity var(--copper-motion-page-exit); }
+.fade-leave-active { transition:transform var(--copper-motion-page-exit) var(--copper-easing-exit),opacity var(--copper-motion-page-exit); }
 .fade-enter-from { transform:translateY(8px) scale(.99);opacity:0; }
 .fade-leave-to { transform:translateY(-4px);opacity:0; }
 .co-loading-enter-active { transition:transform var(--copper-motion-loading-enter) var(--copper-easing-jelly),opacity var(--copper-motion-loading-enter); }

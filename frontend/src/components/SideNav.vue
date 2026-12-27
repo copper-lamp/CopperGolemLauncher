@@ -145,7 +145,9 @@ function resizeWithKey(event: KeyboardEvent) {
   justify-content: space-between;
   width: var(--copper-nav-w);
   flex-shrink: 0;
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: 2px 0 10px color-mix(in srgb, #000 4%, transparent);
   transition: width 240ms var(--copper-easing);
 }
@@ -308,7 +310,7 @@ html[data-form-factor="mobile"] .side-nav {
 
 /* 选中 = 主题色淡底 + 主题色图标；不再用纯黑，暗色主题下也成立。 */
 .side-nav__item.router-link-active {
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   background: color-mix(in srgb, var(--copper-accent) 14%, transparent);
 }
 
@@ -329,7 +331,7 @@ html[data-form-factor="mobile"] .side-nav {
 /* 下载落点水波纹：圆点飞抵下载入口后触发，向外扩散一圈即消散。 */
 .side-nav__item--pulse {
   position: relative;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .side-nav__item--pulse::after {

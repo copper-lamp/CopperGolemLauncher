@@ -68,6 +68,8 @@ const props = withDefaults(
     text: string;
     /** 文本叠在深色底上（封面大卡）：强制用深色主题那套色，浅色主题下也保持可读。 */
     onDark?: boolean;
+    /** 封面等图片表面保留格式，但颜色由父级统一控制。 */
+    inheritColor?: boolean;
   }>(),
   { onDark: false },
 );
@@ -100,7 +102,7 @@ function styleOf(run: Run): Record<string, string> {
     <span
       v-for="(run, index) in runs"
       :key="index"
-      :class="run.code ? `mc--${run.code}` : ''"
+      :class="run.code && !inheritColor ? `mc--${run.code}` : ''"
       :style="styleOf(run)"
     >{{ run.text }}</span>
   </span>

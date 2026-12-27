@@ -32,6 +32,8 @@ import ModsWidget from "./ModsWidget.vue";
 import ContentWidget from "./ContentWidget.vue";
 import PlaytimeWidget from "./PlaytimeWidget.vue";
 import CalendarWidget from "./CalendarWidget.vue";
+import FixedInstanceWidget from "./FixedInstanceWidget.vue";
+import { usePlatform } from "../../../composables/usePlatform";
 import { getAddonHomeWidgets } from "../../homeWidgetRegistry";
 import { BUILTIN_WIDGET_ORDER, completeWidgetOrder, isBuiltinWidget, readWidgetLayout, replaceActiveWidgetOrder } from "./widgetLayout";
 
@@ -41,8 +43,9 @@ const props = defineProps<{
   /** 当前实例视图（内容卡按它的能力决定显示哪些类型入口）。 */
   version: VersionView | null;
   versions: VersionView[];
+  stopping: boolean;
 }>();
-const emit = defineEmits<{ "select-instance": [name: string] }>();
+const emit = defineEmits<{ "select-instance": [name: string]; "stop-instance": [name: string] }>();
 
 const { t } = useI18n();
 const settings = useSettings();
@@ -50,7 +53,11 @@ const settings = useSettings();
 type WidgetId = string;
 const SETTINGS_KEY = "home.widgets";
 const addonWidgets = getAddonHomeWidgets();
-const defaultOrder = computed(() => [...BUILTIN_WIDGET_ORDER, ...addonWidgets.keys()]);
+const { platform } = usePlatform();
+const defaultOrder = computed(() => [
+  ...BUILTIN_WIDGET_ORDER.filter(id => id !== "fixed" || platform.value === "windows-x86_64"),
+  ...addonWidgets.keys(),
+]);
 const active = computed(() => new Set(defaultOrder.value));
 // Stored preferences survive even when the corresponding widget is unregistered.
 const savedOrder = ref<WidgetId[]>([]);
@@ -116,6 +123,7 @@ const builtinComponents = {
   content: ContentWidget,
   playtime: PlaytimeWidget,
   calendar: CalendarWidget,
+  fixed: FixedInstanceWidget,
 };
 
 function titleOf(id: WidgetId): string {
@@ -132,6 +140,7 @@ function titleOf(id: WidgetId): string {
 const componentOf = (id: WidgetId) => isBuiltinWidget(id) ? builtinComponents[id] : addonWidgets.get(id)?.component;
 
 function widgetProps(id: WidgetId): Record<string, unknown> {
+  if (id === "fixed") return { versions: props.versions, stopping: props.stopping, onStopInstance: (name: string) => emit("stop-instance", name) };
   if (id === "mods" || id === "content") return { selectedName: props.selectedName, version: props.version };
   if (id === "playtime") return { selectedName: props.selectedName };
   if (id === "calendar") return { versions: props.versions, onSelectInstance: (name: string) => {

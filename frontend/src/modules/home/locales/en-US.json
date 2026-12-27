@@ -97,6 +97,7 @@
     "loader_hint_none": "Pick a loader in the version detail page of Game Installation",
     "editor_unsupported": "This game version has no editor mode",
     "console_hint": "Start the game with a console subsystem for crash output; takes effect on next launch",
+    "copper_account_hint": "Takes effect on next launch; turn off to use the game's native sign-in",
     "launch_file": "Game file and injection",
     "injected_yes": "Injected: isolation and the loader are active",
     "injected_no": "Not injected yet (will be injected on next launch)",
@@ -126,6 +127,7 @@
     "loader": "Loader",
     "editor_mode": "Editor mode",
     "console": "Debug console",
+    "use_copper_account": "Sign in with CopperGolem account",
     "ctrl_r_reload": "Ctrl+R reload resources",
     "launch_args": "Launch args",
     "env_vars": "Environment variables"
@@ -459,6 +461,26 @@
     "compatibility_unknown": "Compatibility pending DLL inspection"
   },
   "widget": {
+    "fixed": {
+      "title": "Launch an instance with a specific account",
+      "heading": "Pinned instance",
+      "manage": "Manage accounts",
+      "add": "Add account",
+      "remove": "Remove",
+      "confirm": "Remove {name}? This clears the account’s sign-in data from the launcher.",
+      "cancel": "Cancel",
+      "instance": "Select instance",
+      "account": "Select account",
+      "system": "System account",
+      "limited": "This instance does not support launching with a saved account. Choose the system account.",
+      "managed_disabled": "CopperGolem account sign-in is off for this instance. Enable it in version details or choose the system account.",
+      "running": "Running",
+      "missing": "No instances available",
+      "removed": "The saved account was removed. Select an account again.",
+      "gone": "The pinned instance is unavailable. Select another instance.",
+      "unavailable": "This instance cannot launch",
+      "wait": "Waiting for game launch"
+    },
     "manage": {
       "title": "Manage widgets",
       "button": "Manage widgets",

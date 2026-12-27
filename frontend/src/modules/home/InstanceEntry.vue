@@ -286,9 +286,11 @@ async function changeMode(value: string) {
 async function saveToggle(update: {
   enable_console?: boolean;
   enable_editor_mode?: boolean;
+  use_copper_account?: boolean;
 }) {
   const view = current.value;
-  if (!view || view.compatibility) return;
+  if (!view || (view.compatibility && (update.use_copper_account === undefined || update.enable_console !== undefined || update.enable_editor_mode !== undefined))) return;
+  if (update.use_copper_account !== undefined && !view.copper_account_supported) return;
   saving.value = true;
   try {
     applyView(await homeVersionSaveMeta(view.name, update));
@@ -547,6 +549,16 @@ function onUpdated(updated: VersionView) {
         <div class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.options.label") }}</span>
           <ul class="entry__rows">
+            <li v-if="current.copper_account_supported" class="entry__row">
+              <span class="entry__row-label">{{ t("module.home.meta.use_copper_account") }}</span>
+              <CoSwitch
+                :model-value="current.use_copper_account"
+                :label="t('module.home.meta.use_copper_account')"
+                :title="t('module.home.basic.copper_account_hint')"
+                :disabled="saving"
+                @update:model-value="(value: boolean) => void saveToggle({ use_copper_account: value })"
+              />
+            </li>
             <li class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.isolation") }}</span>
               <CoSwitch :model-value="true" disabled />
@@ -652,7 +664,9 @@ function onUpdated(updated: VersionView) {
   gap: var(--copper-space-5);
   padding: var(--copper-space-5);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -871,7 +885,7 @@ function onUpdated(updated: VersionView) {
   padding: 0 var(--copper-space-4);
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface);
+  background: var(--copper-material-card);
   color: var(--copper-text);
   box-shadow: var(--copper-shadow-raised);
   font-family: inherit;
@@ -890,8 +904,13 @@ function onUpdated(updated: VersionView) {
   transition: color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.entry__action:hover:not(:disabled) {
-  background-image: linear-gradient(var(--copper-hover), var(--copper-hover));
+@media (hover: hover) {
+  .entry__action:hover:not(:disabled, .entry__action--danger) {
+    background-color: var(--copper-material-card-hover);
+  }
+}
+.entry__action:active:not(:disabled, .entry__action--danger) {
+  background-color: var(--copper-material-card-pressed);
 }
 
 .entry__action:hover:not(:disabled) svg {

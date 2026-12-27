@@ -1,16 +1,10 @@
 //! Backend channels for native modules.
 //!
 //! Desktop hosts supervise a child process and speak the wire protocol over
-//! private stdio pipes. Android refuses to `exec` an installed file from the
-//! application sandbox, so the same frames travel over an in-memory channel to a
-//! library the host has `dlopen`ed into its own process. Everything above this
-//! module — handshake, in-flight limits, cancellation, timeouts, retirement — is
-//! shared by both, which is what keeps desktop behaviour unchanged.
+//! private stdio pipes. Android uses a private socket to a supervised service
+//! process. The framing implementation is shared but their negotiated wire
+//! versions differ.
 //!
-//! The two transports differ in what the host can still do after something goes
-//! wrong: a process can be killed and restarted, a mapped library cannot. Callers
-//! must therefore consult [`already_loaded`] before starting a new generation of
-//! an in-process backend.
 
 use super::NativeError;
 use copper_native_module_protocol::{read_frame, WireMessage, MAX_IN_FLIGHT};
@@ -47,51 +41,27 @@ pub(super) trait Transport: Send + Sync {
     }
 }
 
-/// Whether the current build hosts native backends inside this process.
-pub(super) fn in_process() -> bool {
-    crate::services::registry::model::Platform::current()
-        .is_some_and(|platform| platform.as_str() == "android-arm64")
-}
-
-/// Whether this process already hosts a generation of the module. Only an
-/// in-process transport can answer yes: its library stays mapped until the
-/// process exits, so no second generation of the same image can ever run.
-pub(super) fn already_loaded(module_id: &str) -> bool {
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    {
-        super::android_inprocess::loaded_in_process(module_id)
-    }
-    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
-    {
-        let _ = module_id;
-        false
-    }
-}
-
-/// The error every caller reports when an in-process module would need a second
-/// generation. The code is part of the frontend contract.
-pub(super) fn restart_required() -> NativeError {
-    NativeError::new(
-        "restart_required",
-        "This native module already ran inside the launcher process; restart the launcher to load it again",
-    )
-}
-
 pub(super) fn open(
-    exe: &Path,
+    exe: &mut crate::registry::package::VerifiedNativeExecutable,
+    digest: &str,
     install_dir: &Path,
     data_dir: &Path,
     module_id: &str,
-    session: &str,
+    session: uuid::Uuid,
 ) -> Result<Channel, NativeError> {
     #[cfg(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", target_arch = "x86_64")))]
     {
-        let _ = session;
-        process::open(exe, install_dir, data_dir, module_id)
+        let _ = (session, digest);
+        #[cfg(windows)]
+        let bytes = exe.wasm_bytes().map_err(|_| NativeError::new("integrity_failed", "Cannot read pinned WASM"))?;
+        #[cfg(not(windows))]
+        let bytes = Vec::new();
+        process::open(exe.path(), install_dir, data_dir, module_id, bytes)
     }
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     {
-        super::android_inprocess::open(exe, install_dir, data_dir, module_id, session)
+        let _ = install_dir;
+        super::android_service::open(exe, digest, data_dir, module_id, session)
     }
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -99,7 +69,7 @@ pub(super) fn open(
         all(target_os = "android", target_arch = "aarch64")
     )))]
     {
-        let _ = (exe, install_dir, data_dir, module_id, session);
+        let _ = (exe, digest, install_dir, data_dir, module_id, session);
         Err(NativeError::new("unsupported_platform", "A native backend is not available on this platform"))
     }
 }
@@ -122,7 +92,7 @@ mod process {
 
     struct ProcessTransport {
         child: NativeChild,
-        stdin: Mutex<File>,
+        stdin: Mutex<(File, Vec<u8>)>,
     }
 
     impl Transport for ProcessTransport {
@@ -131,7 +101,12 @@ mod process {
         }
 
         fn send_frame(&self, frame: &[u8]) -> Result<(), ()> {
-            let mut stdin = self.stdin.lock();
+            let mut stream = self.stdin.lock();
+            let (stdin, bootstrap) = &mut *stream;
+            if !bootstrap.is_empty() {
+                stdin.write_all(&(bootstrap.len() as u32).to_le_bytes()).map_err(|_| ())?;
+                stdin.write_all(&std::mem::take(bootstrap)).map_err(|_| ())?;
+            }
             stdin.write_all(frame).map_err(|_| ())?;
             stdin.flush().map_err(|_| ())
         }
@@ -161,7 +136,7 @@ mod process {
         }
     }
 
-    pub(super) fn open(exe: &Path, install_dir: &Path, data_dir: &Path, module_id: &str) -> Result<Channel, NativeError> {
+    pub(super) fn open(exe: &Path, install_dir: &Path, data_dir: &Path, module_id: &str, bytes: Vec<u8>) -> Result<Channel, NativeError> {
         let (child, stdin, mut stdout, mut stderr) = NativeChild::spawn(exe, install_dir, data_dir).map_err(|error| {
             log::warn!("Native module process creation failed for {module_id}: {error}");
             NativeError::new("spawn_failed", "Native module process could not be created")
@@ -191,7 +166,7 @@ mod process {
             }
         })?;
         Ok(Channel {
-            transport: Arc::new(ProcessTransport { child, stdin: Mutex::new(stdin) }),
+            transport: Arc::new(ProcessTransport { child, stdin: Mutex::new((stdin, bytes)) }),
             inbound,
         })
     }

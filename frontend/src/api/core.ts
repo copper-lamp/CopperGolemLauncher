@@ -62,6 +62,7 @@ const LONG_RUNNING_COMMANDS: Record<string, number> = {
   // 商店 / 微软账户往返（含设备注册与重定向）。
   account_begin_login: 180_000,
   account_wam_sign_in: 180_000,
+  account_windows_retry_store: 240_000,
   account_refresh: 120_000,
   // 安装流水线（校验整包、解包、注册版本）与整包重装。
   game_download_install: 900_000,

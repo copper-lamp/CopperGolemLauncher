@@ -26,6 +26,7 @@ import {
 import { useI18n } from "../../i18n";
 import { useToast } from "../../composables/useToast";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { isInstanceRunning, refreshRunningInstances } from "../../composables/useRunningInstances";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import HomeWidgets from "./widgets/HomeWidgets.vue";
 import WorldCards from "./WorldCards.vue";
@@ -80,6 +81,7 @@ const versionOptions = computed(() =>
     value: v.name,
     label: v.name,
     icon: v.logo_data_url,
+    runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
 );
 
@@ -182,6 +184,7 @@ watch(
           <CoInstanceSelect
             :model-value="selectedName"
             :options="versionOptions"
+            @open="refreshRunningInstances"
             variant="block"
             class="launch__select"
             @update:model-value="emit('select', $event)"
@@ -191,6 +194,7 @@ watch(
           v-else
           :model-value="selectedName"
           :options="versionOptions"
+          @open="refreshRunningInstances"
           variant="block"
           @update:model-value="emit('select', $event)"
         />
@@ -259,7 +263,7 @@ watch(
     </div>
 
     <aside class="dash__widgets">
-      <HomeWidgets :selected-name="selectedName" :version="currentVersion" :versions="versions" @select-instance="emit('select', $event)" />
+      <HomeWidgets :selected-name="selectedName" :version="currentVersion" :versions="versions" :stopping="stopping" @select-instance="emit('select', $event)" @stop-instance="emit('stop', $event)" />
     </aside>
   </div>
 </template>
@@ -290,7 +294,9 @@ watch(
   gap: var(--copper-space-2);
   padding: var(--copper-space-4);
   border-radius: var(--copper-radius-card);
-  background: var(--copper-surface);
+  background: var(--copper-material-panel);
+  -webkit-backdrop-filter: var(--copper-material-panel-filter);
+  backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
 }
 
@@ -312,7 +318,7 @@ watch(
   align-items: center;
   gap: 1px;
   padding: 0 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   opacity: 0.85;
 }
 
@@ -343,7 +349,7 @@ watch(
 }
 
 .launch__play:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--copper-accent) 88%, #fff);
+  box-shadow: var(--copper-shadow-raised);
 }
 
 .launch__play:active:not(:disabled) {
@@ -370,7 +376,7 @@ watch(
   padding: 0 var(--copper-space-3);
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   font-family: inherit;
   font-size: var(--copper-font-size-sm);
@@ -381,10 +387,13 @@ watch(
     color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.launch__reinject:hover:not(:disabled) {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .launch__reinject:hover:not(:disabled) {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
+.launch__reinject:active:not(:disabled) { background-color: var(--copper-material-control-pressed); }
 
 .launch__reinject:disabled {
   opacity: 0.6;
@@ -400,7 +409,7 @@ watch(
   height: 52px;
   border: none;
   border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
+  background: var(--copper-material-control);
   color: var(--copper-text-secondary);
   cursor: pointer;
   transition:
@@ -408,10 +417,13 @@ watch(
     color var(--copper-duration-fast) var(--copper-easing);
 }
 
-.launch__detail:hover {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
+@media (hover: hover) {
+  .launch__detail:hover {
+    background-color: var(--copper-material-control-hover);
+    color: var(--copper-text);
+  }
 }
+.launch__detail:active:not(:disabled) { background-color: var(--copper-material-control-pressed); }
 
 /* ---------------------------------------------------------------- 列表区 */
 
@@ -429,8 +441,11 @@ watch(
 }
 
 .list__title {
-  font-size: var(--copper-font-size-lg);
-  font-weight: 600;
+  font-family: var(--copper-font-display);
+  font-size: var(--copper-type-section-title);
+  font-weight: var(--copper-weight-semibold);
+  line-height: var(--copper-leading-tight);
+  overflow-wrap: anywhere;
 }
 
 .list__hint {

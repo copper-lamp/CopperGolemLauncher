@@ -27,6 +27,71 @@ use crate::registry::events::EventBus;
 
 pub const PREPARE_EVENT: &str = "android-game-prepare";
 
+/// One live owner per module. The module registry serializes publication and
+/// retirement; this independent lock is also used by main-looper JNI callbacks.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+struct SystemGenerations(std::collections::HashMap<String, String>);
+
+#[cfg(any(target_os = "android", test))]
+impl SystemGenerations {
+    fn enable(&mut self, module: &str, generation: &str) -> bool {
+        match self.0.entry(module.to_owned()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(generation.to_owned());
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => slot.get() == generation,
+        }
+    }
+
+    fn allows(&self, module: &str, generation: &str) -> bool {
+        self.0.get(module).is_some_and(|current| current == generation)
+    }
+
+    fn invalidate(&mut self, module: &str, generation: &str) {
+        if self.allows(module, generation) {
+            self.0.remove(module);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+static SYSTEM_GENERATIONS: OnceLock<parking_lot::Mutex<SystemGenerations>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+fn system_generations() -> &'static parking_lot::Mutex<SystemGenerations> {
+    SYSTEM_GENERATIONS.get_or_init(Default::default)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn can_publish_generation(module: &str, previous: Option<&str>) -> bool {
+    system_generations().lock().0.get(module).map(String::as_str) == previous
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn enable_system_generation(module: &str, generation: &str) -> bool {
+    system_generations().lock().enable(module, generation)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn system_generation_active(module: &str, generation: &str) -> bool {
+    system_generations().lock().allows(module, generation)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_copperlamp_coppergolem_game_CopperGameHostBridge_nativeSystemGenerationActive(
+    mut env: JNIEnv,
+    _class: JClass,
+    module: JString,
+    generation: JString,
+) -> jni::sys::jboolean {
+    let Ok(module) = env.get_string(&module).map(String::from) else { return 0; };
+    let Ok(generation) = env.get_string(&generation).map(String::from) else { return 0; };
+    u8::from(system_generation_active(&module, &generation))
+}
+
 #[cfg(target_os = "android")]
 static ANDROID_VM: OnceLock<JavaVM> = OnceLock::new();
 #[cfg(target_os = "android")]
@@ -97,6 +162,73 @@ pub extern "system" fn Java_com_copperlamp_coppergolem_game_CopperGameHostBridge
         Ok(false) => {},
         Err(error) => log::warn!("[android-launch] host identity check failed: {error}"),
     }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn system_consent(kind: &str, requester: &str, generation: &str, prompt: bool) -> Result<i32, String> {
+    let vm = ANDROID_VM.get().ok_or("Android VM unavailable")?;
+    let bridge = ANDROID_BRIDGE.get().ok_or("Android host unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let kind = env.new_string(kind).map_err(|e| e.to_string())?;
+    let requester = env.new_string(requester).map_err(|e| e.to_string())?;
+    let generation = env.new_string(generation).map_err(|e| e.to_string())?;
+    let result = env.call_static_method(bridge, "systemConsent", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)I",
+        &[JValue::Object(&kind), JValue::Object(&requester), JValue::Object(&generation), JValue::Bool(u8::from(prompt))]);
+    if matches!(result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.and_then(|v| v.i()).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn system_session(method: &str, owner: &str, generation: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let vm = ANDROID_VM.get().ok_or("Android VM unavailable")?;
+    let bridge = ANDROID_BRIDGE.get().ok_or("Android host unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let method = env.new_string(method).map_err(|e| e.to_string())?;
+    let owner = env.new_string(owner).map_err(|e| e.to_string())?;
+    let generation = env.new_string(generation).map_err(|e| e.to_string())?;
+    let params = env.new_string(params.to_string()).map_err(|e| e.to_string())?;
+    let result = env.call_static_method(bridge, "systemSession", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        &[JValue::Object(&method), JValue::Object(&owner), JValue::Object(&generation), JValue::Object(&params)]);
+    if matches!(&result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    let result = JString::from(result.and_then(|v| v.l()).map_err(|e| e.to_string())?);
+    let text: String = env.get_string(&result).map_err(|e| e.to_string())?.into();
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn invalidate_system_generation(owner: &str, generation: &str) {
+    system_generations().lock().invalidate(owner, generation);
+    let (Some(vm), Some(bridge)) = (ANDROID_VM.get(), ANDROID_BRIDGE.get()) else { return; };
+    let Ok(mut env) = vm.attach_current_thread() else { return; };
+    let Ok(owner) = env.new_string(owner) else { return; };
+    let Ok(generation) = env.new_string(generation) else { return; };
+    if env.call_static_method(bridge, "revokeSystemSessions", "(Ljava/lang/String;Ljava/lang/String;)V",
+        &[JValue::Object(&owner), JValue::Object(&generation)]).is_err() {
+        let _ = env.exception_clear();
+        log::warn!("[android-session] unable to revoke extension sessions");
+    }
+}
+
+/// Check the launcher main looper after revocation, including asynchronous
+/// worker teardown. The caller may retry only until its deadline.
+#[cfg(target_os = "android")]
+pub(crate) fn system_generation_reclaimed(owner: &str, generation: &str) -> Result<bool, String> {
+    // Without a registered bridge this process cannot have started any sessions.
+    let Some(bridge) = ANDROID_BRIDGE.get() else { return Ok(true); };
+    let vm = ANDROID_VM.get().ok_or("Android VM unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let owner = env.new_string(owner).map_err(|e| e.to_string())?;
+    let generation = env.new_string(generation).map_err(|e| e.to_string())?;
+    let result = env.call_static_method(bridge, "systemSessionsReclaimed", "(Ljava/lang/String;Ljava/lang/String;)Z",
+        &[JValue::Object(&owner), JValue::Object(&generation)]);
+    if matches!(&result, Err(jni::errors::Error::JavaException)) {
+        let _ = env.exception_clear();
+    }
+    result.and_then(|v| v.z()).map_err(|e| e.to_string())
 }
 
 fn encode_uri_query_component(value: &str) -> String {
@@ -645,6 +777,22 @@ pub fn install_apk(path: &std::path::Path) -> Result<(), KernelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_generation_fence_rejects_unpublished_and_retired_owners() {
+        let mut state = SystemGenerations::default();
+        assert!(!state.allows("vpn", "old"));
+        assert!(state.enable("vpn", "old"));
+        assert!(!state.enable("vpn", "new"));
+        assert!(state.enable("voice", "separate"));
+        state.invalidate("vpn", "old");
+        assert!(state.enable("vpn", "new"));
+        state.invalidate("vpn", "old");
+        assert!(!state.allows("vpn", "old"));
+        assert!(state.allows("vpn", "new"));
+        assert!(state.allows("voice", "separate"));
+        assert!(!state.allows("voice", "new"));
+    }
 
     #[test]
     fn minecraft_connect_uri_encodes_host_and_rejects_invalid_input() {

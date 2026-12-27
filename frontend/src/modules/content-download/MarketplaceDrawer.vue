@@ -182,7 +182,9 @@ onBeforeUnmount(closeDialog);
     max(var(--copper-space-3), env(safe-area-inset-right, 0px))
     max(var(--copper-space-3), var(--copper-safe-bottom))
     max(var(--copper-space-3), env(safe-area-inset-left, 0px));
-  background: var(--copper-bg);
+  background: var(--copper-material-wallpaper-popover-tint, var(--copper-bg));
+  -webkit-backdrop-filter: var(--copper-material-popover-filter);
+  backdrop-filter: var(--copper-material-popover-filter);
   box-shadow: var(--copper-shadow-raised);
   transform: translateX(100%);
   transition: transform var(--market-drawer-motion) var(--copper-easing);

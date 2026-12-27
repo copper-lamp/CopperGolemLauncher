@@ -148,6 +148,7 @@ class CopperGameActivity : MainActivity() {
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
             initializePanel()
             markSessionRunning()
+            if (hasNativeMods) CopperGameVoiceBridge.attach(this)
         } catch (error: Exception) {
             failLaunch(error)
         } catch (error: LinkageError) {
@@ -533,6 +534,7 @@ class CopperGameActivity : MainActivity() {
     }
 
     override fun onDestroy() {
+        CopperGameVoiceBridge.detach(this)
         // 撤掉回前台钩子：本次 Activity 结束，但会话可能还要被重建的实例继续使用。
         GameRedirectBridge.unregister(redirectHandler)
         if (panelAvailable) {

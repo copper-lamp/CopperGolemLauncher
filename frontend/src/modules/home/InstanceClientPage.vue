@@ -428,6 +428,9 @@ async function saveDelay(seconds: number) {
 
 .client-page__body {
   flex: 1;
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  padding-inline: var(--copper-space-3);
   min-height: 0;
   overflow-y: auto;
   display: flex;
@@ -531,9 +534,11 @@ async function saveDelay(seconds: number) {
     box-shadow var(--copper-duration-fast) var(--copper-easing);
 }
 
-.row:hover {
-  background: var(--copper-hover);
+@media (hover: hover) {
+  .row:not(.row--active, :disabled):hover { background-color: var(--copper-material-item-hover); }
 }
+.row:not(.row--active, :disabled):focus-visible { background-color: var(--copper-material-item-hover); }
+.row:not(.row--active, :disabled):active { background-color: var(--copper-material-item-pressed); }
 
 .row--active {
   background: color-mix(in srgb, var(--copper-accent) 12%, transparent);
@@ -566,7 +571,7 @@ async function saveDelay(seconds: number) {
 
 .row--active .row__icon {
   background: color-mix(in srgb, var(--copper-accent) 20%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
 }
 
 .client-logo {
@@ -605,7 +610,7 @@ async function saveDelay(seconds: number) {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
 }
 
@@ -637,7 +642,7 @@ async function saveDelay(seconds: number) {
   padding: 2px 8px;
   border-radius: var(--copper-radius-full);
   background: color-mix(in srgb, var(--copper-accent) 18%, transparent);
-  color: var(--copper-accent);
+  color: var(--copper-accent-text);
   font-size: var(--copper-font-size-xs);
 }
 
