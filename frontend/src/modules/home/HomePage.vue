@@ -584,6 +584,24 @@ function goDownload() {
 
 <style scoped>
 .home-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+@media (forced-colors: none) {
+  :global(html[data-wallpaper-material="active"] .home-page) {
+    --home-wallpaper-text-shadow: 0 1px 2px rgb(0 0 0 / 85%), 0 1px 6px rgb(0 0 0 / 60%);
+  }
+
+  :global(html[data-theme="light"][data-wallpaper-material="active"] .home-page) {
+    --home-wallpaper-text-shadow: 0 0 2px rgb(255 255 255 / 95%), 0 1px 5px rgb(255 255 255 / 75%);
+  }
+}
+
+/* Only text drawn directly over the image; leave badges, cards and controls alone. */
+.home-page :is(.home-simple__empty, .home-simple__hint, .home-page__compatibility),
+.home-page :deep(.home-heading__title > span:first-child),
+.home-page :deep(:is(.home-heading__subtitle, .list__title, .worlds__group-title, .tips-rotator__text)) {
+  text-shadow: var(--home-wallpaper-text-shadow, none);
+}
+
 .home-page__mode {
   position: absolute;
   right: max(var(--copper-space-4), var(--copper-safe-right));
