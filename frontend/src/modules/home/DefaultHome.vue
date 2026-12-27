@@ -263,7 +263,7 @@ watch(
     </div>
 
     <aside class="dash__widgets">
-      <HomeWidgets :selected-name="selectedName" :version="currentVersion" :versions="versions" @select-instance="emit('select', $event)" />
+      <HomeWidgets :selected-name="selectedName" :version="currentVersion" :versions="versions" :stopping="stopping" @select-instance="emit('select', $event)" @stop-instance="emit('stop', $event)" />
     </aside>
   </div>
 </template>

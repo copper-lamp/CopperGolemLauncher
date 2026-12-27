@@ -18,11 +18,11 @@ export interface AccountInfo {
   msa_user_id?: string | null;
   /** 是否为当前启动账户。 */
   active?: boolean;
+  needs_login?: boolean;
 }
 
 /** 设备码信息（前端展示授权链接与用户码）。 */
 export interface DeviceCodeInfo {
-  device_code: string;
   user_code: string;
   verification_uri: string;
   /** 带一次性代码的完整授权链接（浏览器打开后自动填入用户码）。 */
@@ -42,6 +42,7 @@ export type LoginErrorCode =
   | "declined"
   | "expired"
   | "invalid_code"
+  | "account_mismatch"
   | "config"
   | "server"
   | "web_network"
@@ -77,8 +78,8 @@ export function accountRemove(accountId: string): Promise<void> {
 }
 
 /** 发起设备码登录：返回授权信息，后台自动轮询。不会自动打开浏览器。 */
-export function accountBeginLogin(): Promise<DeviceCodeInfo> {
-  return call<DeviceCodeInfo>("account_begin_login");
+export function accountBeginLogin(accountId?: string): Promise<DeviceCodeInfo> {
+  return call<DeviceCodeInfo>("account_begin_login", { accountId: accountId ?? null });
 }
 
 /**

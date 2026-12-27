@@ -168,6 +168,8 @@ impl BedrockAuth {
 }
 
 /// 使用 refresh_token 换一张新的 MSA access_token。
+pub(super) const MSA_REAUTH_REQUIRED: &str = "microsoft_reauthentication_required";
+
 pub async fn refresh_msa(
     client: &Client,
     refresh_token: &str,
@@ -181,10 +183,15 @@ pub async fn refresh_msa(
             ("scope", MSA_SCOPE),
         ])
         .send()
-        .await?
-        .error_for_status()?
-        .json::<Value>()
         .await?;
+    if matches!(resp.status(), reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNAUTHORIZED) {
+        let failure: Value = resp.json().await?;
+        return Err(KernelError::Account(match failure.get("error").and_then(Value::as_str) {
+            Some("invalid_grant" | "interaction_required") => MSA_REAUTH_REQUIRED,
+            _ => "微软暂时拒绝刷新，请稍后重试",
+        }.into()));
+    }
+    let resp: Value = resp.error_for_status()?.json().await?;
 
     let access_token = resp
         .get("access_token")

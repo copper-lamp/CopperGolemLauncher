@@ -32,6 +32,12 @@ use crate::services::xal_export::{self, XalAccountEntry};
 /// 默认使用公开的 Minecraft: Bedrock Android 客户端 ID（社区设备码流程通用），
 /// 正式发布前应替换为自注册的 Azure 应用 ID。
 const MS_CLIENT_ID: &str = bedrock_auth::MS_CLIENT_ID;
+#[cfg(windows)]
+mod managed;
+#[cfg(windows)]
+const DEVICE_CODE_CLIENT_ID: &str = managed::CLIENT_ID;
+#[cfg(not(windows))]
+const DEVICE_CODE_CLIENT_ID: &str = MS_CLIENT_ID;
 const MSA_DEVICE_CODE_URL: &str = bedrock_auth::MSA_DEVICE_CODE_URL;
 const MSA_TOKEN_URL: &str = bedrock_auth::MSA_TOKEN_URL;
 const XBOX_AUTH_URL: &str = bedrock_auth::XBOX_AUTH_URL;
@@ -79,13 +85,15 @@ pub struct AccountInfo {
     /// 是否为当前启动账户（同一时刻最多一个）。
     #[serde(default)]
     pub active: bool,
+    #[serde(default)]
+    pub needs_login: bool,
 }
 
 /// 设备码信息（前端展示授权链接与用户码）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct DeviceCodeInfo {
-    pub device_code: String,
+    // OAuth device_code stays in the backend.
     pub user_code: String,
     pub verification_uri: String,
     /// 带一次性代码的授权链接：浏览器打开后自动填入用户码，用户只需确认。
@@ -139,6 +147,7 @@ pub enum LoginErrorCode {
     Declined,
     Expired,
     InvalidCode,
+    AccountMismatch,
     Config,
     Server,
     WebNetwork,
@@ -194,6 +203,19 @@ struct LoginHandles {
     client: Client,
     direct: Option<Client>,
     pending: Arc<Mutex<Option<PendingLogin>>>,
+    #[cfg(windows)]
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(windows)]
+    managed_sessions: Arc<managed::SessionCache>,
+}
+
+/// Only the latest observed result of an existing online install request, not account ownership.
+#[cfg(windows)]
+#[derive(Clone, Default, serde::Serialize)]
+pub(crate) struct StoreInstallStatus {
+    pub(crate) release: Option<&'static str>,
+    pub(crate) preview: Option<&'static str>,
+    pub(crate) login_required: bool,
 }
 
 /// 账户服务。
@@ -209,6 +231,10 @@ pub struct AccountService {
     /// 刷新单飞：同一时刻只允许一个刷新流程，避免并发轮换 refresh_token
     /// 导致其中一个写回旧值、另一个的新令牌失效。
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(windows)]
+    managed_sessions: Arc<managed::SessionCache>,
+    #[cfg(windows)]
+    store_install_status: Mutex<std::collections::HashMap<(String, String), StoreInstallStatus>>,
 }
 
 impl AccountService {
@@ -229,14 +255,43 @@ impl AccountService {
             paths,
             pending_login: Arc::new(Mutex::new(None)),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(windows)]
+            managed_sessions: Arc::new(managed::SessionCache::default()),
+            #[cfg(windows)]
+            store_install_status: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn store_install_status(&self) -> Option<StoreInstallStatus> {
+        self.store_status_for(&self.current()?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn store_status_for(&self, account: &AccountInfo) -> Option<StoreInstallStatus> {
+        let key = (account.id.clone(), account.wam_account_id.clone()?);
+        Some(self.store_install_status.lock().get(&key).cloned().unwrap_or_default())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn observe_store_install(&self, account: &AccountInfo, channel: &str, status: &'static str) {
+        let Some(wam) = account.wam_account_id.clone() else { return; };
+        let mut observations = self.store_install_status.lock();
+        let entry = observations.entry((account.id.clone(), wam)).or_default();
+        match channel {
+            "release" => entry.release = Some(status),
+            "preview" => entry.preview = Some(status),
+            _ => return,
         }
     }
 
     /// 全部账户，当前启动账户排在最前。
     pub fn list(&self) -> Vec<AccountInfo> {
-        self.db
-            .with_conn(|conn| self.query_accounts(conn, None))
-            .unwrap_or_default()
+        self.list_checked().unwrap_or_default()
+    }
+
+    pub fn list_checked(&self) -> Result<Vec<AccountInfo>, KernelError> {
+        self.db.with_conn(|conn| self.query_accounts(conn, None))
     }
 
     /// 当前启动账户。
@@ -244,6 +299,9 @@ impl AccountService {
     /// 正常情况下 `active = 1` 只有一行；历史数据或手工改库导致没有 active 时，
     /// 回退到最新一行，保证「已登录」与「可启动」不会出现分歧。
     pub fn current(&self) -> Option<AccountInfo> {
+        #[cfg(windows)]
+        { return self.list().into_iter().find(|row| row.active && row.wam_account_id.is_some()); }
+        #[cfg(not(windows))]
         self.list().into_iter().next()
     }
 
@@ -252,8 +310,12 @@ impl AccountService {
         let now = bedrock_auth::now_ms();
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
+            #[cfg(windows)]
+            let eligibility = "SELECT COUNT(1) FROM core_account WHERE id = ?1 AND wam_account_id IS NOT NULL AND wam_account_id != ''";
+            #[cfg(not(windows))]
+            let eligibility = "SELECT COUNT(1) FROM core_account WHERE id = ?1";
             let exists: i64 = tx.query_row(
-                "SELECT COUNT(1) FROM core_account WHERE id = ?1",
+                eligibility,
                 [account_id],
                 |row| row.get(0),
             )?;
@@ -280,6 +342,11 @@ impl AccountService {
         let Some(account) = self.find(account_id)? else {
             return Ok(());
         };
+        #[cfg(windows)]
+        {
+            managed::remove_refresh(&self.secret, account_id)?;
+            self.managed_sessions.lock().remove(account_id);
+        }
         for service in [KEYRING_SERVICE.to_string(), access_service(), bedrock_service()] {
             if let Err(error) = self.secret.delete(&service, account_id) {
                 log::warn!("[account] 删除账户凭证失败（{service}）: {error}");
@@ -294,6 +361,9 @@ impl AccountService {
             xal_export::remove_account(&xal_export::xal_root(self.paths.launcher_root()), msa_user_id);
         }
         if was_active {
+            #[cfg(windows)]
+            let next = self.list().into_iter().find(|row| row.wam_account_id.is_some());
+            #[cfg(not(windows))]
             let next = self.list().into_iter().next();
             if let Some(next) = next {
                 self.select(&next.id)?;
@@ -318,7 +388,7 @@ impl AccountService {
         conn: &mut rusqlite::Connection,
         account_id: Option<&str>,
     ) -> Result<Vec<AccountInfo>, KernelError> {
-        let sql = "SELECT id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id, active
+        let sql = "SELECT id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id, active, needs_login
                      FROM core_account
                     WHERE (?1 IS NULL OR id = ?1)
                     ORDER BY active DESC, updated_at DESC";
@@ -332,6 +402,7 @@ impl AccountService {
                 avatar_url: row.get(4)?,
                 msa_user_id: row.get(5)?,
                 active: row.get::<_, i64>(6)? != 0,
+                needs_login: row.get::<_, i64>(7)? != 0,
             })
         })?;
         let mut accounts = Vec::new();
@@ -355,13 +426,16 @@ impl AccountService {
     ///
     /// 这里**不打开浏览器**：前端先展示登录弹窗，由用户选择验证方式并点击
     /// 「打开浏览器」后才调用 `account_open_login_page`。
-    pub async fn begin_login(&self) -> Result<DeviceCodeInfo, KernelError> {
+    pub async fn begin_login(&self, account_id: Option<&str>) -> Result<DeviceCodeInfo, KernelError> {
+        let expected_xuid = account_id.map(|id| {
+            self.find(id)?.and_then(|account| account.xuid).ok_or_else(|| KernelError::Account("指定账户没有可核验的 Xbox 身份，请使用添加账户".into()))
+        }).transpose()?;
         if self.pending_login.lock().is_some() {
             return Err(KernelError::Account("已有进行中的登录流程".into()));
         }
         let handles = self.login_handles();
         let params = [
-            ("client_id", MS_CLIENT_ID),
+            ("client_id", DEVICE_CODE_CLIENT_ID),
             ("scope", bedrock_auth::MSA_SCOPE),
             ("response_type", "device_code"),
         ];
@@ -401,16 +475,18 @@ impl AccountService {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        if !is_device_verification_url(&verification_uri) || user_code.is_empty() || user_code.len() > 64 {
+            return Err(KernelError::Account("微软未返回有效的验证地址或代码，请重试".into()));
+        }
         // 微软部分客户端会直接返回完整链接；没有时按同一约定补上 `otc`，
         // 浏览器打开后代码已填好，用户只需确认账户。
         let verification_uri_complete = resp
             .get("verification_uri_complete")
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
+            .filter(|value| is_device_verification_url(value))
             .map(str::to_string)
             .unwrap_or_else(|| complete_verification_uri(&verification_uri, &user_code));
         let info = DeviceCodeInfo {
-            device_code: device_code.clone(),
             user_code,
             verification_uri,
             verification_uri_complete: verification_uri_complete.clone(),
@@ -432,7 +508,7 @@ impl AccountService {
         let interval = resp.get("interval").and_then(Value::as_u64).unwrap_or(5);
         let expires = info.expires_in_sec;
         self.runtime.spawn(async move {
-            poll_login_completion(handles, key, interval, expires).await;
+            poll_login_completion(handles, key, interval, expires, expected_xuid).await;
         });
 
         Ok(info)
@@ -582,6 +658,8 @@ impl AccountService {
         // 仍继续执行库清理——否则一次密钥环故障会把用户卡在「登不出去」的状态。
         let accounts = self.list();
         for account in &accounts {
+            #[cfg(windows)]
+            managed::remove_refresh(&self.secret, &account.id)?;
             for service in [KEYRING_SERVICE.to_string(), access_service(), bedrock_service()] {
                 if let Err(e) = self.secret.delete(&service, &account.id) {
                     log::warn!("[account] 登出时清除凭证失败（{service}）: {e}");
@@ -608,6 +686,10 @@ impl AccountService {
         let account = self
             .current()
             .ok_or_else(|| KernelError::Account("未登录".into()))?;
+        #[cfg(windows)]
+        if managed::has_refresh(&self.secret, &account.id)? {
+            return self.refresh_windows_profile(&account.id).await;
+        }
         if self.load_auth(&account.id)?.is_some() {
             self.refresh_auth_locked(&account.id).await.map(|_| ())
         } else {
@@ -627,6 +709,11 @@ impl AccountService {
         if let Some(url) = account.avatar_url.clone() {
             return Ok(Some(url));
         }
+        #[cfg(windows)]
+        if managed::has_refresh(&self.secret, &account.id)? {
+            self.refresh_windows_profile(&account.id).await?;
+            return Ok(self.find(&account.id)?.and_then(|row| row.avatar_url));
+        }
         let xuid = account
             .xuid
             .clone()
@@ -639,6 +726,9 @@ impl AccountService {
                 KernelError::Account("暂时取不到 Xbox 票据，头像稍后再试".into())
             })?,
         };
+        if xsts.xuid.as_deref() != Some(xuid.as_str()) {
+            return Err(KernelError::Account("Xbox 头像凭证与账户不匹配".into()));
+        }
         let avatar =
             fetch_avatar(&self.client, &xsts.token, xsts.uhs.as_deref(), Some(&xuid)).await;
         if let Some(url) = avatar.clone() {
@@ -834,6 +924,10 @@ impl AccountService {
             client,
             direct,
             pending: self.pending_login.clone(),
+            #[cfg(windows)]
+            refresh_lock: self.refresh_lock.clone(),
+            #[cfg(windows)]
+            managed_sessions: self.managed_sessions.clone(),
         }
     }
 
@@ -893,7 +987,18 @@ impl AccountService {
         let existing = self
             .load_auth(account_id)?
             .ok_or_else(|| KernelError::Account("本地认证链缺失，请重新登录".into()))?;
-        let next = bedrock_auth::refresh(&self.client, &existing).await?;
+        let next = match bedrock_auth::refresh(&self.client, &existing).await {
+            Ok(next) => next,
+            Err(KernelError::Account(reason)) if cfg!(windows) && reason == bedrock_auth::MSA_REAUTH_REQUIRED => {
+                self.db.with_conn(|conn| {
+                    conn.execute("UPDATE core_account SET needs_login = 1 WHERE id = ?1", [account_id])?;
+                    Ok(())
+                })?;
+                self.publish_accounts(None);
+                return Err(KernelError::Account("微软要求重新登录，请在账户列表重新登录原账户".into()));
+            }
+            Err(error) => return Err(error),
+        };
         self.store_auth(account_id, &next)?;
         self.persist_msa_tokens(account_id, &next)?;
 
@@ -902,7 +1007,7 @@ impl AccountService {
         self.db.with_conn(|conn| {
             conn.execute(
                 "UPDATE core_account
-                    SET gamertag = ?1, xuid = COALESCE(?2, xuid), updated_at = ?3
+                    SET gamertag = ?1, xuid = COALESCE(?2, xuid), updated_at = ?3, needs_login = 0
                   WHERE id = ?4",
                 rusqlite::params![gamertag, xuid, now, account_id],
             )?;
@@ -939,8 +1044,9 @@ impl AccountService {
             xuid,
             wam_account_id,
             avatar_url,
-            msa_user_id,
+            msa_user_id: msa_user_id.or_else(|| existing.as_ref().and_then(|item| item.msa_user_id.clone())),
             active: true,
+            needs_login: false,
         };
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
@@ -1079,6 +1185,7 @@ async fn poll_login_completion(
     key: LoginKey,
     interval_sec: u64,
     expires_in_sec: u64,
+    expected_xuid: Option<String>,
 ) {
     let deadline = Instant::now() + Duration::from_secs(expires_in_sec.max(60));
     let mut interval = Duration::from_secs(interval_sec.max(1));
@@ -1105,10 +1212,10 @@ async fn poll_login_completion(
         }
 
         let form = [
-            ("client_id", MS_CLIENT_ID),
+            ("client_id", DEVICE_CODE_CLIENT_ID),
             (
                 "grant_type",
-                "urn:ietf:params:oauth:grant-type:device_code",
+                if cfg!(windows) { "device_code" } else { "urn:ietf:params:oauth:grant-type:device_code" },
             ),
             ("device_code", device_code.as_str()),
         ];
@@ -1210,17 +1317,61 @@ async fn poll_login_completion(
         expires_at_ms: bedrock_auth::now_ms() + expires_in * 1000,
         user_id: oid.clone().unwrap_or_default(),
     };
-    complete_login(&handles, &key, msa, oid).await;
+    #[cfg(windows)]
+    complete_windows_login(&handles, &key, msa, expected_xuid.as_deref()).await;
+    #[cfg(not(windows))]
+    complete_login(&handles, &key, msa, oid, expected_xuid.as_deref()).await;
 }
 
 /// 用 MSA 凭证完成 XBL/XSTS 认证、保存账户并广播最终状态。
 ///
 /// 设备码轮询和内置授权码回调共用这一段；`key` 保证旧流程不会覆盖新流程。
+#[cfg(windows)]
+async fn complete_windows_login(handles: &LoginHandles, key: &LoginKey, msa: MsaCredentials, expected_xuid: Option<&str>) {
+    use zeroize::Zeroizing;
+    let access = Zeroizing::new(msa.access_token);
+    let refresh = Zeroizing::new(msa.refresh_token);
+    if !login_is_current(&handles.pending, key) { return; }
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
+    let _refresh_guard = handles.refresh_lock.lock().await;
+    if !login_is_current(&handles.pending, key) { return; }
+    let (profile, prepared) = match managed::prepare_login(&handles.secret, &access, expected_xuid).await {
+        Ok(result) => result,
+        Err(error) => { fail_login(handles,key,LoginFailure::new(LoginErrorCode::Unknown,error.to_string())); return; }
+    };
+    if expected_xuid.is_some_and(|expected| expected != profile.xuid) {
+        fail_login(handles,key,LoginFailure::new(LoginErrorCode::AccountMismatch,"请在浏览器使用要重新登录的 Xbox 账户")); return;
+    }
+    if !login_is_current(&handles.pending,key) { return; }
+    let result = handles.db.with_conn(|conn| {
+        let established = conn.query_row("SELECT id FROM core_account WHERE xuid=?1 ORDER BY updated_at DESC LIMIT 1", [&profile.xuid], |r|r.get::<_,String>(0));
+        let id = match established { Ok(id)=>id, Err(rusqlite::Error::QueryReturnedNoRows) => {
+            if expected_xuid.is_some() { return Err(KernelError::Account("原账户已删除，请重新添加".into())); }
+            Uuid::new_v4().to_string()
+        }, Err(error)=>return Err(error.into()) };
+        managed::save_refresh(&handles.secret,&id,&refresh)?;
+        let now=bedrock_auth::now_ms();
+        let saved=conn.execute("INSERT INTO core_account (id,gamertag,xuid,avatar_url,msa_user_id,active,created_at,updated_at,needs_login) VALUES (?1,?2,?3,?4,?5,0,?6,?6,0) ON CONFLICT(id) DO UPDATE SET gamertag=excluded.gamertag,avatar_url=COALESCE(excluded.avatar_url,core_account.avatar_url),msa_user_id=excluded.msa_user_id,updated_at=excluded.updated_at,needs_login=0",rusqlite::params![id,profile.gamertag,profile.xuid,profile.avatar,msa.user_id,now]);
+        if let Err(error)=saved { let _=managed::remove_refresh(&handles.secret,&id); return Err(error.into()); }
+        Ok(id)
+    });
+    let id=match result { Ok(id)=>id, Err(error)=>{ fail_login(handles,key,LoginFailure::new(LoginErrorCode::Unknown,error.to_string())); return; } };
+    if !login_is_current(&handles.pending,key) { return; }
+    managed::cache_session(&handles.managed_sessions, id.clone(), profile.xuid, prepared);
+    *handles.pending.lock()=None;
+    handles.events.publish("account.login.state",json!({"state":LoginState::Done,"reason":null,"code":null,"account_id":id}));
+    let active=handles.db.with_conn(|conn| {
+        conn.query_row("SELECT id,gamertag,xuid,avatar_url FROM core_account WHERE active=1 LIMIT 1",[],|r|Ok(json!({"id":r.get::<_,String>(0)?,"gamertag":r.get::<_,String>(1)?,"xuid":r.get::<_,Option<String>>(2)?,"avatar_url":r.get::<_,Option<String>>(3)?,"active":true}))).map_err(KernelError::Database)
+    }).unwrap_or(Value::Null);
+    handles.events.publish("account.changed",json!({"account":active,"windows_account_id":id}));
+}
+
 async fn complete_login(
     handles: &LoginHandles,
     key: &LoginKey,
     msa: MsaCredentials,
     oid: Option<String>,
+    expected_xuid: Option<&str>,
 ) {
     if !login_is_current(&handles.pending, key) {
         return;
@@ -1245,6 +1396,10 @@ async fn complete_login(
     }
 
     let (xuid, gamertag) = auth.identity();
+    if expected_xuid.is_some_and(|expected| Some(expected) != xuid.as_deref()) {
+        fail_login(handles, key, LoginFailure::new(LoginErrorCode::AccountMismatch, "请在浏览器使用要重新登录的 Xbox 账户"));
+        return;
+    }
     let msa_user_id = auth.msa.user_id.clone();
     let avatar_url = fetch_avatar(
         &handles.client,
@@ -1285,6 +1440,7 @@ async fn complete_login(
         avatar_url,
         msa_user_id: Some(msa_user_id),
         active: true,
+        needs_login: false,
     };
 
     // 先把凭证写进安全存储，**写失败即视为登录失败**：否则界面显示已登录、
@@ -1329,13 +1485,13 @@ async fn complete_login(
     let now_ms = bedrock_auth::now_ms();
     let saved = handles.db.with_conn(|conn| {
         let tx = conn.transaction()?;
-        tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?;
+        if !cfg!(windows) { tx.execute("UPDATE core_account SET active = 0 WHERE active <> 0", [])?; }
         match existing_id {
             Some(_) => {
                 tx.execute(
                     "UPDATE core_account
-                        SET gamertag = ?1, xuid = ?2, wam_account_id = NULL,
-                            avatar_url = ?3, msa_user_id = ?4, active = 1, updated_at = ?5
+                        SET gamertag = ?1, xuid = ?2,
+                            avatar_url = ?3, msa_user_id = ?4, active = CASE WHEN ?7 THEN active ELSE 1 END, updated_at = ?5, needs_login = 0
                       WHERE id = ?6",
                     rusqlite::params![
                         account.gamertag,
@@ -1343,7 +1499,8 @@ async fn complete_login(
                         account.avatar_url,
                         account.msa_user_id,
                         now_ms,
-                        account.id
+                        account.id,
+                        cfg!(windows)
                     ],
                 )?;
             }
@@ -1352,7 +1509,7 @@ async fn complete_login(
                     "INSERT INTO core_account
                          (id, gamertag, xuid, wam_account_id, avatar_url, msa_user_id,
                           active, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7)",
                     rusqlite::params![
                         account.id,
                         account.gamertag,
@@ -1360,7 +1517,8 @@ async fn complete_login(
                         account.wam_account_id,
                         account.avatar_url,
                         account.msa_user_id,
-                        now_ms
+                        now_ms,
+                        !cfg!(windows)
                     ],
                 )?;
             }
@@ -1380,9 +1538,14 @@ async fn complete_login(
         return;
     }
     finish_login(handles, key, LoginState::Done, None, None);
-    handles
-        .events
-        .publish("account.changed", json!({ "account": account }));
+    let active = if cfg!(windows) {
+        handles.db.with_conn(|conn| {
+            conn.query_row("SELECT id,gamertag,xuid,avatar_url FROM core_account WHERE active=1 LIMIT 1", [], |r| {
+                Ok(json!({"id":r.get::<_,String>(0)?,"gamertag":r.get::<_,String>(1)?,"xuid":r.get::<_,Option<String>>(2)?,"avatar_url":r.get::<_,Option<String>>(3)?,"active":true}))
+            }).map_err(KernelError::Database)
+        }).unwrap_or(Value::Null)
+    } else { json!(account) };
+    handles.events.publish("account.changed", json!({ "account": active }));
 }
 
 /// 从设备码/授权码令牌响应里取 MSA 账户对象 ID。
@@ -1647,7 +1810,7 @@ async fn complete_web_login(
         }
     };
     let oid = identify_oid(&body);
-    complete_login(handles, key, msa, oid).await;
+    complete_login(handles, key, msa, oid, None).await;
     Ok(())
 }
 
@@ -1721,7 +1884,7 @@ async fn send_form(
     url: &str,
     form: &[(&str, &str)],
 ) -> reqwest::Result<reqwest::Response> {
-    client.post(url).form(form).send().await
+    client.post(url).header(reqwest::header::ACCEPT, "application/json").form(form).send().await
 }
 
 /// 认证请求：代理失败时用直连客户端重试一次。
@@ -1799,6 +1962,13 @@ fn classify_oauth(error: &str, description: Option<&str>) -> LoginFailure {
 ///
 /// 微软设备码页面接受 `otc` 查询参数，打开后自动填入用户码；用户只需确认账户，
 /// 不再需要手工抄写代码。忽略空值，避免生成一个只有 `?otc=` 的无效链接。
+fn is_device_verification_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            && url.port().is_none() && matches!(url.host_str(), Some("www.microsoft.com" | "microsoft.com" | "login.microsoftonline.com" | "login.live.com" | "microsoftonline.com"))
+    })
+}
+
 fn complete_verification_uri(verification_uri: &str, user_code: &str) -> String {
     if verification_uri.trim().is_empty() || user_code.trim().is_empty() {
         return verification_uri.to_string();

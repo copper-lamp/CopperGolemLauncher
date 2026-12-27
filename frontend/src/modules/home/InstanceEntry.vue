@@ -286,9 +286,11 @@ async function changeMode(value: string) {
 async function saveToggle(update: {
   enable_console?: boolean;
   enable_editor_mode?: boolean;
+  use_copper_account?: boolean;
 }) {
   const view = current.value;
-  if (!view || view.compatibility) return;
+  if (!view || (view.compatibility && (update.use_copper_account === undefined || update.enable_console !== undefined || update.enable_editor_mode !== undefined))) return;
+  if (update.use_copper_account !== undefined && !view.copper_account_supported) return;
   saving.value = true;
   try {
     applyView(await homeVersionSaveMeta(view.name, update));
@@ -547,6 +549,16 @@ function onUpdated(updated: VersionView) {
         <div class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.options.label") }}</span>
           <ul class="entry__rows">
+            <li v-if="current.copper_account_supported" class="entry__row">
+              <span class="entry__row-label">{{ t("module.home.meta.use_copper_account") }}</span>
+              <CoSwitch
+                :model-value="current.use_copper_account"
+                :label="t('module.home.meta.use_copper_account')"
+                :title="t('module.home.basic.copper_account_hint')"
+                :disabled="saving"
+                @update:model-value="(value: boolean) => void saveToggle({ use_copper_account: value })"
+              />
+            </li>
             <li class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.isolation") }}</span>
               <CoSwitch :model-value="true" disabled />

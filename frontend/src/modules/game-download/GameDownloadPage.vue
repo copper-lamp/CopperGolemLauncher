@@ -21,7 +21,6 @@ import {
   ArrowUp,
 } from "@lucide/vue";
 import { kernelInfo } from "../../api/theme";
-import { useAccount } from "../../composables/useAccount";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import { useI18n } from "../../i18n";
 import { usePlatform } from "../../composables/usePlatform";
@@ -58,7 +57,6 @@ const gd = useGameDownload();
 const sourceLabel = computed(() => gd.sourceLabel.value);
 const sourceFallback = computed(() => gd.sourceFallbackError.value);
 watch(gd.extensionRevision, () => { if (!isAndroid.value) void gd.loadManifest(false); });
-const { account } = useAccount();
 const { platform, isAndroid, isWindows } = usePlatform();
 const play = usePlayCatalog();
 const diagnosticVersion = ref("unknown");
@@ -66,15 +64,17 @@ const diagnosticCopied = ref(false);
 
 void kernelInfo().then((info) => { diagnosticVersion.value = info.version; }).catch(() => {});
 const storeDeviceGroupFull = computed(() => gd.storeDeviceGroupFull.value);
-const currentAccount = computed(() => account.value);
+const deviceManagementUrl = "https://account.microsoft.com/devices/content";
+const deviceLinkFailed = ref(false);
 const xuidSuffix = computed(() => {
-  const value = storeDeviceGroupFull.value?.xuid_suffix ?? account.value?.xuid?.slice(-4) ?? null;
+  const value = storeDeviceGroupFull.value?.xuid_suffix ?? null;
   return value && /^\d{4}$/.test(value) ? value : null;
 });
 
 function dismissDeviceGroupFull() { gd.dismissStoreDeviceGroupFull(); }
 async function openDeviceManagement() {
-  await openExternal("https://account.microsoft.com/devices");
+  try { await openExternal(deviceManagementUrl); deviceLinkFailed.value = false; }
+  catch { deviceLinkFailed.value = true; }
 }
 async function retryStoreInstall(instance: string) {
   if (await gd.retry(instance)) dismissDeviceGroupFull();
@@ -358,13 +358,14 @@ function cancelInstanceName() {
         <button class="gd-page__store-close" type="button" :aria-label="t(`${MB_KEY}.storeFull.close`)" @click="dismissDeviceGroupFull"><X :size="18" /></button>
         <h2 id="store-device-full-title">{{ t(`${MB_KEY}.storeFull.title`) }}</h2>
         <p>{{ t(`${MB_KEY}.storeFull.explanation`) }}</p>
-        <p class="gd-page__store-account">{{ storeDeviceGroupFull.gamertag || currentAccount?.gamertag || t(`${MB_KEY}.storeFull.unknownAccount`) }}<span v-if="xuidSuffix"> · {{ t(`${MB_KEY}.storeFull.xuidSuffix`, { suffix: xuidSuffix }) }}</span></p>
+        <p class="gd-page__store-account">{{ storeDeviceGroupFull.gamertag || t(`${MB_KEY}.storeFull.unknownAccount`) }}<span v-if="xuidSuffix"> · {{ t(`${MB_KEY}.storeFull.xuidSuffix`, { suffix: xuidSuffix }) }}</span></p>
         <ol>
           <li>{{ t(`${MB_KEY}.storeFull.step1`) }}</li>
           <li>{{ t(`${MB_KEY}.storeFull.step2`) }}</li>
           <li>{{ t(`${MB_KEY}.storeFull.step3`) }}</li>
         </ol>
         <p class="gd-page__store-note">{{ t(`${MB_KEY}.storeFull.note`) }}</p>
+        <p v-if="deviceLinkFailed" role="alert">{{ t("account.windows.open_failed") }} {{ deviceManagementUrl }}</p>
         <div class="gd-page__store-actions">
           <button class="gd-page__retry" type="button" @click="openDeviceManagement">{{ t(`${MB_KEY}.storeFull.openDevices`) }}</button>
           <button v-for="instance in storeDeviceGroupFull.instances" :key="instance" class="gd-page__retry" type="button" @click="retryStoreInstall(instance)">{{ t(`${MB_KEY}.storeFull.retry`, { instance }) }}</button>

@@ -88,10 +88,23 @@ pub fn home_version_delete(kernel: State<'_, KernelContext>, name: String) -> Co
 
 /// 启动游戏（成功后后台确认进程并广播 `game.launched` / `game.exited`）。
 #[tauri::command]
-pub async fn home_launch(kernel: State<'_, KernelContext>, name: String) -> CommandResult<LaunchOutcome> {
+pub async fn home_launch(kernel: State<'_, KernelContext>, name: String, login: Option<LaunchLogin>) -> CommandResult<LaunchOutcome> {
     let ctx=crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
-    tauri::async_runtime::spawn_blocking(move ||crate::modules::home::launch::launch_game(&ctx,&name,true)).await.map_err(|e|into_command_error(KernelError::Module(e.to_string())))?.map_err(launch_failure)
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    if matches!(&login, Some(LaunchLogin::Managed { .. })) {
+        return Err(launch_failure(KernelError::InvalidArgument("managed_session_disabled_or_unsupported".into())));
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::modules::home::launch::launch_game_request(&ctx, &name, true, None, Vec::new(),
+        #[cfg(all(windows, target_arch = "x86_64"))] login,
+    )).await.map_err(|e| into_command_error(KernelError::Module(e.to_string())))?.map_err(launch_failure)
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub type LaunchLogin = crate::modules::home::game_sessions::Login;
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[derive(serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LaunchLogin { System {}, Managed { account_id: String } }
 
 fn launch_failure(error: KernelError) -> crate::error::CommandError {
     use crate::services::telemetry::{try_report_error, ErrorCode};
@@ -202,12 +215,10 @@ pub async fn home_launch_world(
 pub async fn game_session_launch(kernel: State<'_, KernelContext>, instance_id: String, login: crate::modules::home::game_sessions::Login) -> CommandResult<String> {
     let kernel = kernel.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::modules::home::game_sessions::with_login(login, || {
-            let name = crate::registry::instance_source::managed_instance_name(&kernel, &instance_id)
-                .map_err(|_| KernelError::InvalidArgument("instance_unavailable".into()))?;
-            let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(&kernel);
-            crate::platform::launch::launch_session(&ctx, &name, &instance_id)
-        })
+        let name = crate::registry::instance_source::managed_instance_name(&kernel, &instance_id)
+            .map_err(|_| KernelError::InvalidArgument("instance_unavailable".into()))?;
+        let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(&kernel);
+        crate::platform::launch::launch_session(&ctx, &name, &instance_id, login)
     }).await.map_err(|e| into_command_error(KernelError::Module(e.to_string())))?.map_err(launch_failure)
 }
 

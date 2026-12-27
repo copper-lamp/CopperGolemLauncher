@@ -4,6 +4,7 @@
 //! 但不允许反向依赖命令层。
 
 pub mod account;
+pub(crate) mod system_xbox_account;
 pub mod android_package;
 pub mod instance_metadata;
 pub mod instance_layout;

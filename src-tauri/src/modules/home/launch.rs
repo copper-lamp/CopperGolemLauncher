@@ -137,6 +137,15 @@ pub(crate) fn launch_game_with_options(
     quick_play: Option<QuickPlayTarget>,
     extra_args: Vec<String>,
 ) -> Result<LaunchOutcome, KernelError> {
+    launch_game_request(ctx, name, check_running, quick_play, extra_args,
+        #[cfg(all(windows, target_arch = "x86_64"))] None,
+    )
+}
+
+pub(crate) fn launch_game_request(
+    ctx: &LaunchCtx, name: &str, check_running: bool, quick_play: Option<QuickPlayTarget>, extra_args: Vec<String>,
+    #[cfg(all(windows, target_arch = "x86_64"))] login: Option<super::game_sessions::Login>,
+) -> Result<LaunchOutcome, KernelError> {
     if extra_args.len() > 64 || extra_args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0')) {
         return Err(KernelError::InvalidArgument("Invalid one-time game arguments".into()));
     }
@@ -151,20 +160,30 @@ pub(crate) fn launch_game_with_options(
         check_running,
         quick_play,
         extra_args,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        login,
     })?;
     Ok(LaunchOutcome::Spawned)
 }
 
 /// Windows 外部兼容绑定编排；底层来源校验和注入仍委托原有实现。
 #[cfg(windows)]
-pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path,meta:&VersionMeta)->Result<(),KernelError>{
+pub(crate) fn launch_compatibility(
+    ctx: &LaunchCtx, name: &str, dir: &std::path::Path, meta: &VersionMeta,
+    #[cfg(target_arch = "x86_64")] login: Option<super::game_sessions::Login>,
+) -> Result<String, KernelError> {
     let automatic=super::compatibility::is_automatic(dir);
     if !automatic && (meta.is_uwp() || meta.mode.as_deref()!=Some("original") || meta.loader.is_some() || meta.client_id.is_some() || meta.enable_console || meta.enable_editor_mode) { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); }
     static BOUND_LAUNCH:std::sync::Mutex<()>=std::sync::Mutex::new(());
     let _guard=BOUND_LAUNCH.lock().map_err(|_|KernelError::Module("compat_launch_lock".into()))?;
     let spec=super::compatibility::resolve(dir)?;
     if is_process_running_at_path(&spec.executable){return Err(KernelError::InvalidArgument("compat_game_running".into()));}
+    #[cfg(not(target_arch = "x86_64"))]
     let instance_dir = dir;
+    #[cfg(target_arch = "x86_64")]
+    let lease = super::game_sessions::Lease::reserve_bound(name, dir, &spec.shared.data)?;
+    #[cfg(target_arch = "x86_64")]
+    let payload = crate::platform::launch::bound_managed_payload(ctx, meta, login)?;
     let private_control=super::compatibility::control_dir(dir);let dir=private_control.as_path();
     let private_meta=VersionMeta::read(dir).ok_or_else(||KernelError::InvalidArgument("compat_binding_invalid".into()))?;
     super::inject::ensure_hook_dll(dir)?;
@@ -174,12 +193,31 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     let ready=dir.join(format!("hook-ready-{}",uuid::Uuid::new_v4()));
     env.push(("COPPER_HOOK_READY_FILE".into(),ready.to_string_lossy().into_owned()));
     env.push(("COPPER_HOOK_HOST_EXE".into(),spec.executable.to_string_lossy().into_owned()));
-    let (pid, _handle)=super::injector::launch_with_injection(&spec.executable,&spec.source_root,&[],&env,&super::inject::hook_dll_path(dir),false)?;
+    let dll = super::inject::hook_dll_path(dir);
+    #[cfg(target_arch = "x86_64")]
+    let (pid, handle) = if let Some(payload) = payload {
+        lease.mark_managed();
+        let result = super::injector::launch_with_managed_injection(
+            &spec.executable, &spec.source_root, &[], &env, &dll, false, &payload,
+        )?;
+        lease.mark_bridge_ready();
+        result
+    } else {
+        super::injector::launch_with_injection(&spec.executable, &spec.source_root, &[], &env, &dll, false)?
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let (pid, _handle) = super::injector::launch_with_injection(
+        &spec.executable, &spec.source_root, &[], &env, &dll, false,
+    )?;
     // Source leases deny ordinary replacement during this process; another launcher has no cooperative lock contract.
+    #[cfg(not(target_arch = "x86_64"))]
     let monitored_exe = spec.executable.clone();
-    ctx.runtime.spawn(async move {let _leases=spec.leases;while super::monitor::is_process_alive(pid){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}});
-    monitor_after_launch(ctx, name, instance_dir.to_path_buf(), monitored_exe, pid);
-    Ok(())
+    let source_leases = spec.leases;
+    ctx.runtime.spawn(async move {let _leases=source_leases;while super::monitor::is_process_alive(pid){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}});
+    #[cfg(target_arch = "x86_64")]
+    { Ok(super::game_sessions::monitor_game(ctx, name, pid, handle, lease)) }
+    #[cfg(not(target_arch = "x86_64"))]
+    { monitor_after_launch(ctx, name, instance_dir.to_path_buf(), monitored_exe, pid); Ok(String::new()) }
 }
 
 pub use crate::services::instance_access::game_exe_path;

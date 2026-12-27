@@ -218,7 +218,7 @@ async function useBrowserLogin() {
               <button
                 class="login-sheet__method"
                 type="button"
-                @click="startDeviceLogin"
+                @click="startDeviceLogin()"
               >
                 <span class="login-sheet__method-icon"><Globe :size="20" /></span>
                 <span class="login-sheet__method-copy">

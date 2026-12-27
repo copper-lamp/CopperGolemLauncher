@@ -543,7 +543,7 @@ fn load_device_state(cache_dir: &Path, xuid: &str) -> Result<Option<DeviceState>
         .map_err(|error| NativeInstallError::DeviceCache(error.to_string()))?;
     let state: DeviceState = serde_json::from_slice(&plaintext)
         .map_err(|_| NativeInstallError::DeviceCache("device cache payload is malformed".into()))?;
-    if state.member.trim().is_empty() || state.password.len() < 16 || state.license.is_empty() {
+    if state.puid != expected.device_id || state.member.trim().is_empty() || state.password.len() < 16 || state.license.is_empty() {
         return Err(NativeInstallError::DeviceCache("device cache payload is incomplete".into()));
     }
     Ok(Some(state))
@@ -568,6 +568,41 @@ pub(crate) async fn acquire_package_content_key(
     // Serialize device-credential access for the whole operation.
     let _lock = DeviceLock::acquire(&request.cache_dir)?;
 
+    let ticket = acquire_bound_store_ticket(request).await?;
+
+    let state = ensure_device_state(client, &request.cache_dir, &request.xuid).await?;
+    let material = derive_device_material(&state.license, &device_id_from_puid(&state.puid)?)?;
+
+    let device_authorization =
+        acquire_device_ticket(client, &state.member, &material.private_key).await?;
+
+    let license_bytes = crate::services::store_entitlement::request_content_license(
+        client,
+        &ticket,
+        &device_authorization,
+        &identity.content_id,
+        &request.market,
+    )
+    .await
+    .map_err(NativeInstallError::Entitlement)?;
+
+    crate::services::store_entitlement::extract_content_key(
+        &license_bytes,
+        &identity.key_id,
+        &material.device_id,
+        &material.wrapping_key,
+    )
+    .map_err(|error| match error {
+        crate::services::store_entitlement::StoreEntitlementError::NoContentKey
+        | crate::services::store_entitlement::StoreEntitlementError::KeyIdNotUnique => {
+            NativeInstallError::MissingContentKey
+        }
+        other => NativeInstallError::Entitlement(other),
+    })
+}
+
+#[cfg(windows)]
+async fn acquire_bound_store_ticket(request: &StoreInstallRequest) -> Result<crate::services::store_entitlement::StoreTicket, NativeInstallError> {
     // WAM is a blocking WinRT call: it polls its async operation to completion.
     // Running it on a tokio worker would park that worker for the whole timeout,
     // so both paths go to the blocking pool, the same execution model as the
@@ -614,35 +649,50 @@ pub(crate) async fn acquire_package_content_key(
         }
     };
 
-    let state = ensure_device_state(client, &request.cache_dir, &request.xuid).await?;
-    let material = derive_device_material(&state.license, &device_id_from_puid(&state.puid)?)?;
+    Ok(ticket)
+}
 
-    let device_authorization =
-        acquire_device_ticket(client, &state.member, &material.private_key).await?;
+#[cfg(windows)]
+fn load_retry_device(cache_dir: &Path, xuid: &str) -> Result<(DeviceState, DeviceMaterial), NativeInstallError> {
+    let unavailable = || NativeInstallError::DeviceCache("original Store device unavailable".into());
+    let state = load_device_state(cache_dir, xuid).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+    let material = derive_device_material(&state.license, &device_id_from_puid(&state.puid).map_err(|_| unavailable())?)
+        .map_err(|_| unavailable())?;
+    Ok((state, material))
+}
 
-    let license_bytes = crate::services::store_entitlement::request_content_license(
-        client,
-        &ticket,
-        &device_authorization,
-        &identity.content_id,
-        &request.market,
-    )
-    .await
-    .map_err(NativeInstallError::Entitlement)?;
-
-    crate::services::store_entitlement::extract_content_key(
-        &license_bytes,
-        &identity.key_id,
-        &material.device_id,
-        &material.wrapping_key,
-    )
-    .map_err(|error| match error {
-        crate::services::store_entitlement::StoreEntitlementError::NoContentKey
-        | crate::services::store_entitlement::StoreEntitlementError::KeyIdNotUnique => {
-            NativeInstallError::MissingContentKey
+/// Checks retail channels with one existing credential. This path cannot register a device.
+#[cfg(windows)]
+pub(crate) async fn retry_store_channels(
+    client: &reqwest::Client, request: &StoreInstallRequest, channels: &[(&str, &str)],
+) -> Result<Vec<Result<crate::services::store_entitlement::LicenseType, NativeInstallError>>, NativeInstallError> {
+    use crate::services::store_entitlement as store;
+    if request.xuid.trim().is_empty() || request.wam_account_id.trim().is_empty() { return Err(NativeInstallError::InvalidIdentity); }
+    validate_market(&request.market)?;
+    if !request.cache_dir.is_dir() { return Err(NativeInstallError::DeviceCache("original Store device unavailable".into())); }
+    let _lock = DeviceLock::acquire(&request.cache_dir)?;
+    let (state, material) = load_retry_device(&request.cache_dir, &request.xuid)?;
+    log::info!("[store-retry] existing device credential validated; no registration requested");
+    let ticket = acquire_bound_store_ticket(request).await?;
+    let device = acquire_device_ticket(client, &state.member, &material.private_key).await?;
+    let mut outcomes = Vec::with_capacity(channels.len());
+    for (product, family) in channels {
+        let result: Result<store::LicenseType, NativeInstallError> = async {
+            let response = client.get(format!("https://displaycatalog.mp.microsoft.com/v7.0/products/{product}"))
+                .query(&[("market", "US"), ("languages", "en-us")]).send().await
+                .map_err(|error| store::StoreEntitlementError::Http(error.to_string()))?;
+            if !response.status().is_success() { return Err(store::StoreEntitlementError::HttpStatus(response.status()).into()); }
+            let bytes = store::read_bounded_async(response, store::CATALOG_RESPONSE_LIMIT).await?;
+            let id = store::select_catalog_content_id(&bytes, product, family)?;
+            let bytes = store::request_content_license(client, &ticket, &device, &id, &request.market).await?;
+            Ok(store::check_catalog_license(&bytes)?)
+        }.await;
+        if let Err(error) = &result {
+            log::warn!("[store-retry] product {product}: {error}");
         }
-        other => NativeInstallError::Entitlement(other),
-    })
+        outcomes.push(result);
+    }
+    Ok(outcomes)
 }
 
 /// Acquires the device ticket (MSA device authorization) through the two RST
@@ -724,6 +774,22 @@ pub(crate) async fn acquire_package_content_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn retry_never_creates_or_replaces_a_device_credential() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("store-device");
+        let request = StoreInstallRequest::new("1", "US", &dir).with_wam_account_id("test-wam");
+        let client = reqwest::Client::new();
+        assert!(matches!(retry_store_channels(&client, &request, &[]).await, Err(NativeInstallError::DeviceCache(_))));
+        assert!(!dir.exists());
+        std::fs::create_dir(&dir).unwrap();
+        let credential = dir.join(DEVICE_CACHE_FILE);
+        std::fs::write(&credential, b"corrupt").unwrap();
+        assert!(matches!(retry_store_channels(&client, &request, &[]).await, Err(NativeInstallError::DeviceCache(_))));
+        assert_eq!(std::fs::read(&credential).unwrap(), b"corrupt");
+    }
 
     #[test]
     fn market_validation_is_strict() {

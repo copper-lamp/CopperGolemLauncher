@@ -15,7 +15,7 @@ mod android;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) use windows::launch_session;
+pub(crate) use windows::{bound_managed_payload, launch_session};
 pub(crate) mod quick_play;
 
 /// 启动所需的内核能力集（意图处理器等 `'static` 场景捕获用）。
@@ -52,6 +52,8 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) check_running: bool,
     pub(crate) quick_play: Option<QuickPlayTarget>,
     pub(crate) extra_args: Vec<String>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) login: Option<crate::modules::home::game_sessions::Login>,
 }
 
 pub(crate) trait LaunchBackend: Sync {

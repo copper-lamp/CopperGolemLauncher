@@ -566,6 +566,18 @@ pub fn run() {
             commands::account::account_list,
             commands::account::account_select,
             commands::account::account_remove,
+            #[cfg(windows)]
+            commands::account::account_windows_system_probe,
+            #[cfg(windows)]
+            commands::account::account_windows_xbox_selection,
+            #[cfg(windows)]
+            commands::account::account_windows_avatar_preview,
+            #[cfg(windows)]
+            commands::account::account_windows_select_xbox,
+            #[cfg(windows)]
+            commands::account::account_windows_store_status,
+            #[cfg(windows)]
+            commands::account::account_windows_retry_store,
             commands::account::account_begin_login,
             commands::account::account_begin_web_login,
             commands::account::account_open_login_page,

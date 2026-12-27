@@ -34,15 +34,17 @@ export function onAccountLoginState(
   handler: (
     state: LoginState,
     reason: string | null,
-    code: LoginErrorCode | null
+    code: LoginErrorCode | null,
+    accountId: string | null
   ) => void,
 ): Promise<Unlisten> {
   return listen<{
     state: LoginState;
     reason: string | null;
     code: LoginErrorCode | null;
+    account_id?: string;
   }>("account-login-state", (e) =>
-    handler(e.payload.state, e.payload.reason, e.payload.code ?? null),
+    handler(e.payload.state, e.payload.reason, e.payload.code ?? null, e.payload.account_id ?? null),
   );
 }
 

@@ -69,6 +69,37 @@ pub fn cache_path(dir: &Path, key_id: &str) -> PathBuf {
     dir.join(format!("{safe}.dpapi"))
 }
 
+// Channel markers contain no account or key material. Multiple package KeyIDs
+// may serve the same channel; removing one key must not hide another hit.
+fn channel_dir(dir: &Path, channel: &str) -> Option<PathBuf> {
+    match channel {
+        "release" => Some(dir.join("channels/release")),
+        "preview" => Some(dir.join("channels/preview")),
+        _ => None,
+    }
+}
+
+fn valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty() && key_id.len() <= 64 && key_id.bytes().any(|b| b.is_ascii_hexdigit())
+        && key_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+pub(crate) fn record_channel(dir: &Path, channel: &str, key_id: &str) -> std::io::Result<()> {
+    let Some(index) = channel_dir(dir, channel) else { return Ok(()) };
+    if !valid_key_id(key_id) || !cache_path(dir, key_id).is_file() { return Ok(()) }
+    std::fs::create_dir_all(&index)?;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(index.join(key_id))?;
+    Ok(())
+}
+
+pub(crate) fn has_channel_key(dir: &Path, channel: &str) -> bool {
+    channel_dir(dir, channel).and_then(|index| std::fs::read_dir(index).ok())
+        .is_some_and(|entries| entries.flatten().any(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file()) &&
+                entry.file_name().to_str().is_some_and(|id| valid_key_id(id) && cache_path(dir, id).is_file())
+        }))
+}
+
 /// 落盘一个 `Full` content key（DPAPI + 账户绑定）。Trial 不缓存。
 pub(crate) fn save(dir: &Path, key_id: &str, lease: &ContentKeyLease, xuid: &str) -> Result<(), KeyCacheError> {
     if lease.license_type() != LicenseType::Full || xuid.trim().is_empty() {

@@ -228,6 +228,9 @@ pub struct VersionMeta {
     /// 启动链路真正实现，见 `docs/启动链路与实例隔离.md`。
     #[serde(default)]
     pub enable_console: bool,
+    /// 使用铜傀儡账户登录；旧实例缺省启用。仅受支持的托管 GDK 实例消费此设置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_copper_account: Option<bool>,
     #[serde(default)]
     pub enable_editor_mode: bool,
     #[serde(default)]
@@ -271,6 +274,18 @@ pub struct VersionMeta {
 }
 
 impl VersionMeta {
+    /// 旧实例缺省启用铜傀儡账户登录。
+    pub fn uses_copper_account(&self) -> bool {
+        self.use_copper_account.unwrap_or(true)
+    }
+
+    /// 使用安装或旧实例迁移时写入的包类型，不探测游戏文件。
+    pub fn supports_copper_account(&self) -> bool {
+        cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && self.android.is_none()
+            && self.package_type.as_deref().is_none_or(|v| v.eq_ignore_ascii_case("gdk"))
+    }
+
     /// 读取版本目录下的元数据。目录不存在或解析失败返回 `None`（非致命）。
     pub fn read(dir: &Path) -> Option<Self> {
         let path = dir.join(META_FILE);
@@ -308,7 +323,12 @@ impl VersionMeta {
     /// 写入版本元数据（必要时创建目录）。
     pub fn write(dir: &Path, meta: &Self) -> Result<(), KernelError> {
         std::fs::create_dir_all(dir)?;
-        let raw = serde_json::to_vec_pretty(meta)?;
+        let _guard = VERSION_META_WRITE.lock();
+        let mut normalized = meta.clone();
+        if cfg!(windows) && normalized.android.is_none() && normalized.package_type.is_none() {
+            normalized.package_type = Some("gdk".into());
+        }
+        let raw = serde_json::to_vec_pretty(&normalized)?;
         std::fs::write(dir.join(META_FILE), raw)?;
         Ok(())
     }
@@ -332,6 +352,26 @@ impl VersionMeta {
     }
 }
 
+static VERSION_META_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// 为历史的自有实例补写既有的 GDK 缺省值，保留未知配置项。
+#[cfg(windows)]
+fn persist_legacy_gdk(dir: &Path) -> Result<(), KernelError> {
+    use std::io::Write as _;
+    let _guard = VERSION_META_WRITE.lock();
+    let path = dir.join(META_FILE);
+    if !path.symlink_metadata()?.file_type().is_file() { return Ok(()); }
+    let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let Some(object) = raw.as_object_mut() else { return Ok(()); };
+    if object.get("packageType").is_some_and(|v| !v.is_null())
+        || object.get("android").is_some_and(|v| !v.is_null()) { return Ok(()); }
+    object.insert("packageType".into(), serde_json::Value::String("gdk".into()));
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(&serde_json::to_vec_pretty(&raw)?)?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// 扫描版本根目录，返回全部带元数据的版本（无 `version.json` 的目录跳过）。
 pub fn scan_versions(versions_root: &Path) -> Vec<VersionMeta> {
     let mut out = Vec::new();
@@ -342,7 +382,16 @@ pub fn scan_versions(versions_root: &Path) -> Vec<VersionMeta> {
         if !entry.path().is_dir() {
             continue;
         }
-        if let Some(meta) = VersionMeta::read(&entry.path()) {
+        let path = entry.path();
+        if let Some(meta) = VersionMeta::read(&path) {
+            #[cfg(windows)]
+            if meta.android.is_none() && meta.package_type.is_none()
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !is_automatic(&path) {
+                if let Err(error) = persist_legacy_gdk(&path) {
+                    log::debug!("[instance] could not persist legacy package type: {error}");
+                }
+            }
             out.push(meta);
         }
     }
@@ -636,6 +685,62 @@ mod tests {
         assert_eq!(read.game_version, "1.21.0.28");
         assert!(read.enable_console);
         assert!(!read.enable_editor_mode);
+    }
+
+    #[test]
+    fn copper_account_defaults_on_and_opt_out_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(META_FILE), br#"{"name":"demo","gameVersion":"1.26","type":"release"}"#).unwrap();
+        let mut meta = VersionMeta::read(dir.path()).unwrap();
+        assert_eq!(meta.use_copper_account, None);
+        assert!(meta.uses_copper_account());
+        assert!(VersionMeta::default().uses_copper_account());
+        meta.use_copper_account = Some(false);
+        VersionMeta::write(dir.path(), &meta).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join(META_FILE)).unwrap()).unwrap();
+        assert_eq!(json["useCopperAccount"], serde_json::json!(false));
+        assert!(!VersionMeta::read(dir.path()).unwrap().uses_copper_account());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_package_type_migration_preserves_other_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("legacy");
+        fs::create_dir(&dir).unwrap();
+        let config = dir.join(META_FILE);
+        fs::write(&config, br#"{"name":"legacy","gameVersion":"1.26","type":"release","custom":{"keep":true}}"#).unwrap();
+        persist_legacy_gdk(&dir).unwrap();
+        let migrated = fs::read(&config).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&migrated).unwrap();
+        assert_eq!(value["packageType"], "gdk");
+        assert_eq!(value["custom"]["keep"], true);
+        persist_legacy_gdk(&dir).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), migrated);
+    }
+
+    #[test]
+    fn copper_account_support_tracks_package_type_and_allows_bound_gdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut meta = VersionMeta::default();
+        assert_eq!(meta.supports_copper_account(), cfg!(all(target_os = "windows", target_arch = "x86_64")));
+        meta.package_type = Some("uwp".into());
+        assert!(!meta.supports_copper_account());
+        meta.package_type = Some("gdk".into());
+        meta.android = Some(AndroidVersionMeta {
+            package_name: "com.mojang.minecraftpe".into(),
+            version_code: 1,
+            version_name: "1.26".into(),
+            abi: "x86_64".into(),
+            package_dir: "demo".into(),
+            lib_cache_dir: String::new(),
+        });
+        assert!(!meta.supports_copper_account());
+        meta.android = None;
+        fs::write(dir.path().join(EXTERNAL_BINDING_FILE), b"{}").unwrap();
+        assert_eq!(meta.supports_copper_account(), cfg!(all(target_os = "windows", target_arch = "x86_64")));
+        meta.package_type = Some("uwp".into());
+        assert!(!meta.supports_copper_account());
     }
 
     /// 回归：`enableRenderDragon` / `enableCtrlRReloadResources` 已从元数据移除

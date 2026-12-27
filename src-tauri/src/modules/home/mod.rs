@@ -36,6 +36,8 @@ pub mod inject;
 /// 不编译。
 #[cfg(windows)]
 pub mod injector;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod managed_transport;
 /// 实例隔离与版本硬规则的唯一事实源（数据目录布局、编辑器门槛）。
 use crate::services::instance_layout as isolate;
 /// 登录态导入：把本机已登录的 Microsoft 帐户痕迹写进新实例 profile。
@@ -77,6 +79,7 @@ use crate::services::instance_query::{self, to_view};
 pub struct VersionMetaUpdate {
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
+    pub use_copper_account: Option<bool>,
     pub notes: Option<String>,
     pub tags: Option<Vec<String>>,
     pub group: Option<String>,
@@ -215,7 +218,17 @@ impl HomeModule {
         let dir = meta::resolve_version_dir(&root, name)?;
         let mut meta = VersionMeta::read(&dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
-        if compatibility::is_bound(&dir) { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); }
+        if compatibility::is_bound(&dir) {
+            let VersionMetaUpdate { use_copper_account: Some(enabled), enable_editor_mode: None, enable_console: None,
+                notes: None, tags: None, group: None, mode: None, client_id: None, client_dll: None, launch_args: None, env_vars: None } = update
+            else { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); };
+            if !meta.supports_copper_account() {
+                return Err(KernelError::InvalidArgument("copper_account_unsupported".into()));
+            }
+            meta.use_copper_account = Some(*enabled);
+            VersionMeta::write(&dir, &meta)?;
+            return Ok(to_view(&root, meta));
+        }
         let valid_label = |label: &str| label.len() <= 128 && !label.chars().any(char::is_control);
         if update.notes.as_ref().is_some_and(|notes| notes.len() > 8192 || notes.contains('\0'))
             || update.group.as_ref().is_some_and(|group| !valid_label(group))
@@ -231,6 +244,12 @@ impl HomeModule {
         }
         if let Some(v) = update.enable_console {
             meta.enable_console = v;
+        }
+        if let Some(v) = update.use_copper_account {
+            if !meta.supports_copper_account() {
+                return Err(KernelError::InvalidArgument("copper_account_unsupported".into()));
+            }
+            meta.use_copper_account = Some(v);
         }
         if let Some(v) = &update.launch_args {
             meta.launch_args = v.clone();

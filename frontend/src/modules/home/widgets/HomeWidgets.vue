@@ -43,8 +43,9 @@ const props = defineProps<{
   /** 当前实例视图（内容卡按它的能力决定显示哪些类型入口）。 */
   version: VersionView | null;
   versions: VersionView[];
+  stopping: boolean;
 }>();
-const emit = defineEmits<{ "select-instance": [name: string] }>();
+const emit = defineEmits<{ "select-instance": [name: string]; "stop-instance": [name: string] }>();
 
 const { t } = useI18n();
 const settings = useSettings();
@@ -139,7 +140,7 @@ function titleOf(id: WidgetId): string {
 const componentOf = (id: WidgetId) => isBuiltinWidget(id) ? builtinComponents[id] : addonWidgets.get(id)?.component;
 
 function widgetProps(id: WidgetId): Record<string, unknown> {
-  if (id === "fixed") return { versions: props.versions };
+  if (id === "fixed") return { versions: props.versions, stopping: props.stopping, onStopInstance: (name: string) => emit("stop-instance", name) };
   if (id === "mods" || id === "content") return { selectedName: props.selectedName, version: props.version };
   if (id === "playtime") return { selectedName: props.selectedName };
   if (id === "calendar") return { versions: props.versions, onSelectInstance: (name: string) => {

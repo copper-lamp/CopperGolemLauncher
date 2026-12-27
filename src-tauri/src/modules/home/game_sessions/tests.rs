@@ -3,22 +3,8 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn explicit_login_never_falls_back() {
-    assert_eq!(
-        with_login(
-            serde_json::from_str(r#"{"mode":"system"}"#).unwrap(),
-            || Ok(42)
-        )
-        .unwrap(),
-        42
-    );
-    for text in [
-        r#"{"mode":"managed","account_id":"test"}"#,
-        r#"{"mode":"managed","account_id":""}"#,
-    ] {
-        assert!(
-            matches!(with_login::<()>(serde_json::from_str(text).unwrap(), || panic!("unexpected system fallback")),Err(KernelError::InvalidArgument(reason)) if reason=="managed_session_unsupported")
-        );
-    }
+    assert!(matches!(serde_json::from_str::<Login>(r#"{"mode":"system"}"#).unwrap(), Login::System {}));
+    assert!(matches!(serde_json::from_str::<Login>(r#"{"mode":"managed","account_id":"test"}"#).unwrap(), Login::Managed { account_id } if account_id == "test"));
     for text in [
         r#"{"mode":"system","account_id":"x"}"#,
         r#"{"mode":"managed"}"#,

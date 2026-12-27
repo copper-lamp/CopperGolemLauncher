@@ -36,21 +36,6 @@ pub enum Login {
     Managed { account_id: String },
 }
 
-pub fn with_login<T>(
-    login: Login,
-    launch_system: impl FnOnce() -> Result<T, KernelError>,
-) -> Result<T, KernelError> {
-    match login {
-        Login::System {} => launch_system(),
-        Login::Managed { account_id } => {
-            drop(account_id);
-            Err(KernelError::InvalidArgument(
-                "managed_session_unsupported".into(),
-            ))
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -133,8 +118,14 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 impl Lease {
     pub fn reserve(name: &str, dir: &Path, meta: &VersionMeta) -> Result<Self, KernelError> {
         let root = dir.canonicalize()?;
-        let instance_id = crate::registry::instance_source::instance_id(&root)?;
         let data = instance_layout::data_dir(&root, meta);
+        Self::reserve_paths(name, root, data)
+    }
+    pub(crate) fn reserve_bound(name: &str, dir: &Path, data: &Path) -> Result<Self, KernelError> {
+        Self::reserve_paths(name, dir.canonicalize()?, data.to_path_buf())
+    }
+    fn reserve_paths(name: &str, root: PathBuf, data: PathBuf) -> Result<Self, KernelError> {
+        let instance_id = crate::registry::instance_source::instance_id(&root)?;
         let data = match data.canonicalize() {
             Ok(path) => path,
             Err(e)
@@ -182,6 +173,19 @@ impl Lease {
             },
         );
         Ok(Self(id))
+    }
+    pub(crate) fn mark_managed(&self) {
+        let mut active = ACTIVE.lock();
+        if let Some(entry) = active.get_mut(&self.0) {
+            entry.snapshot.login_mode = Some("managed");
+            entry.snapshot.account_state = "unknown";
+        }
+    }
+    pub(crate) fn mark_bridge_ready(&self) {
+        let mut active = ACTIVE.lock();
+        if let Some(entry) = active.get_mut(&self.0) {
+            entry.snapshot.account_state = "bridge_ready";
+        }
     }
     fn attach(&self, pid: u32, process: Arc<GameProcess>, owned: bool) {
         let mut active = ACTIVE.lock();

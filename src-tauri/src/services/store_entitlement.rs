@@ -33,6 +33,7 @@ pub enum StoreEntitlementError {
     #[error("Store authentication requires user interaction")] InteractionRequired,
     #[error("Store authentication account does not match the requested identity")] AccountChanged,
     #[error("Store authentication requires an explicit identity binding")] InvalidIdentity,
+    #[error("Store catalog response is malformed")] MalformedCatalogResponse,
     #[error("Store catalog response exceeds the size limit")] CatalogResponseTooLarge,
     #[error("Store license response exceeds the size limit")] LicenseResponseTooLarge,
     #[error("Store catalog product does not match the requested product")] CatalogProductMismatch,
@@ -83,15 +84,15 @@ impl Drop for ContentKeyLease { fn drop(&mut self) { unsafe { self.key_id.as_byt
 pub(crate) enum LicenseType { Full, Trial }
 
 #[derive(Debug, Deserialize)] struct CatalogResponse { #[serde(rename = "Product")] product: CatalogProduct }
-#[derive(Debug, Deserialize)] struct CatalogProduct { #[serde(rename = "ProductID")] product_id: String, #[serde(rename = "DisplaySkuAvailabilities", default)] availabilities: Vec<SkuAvailability> }
+#[derive(Debug, Deserialize)] struct CatalogProduct { #[serde(rename = "ProductId", alias = "ProductID")] product_id: String, #[serde(rename = "DisplaySkuAvailabilities", default)] availabilities: Vec<SkuAvailability> }
 #[derive(Debug, Deserialize)] struct SkuAvailability { #[serde(rename = "Sku")] sku: Sku }
 #[derive(Debug, Deserialize)] struct Sku { #[serde(rename = "Properties")] properties: SkuProperties }
 #[derive(Debug, Deserialize)] struct SkuProperties { #[serde(rename = "IsTrial", default)] is_trial: bool, #[serde(rename = "IsPreOrder", default)] is_pre_order: bool, #[serde(rename = "Packages", default)] packages: Vec<CatalogPackage> }
-#[derive(Debug, Deserialize)] struct CatalogPackage { #[serde(rename = "ContentID")] content_id: String, #[serde(rename = "PackageFormat")] package_format: String, #[serde(rename = "PackageFamilyName")] package_family_name: String, #[serde(rename = "Architectures", default)] architectures: Vec<String> }
+#[derive(Debug, Deserialize)] struct CatalogPackage { #[serde(rename = "ContentId", alias = "ContentID")] content_id: String, #[serde(rename = "PackageFormat")] package_format: String, #[serde(rename = "PackageFamilyName")] package_family_name: String, #[serde(rename = "Architectures", default)] architectures: Vec<String> }
 
 pub fn select_catalog_content_id(data: &[u8], product_id: &str, family: &str) -> Result<String, StoreEntitlementError> {
     if data.len() as u64 > CATALOG_RESPONSE_LIMIT { return Err(StoreEntitlementError::CatalogResponseTooLarge); }
-    let catalog: CatalogResponse = serde_json::from_slice(data).map_err(|_| StoreEntitlementError::MalformedLicenseResponse)?;
+    let catalog: CatalogResponse = serde_json::from_slice(data).map_err(|_| StoreEntitlementError::MalformedCatalogResponse)?;
     if catalog.product.product_id != product_id { return Err(StoreEntitlementError::CatalogProductMismatch); }
     for availability in catalog.product.availabilities {
         let p = availability.sku.properties;
@@ -164,7 +165,7 @@ pub(crate) async fn request_content_license(client: &Client, ticket: &StoreTicke
     read_bounded_async(response, LICENSE_RESPONSE_LIMIT).await
 }
 
-async fn read_bounded_async(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, StoreEntitlementError> {
+pub(crate) async fn read_bounded_async(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, StoreEntitlementError> {
     if response.content_length().is_some_and(|length| length > limit) {
         return Err(StoreEntitlementError::LicenseResponseTooLarge);
     }
@@ -355,6 +356,71 @@ pub(crate) fn extract_content_key(
     device_id: &[u8],
     kek: &[u8],
 ) -> Result<ContentKeyLease, StoreEntitlementError> {
+    let candidates = decode_content_keys(data, device_id, kek)?;
+    let mut selected = None;
+    for (id, kind, key) in candidates {
+        if id.eq_ignore_ascii_case(wanted_key_id) {
+            if selected.is_some() {
+                return Err(StoreEntitlementError::KeyIdNotUnique);
+            }
+            selected = Some(ContentKeyLease { key_id: id, license_type: kind, key });
+        }
+    }
+    selected.ok_or(StoreEntitlementError::NoContentKey)
+}
+
+/// Display authorization from the returned license type, as the original checker does.
+/// Package installation separately validates and unwraps its exact content key.
+pub(crate) fn check_catalog_license(data: &[u8]) -> Result<LicenseType, StoreEntitlementError> {
+    let parsed: LicenseResponse = bounded_json(data)?;
+    if let Some(failure) = parsed.satisfaction_failure.as_ref() { return Err(failure.into_error()); }
+    let license = parsed.license.ok_or(StoreEntitlementError::MalformedLicenseResponse)?;
+    if license.keys.is_empty() || license.keys.len() > MAX_LICENSE_RECORDS { return Err(StoreEntitlementError::MalformedLicenseResponse); }
+    let mut full = false;
+    for record in license.keys {
+        if record.value.len() > MAX_LICENSE_RECORD_BYTES { return Err(StoreEntitlementError::LicenseRecordTooLarge); }
+        let decoded = base64::engine::general_purpose::STANDARD.decode(record.value).map_err(|_| StoreEntitlementError::MalformedLicenseResponse)?;
+        let kind = catalog_license_type(&decoded)?;
+        full |= kind == LicenseType::Full;
+    }
+    Ok(if full { LicenseType::Full } else { LicenseType::Trial })
+}
+
+fn catalog_license_type(data: &[u8]) -> Result<LicenseType, StoreEntitlementError> {
+    let mut reader = Reader::from_reader(data);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    let mut result = None;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(event)) => {
+                if depth == 0 {
+                    if root_seen || event.name().as_ref() != b"License" { return Err(StoreEntitlementError::MalformedLicenseResponse); }
+                    root_seen = true;
+                } else if depth == 1 && event.name().as_ref() == b"LicenseInfo" {
+                    if result.is_some() { return Err(StoreEntitlementError::MalformedLicenseResponse); }
+                    result = Some(parse_license_type(&event, reader.decoder())?);
+                }
+                depth += 1;
+            }
+            Ok(Event::Empty(event)) if depth == 1 && event.name().as_ref() == b"LicenseInfo" => {
+                if result.is_some() { return Err(StoreEntitlementError::MalformedLicenseResponse); }
+                result = Some(parse_license_type(&event, reader.decoder())?);
+            }
+            Ok(Event::End(_)) => { depth = depth.checked_sub(1).ok_or(StoreEntitlementError::MalformedLicenseResponse)?; }
+            Ok(Event::Eof) => break,
+            Ok(Event::DocType(_)) | Err(_) => return Err(StoreEntitlementError::MalformedLicenseResponse),
+            _ => (),
+        }
+        buf.clear();
+    }
+    if !root_seen || depth != 0 { return Err(StoreEntitlementError::MalformedLicenseResponse); }
+    result.ok_or(StoreEntitlementError::MalformedLicenseResponse)
+}
+
+fn decode_content_keys(data: &[u8], device_id: &[u8], kek: &[u8]) -> Result<Vec<(String, LicenseType, MsixContentKeyLease)>, StoreEntitlementError> {
     let parsed: LicenseResponse = bounded_json(data)?;
     // 服务端拒绝优先：它带着可操作的原因（如设备数超限），
     // 不能与「我方解析失败」混为一谈。
@@ -392,16 +458,7 @@ pub(crate) fn extract_content_key(
         }
     }
 
-    let mut selected = None;
-    for (id, kind, key) in candidates {
-        if id.eq_ignore_ascii_case(wanted_key_id) {
-            if selected.is_some() {
-                return Err(StoreEntitlementError::KeyIdNotUnique);
-            }
-            selected = Some(ContentKeyLease { key_id: id, license_type: kind, key });
-        }
-    }
-    selected.ok_or(StoreEntitlementError::NoContentKey)
+    Ok(candidates)
 }
 pub fn read_bounded<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, io::Error> { let mut bytes = Vec::new(); reader.take(limit.saturating_add(1)).read_to_end(&mut bytes)?; if bytes.len() as u64 > limit { return Err(io::Error::new(io::ErrorKind::InvalidData, "response exceeds size limit")); } Ok(bytes) }
 

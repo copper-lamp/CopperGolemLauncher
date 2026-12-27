@@ -12,6 +12,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import ExtensionCommands from "../modules/views/ExtensionCommands.vue";
 import AccountMenu from "./AccountMenu.vue";
+import WindowsAccountMenu from "./WindowsAccountMenu.vue";
 import AndroidAccountCard from "./AndroidAccountCard.vue";
 import UpdateBadge from "./update/UpdateBadge.vue";
 import { setDiagnosticOpen } from "../diag";
@@ -27,7 +28,7 @@ const route = useRoute();
 const router = useRouter();
 
 // 移动端没有窗口装饰，最小化 / 最大化 / 关闭按钮无意义，需隐藏（见 docs/平台适配.md 2.5）。
-const { isMobile, isAndroid } = usePlatform();
+const { isMobile, isAndroid, isWindows } = usePlatform();
 defineProps<{ maximized?: boolean }>();
 
 /**
@@ -248,6 +249,7 @@ function close() {
       </div>
       <button class="titlebar__back" :title="t('titlebar.notifications')" :aria-label="t('titlebar.notifications')" @click="showToast(t('titlebar.notifications_pending'))"><Bell :size="18" /></button>
       <AndroidAccountCard v-if="isAndroid" />
+      <WindowsAccountMenu v-else-if="isWindows" />
       <AccountMenu v-else />
       <template v-if="!isMobile && appWindow">
         <div class="titlebar__sep" />
