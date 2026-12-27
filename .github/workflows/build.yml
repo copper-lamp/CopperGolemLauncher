@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 检出 Windows BLoader 子模块
+        run: git submodule update --init --recursive -- native/bloader
+
       - name: 安装 Node
         uses: actions/setup-node@v4
         with:

@@ -270,6 +270,11 @@ fn export_bloader_dll_path() {
     }
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let source = root.join("..").join("native").join("bloader");
+    let manifest = source.join("Cargo.toml");
+    assert!(
+        manifest.is_file(),
+        "pinned BLoader source is missing; run `git submodule update --init --recursive -- native/bloader` from the repository root"
+    );
     let patch = root.join("..").join("native").join("bloader-copper.patch");
     println!("cargo:rerun-if-changed={}", patch.display());
     assert!(patch.is_file(), "managed BLoader patch missing: {}", patch.display());
@@ -288,7 +293,8 @@ fn export_bloader_dll_path() {
     let target = std::env::var("TARGET").unwrap();
     let profile = std::env::var("PROFILE").unwrap();
     let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap());
-    cargo.current_dir(&source).args(["build", "--locked", "--target", &target])
+    cargo.current_dir(&source).args(["build", "--locked", "--manifest-path"])
+        .arg(&manifest).args(["--target", &target])
         .env("CARGO_TARGET_DIR", &target_dir);
     if profile == "release" { cargo.arg("--release"); }
     let status = cargo.status().expect("start pinned BLoader build");
