@@ -858,9 +858,6 @@ onBeforeUnmount(() => {
 
 .downloads__section {
   margin-bottom: var(--copper-space-5);
-  padding: var(--copper-space-3);
-  border-radius: var(--copper-radius-card);
-  background: var(--copper-material-card);
 }
 
 /* 区标题与右侧操作（清除记录）同排 */
@@ -902,7 +899,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-/* 分组统一用材质底板，条目只叠加交互色。 */
+/* 平铺列表：仅在悬停或聚焦时高亮当前条目。 */
 .downloads__item {
   display: flex;
   align-items: center;
