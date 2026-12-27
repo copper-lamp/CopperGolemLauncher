@@ -24,6 +24,7 @@ import android.os.RemoteException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.copperlamp.coppergolem.R
+import com.copperlamp.coppergolem.game.AndroidSystemOwner
 import org.json.JSONObject
 import java.util.UUID
 
@@ -50,7 +51,7 @@ class CopperVoiceService : Service() {
         if (intent.action == GameVoiceProtocol.ACTION_BIND) gameMessenger.binder else null
 
     override fun onUnbind(intent: Intent): Boolean {
-        if (intent.action == GameVoiceProtocol.ACTION_BIND) gameLease?.let(::dropGameLease)
+        if (intent.action == GameVoiceProtocol.ACTION_BIND) gameLease?.takeIf { it.service === this }?.let(::dropGameLease)
         return false
     }
 
@@ -67,6 +68,10 @@ class CopperVoiceService : Service() {
             return START_NOT_STICKY
         }
         if (transportId == session.id) return START_NOT_STICKY
+        if (!session.owner.isActive()) {
+            finish(session)
+            return START_NOT_STICKY
+        }
         val config = session.config ?: return START_NOT_STICKY
         session.config = null
         instance = this
@@ -100,7 +105,7 @@ class CopperVoiceService : Service() {
     }
 
     override fun onDestroy() {
-        gameLease?.let(::dropGameLease)
+        gameLease?.takeIf { it.service === this }?.let(::dropGameLease)
         active?.takeIf { it.id == transportId }?.let { clear(it, "voice_service_stopped") }
         releaseTransport()
         super.onDestroy()
@@ -166,16 +171,16 @@ class CopperVoiceService : Service() {
             if (existing == null) {
                 lateinit var lease: GameLease
                 val death = IBinder.DeathRecipient { main.post { dropGameLease(lease) } }
-                lease = GameLease(binder, reply.binder, death)
+                    lease = GameLease(this, binder, reply.binder, death)
                 try {
                     binder.linkToDeath(death, 0)
                     gameLease = lease
                     accepted = true
                 } catch (_: RemoteException) { /* A dead process cannot hold a lease. */ }
             } else {
-                accepted = existing.binder == binder && existing.reply == reply.binder
+                accepted = existing.service === this && existing.binder == binder && existing.reply == reply.binder
             }
-        } else if (existing != null && existing.binder == binder && existing.reply == reply.binder) {
+        } else if (existing?.service === this && existing.binder == binder && existing.reply == reply.binder) {
             val shared = active?.takeIf { it.gameBinder == binder }
             when (message.what) {
                 GameVoiceProtocol.DETACH -> { dropGameLease(existing); accepted = true }
@@ -194,7 +199,7 @@ class CopperVoiceService : Service() {
         try {
             reply.send(result)
         } catch (_: RemoteException) {
-            gameLease?.takeIf { it.binder == binder && it.reply == reply.binder }?.let(::dropGameLease)
+            gameLease?.takeIf { it.service === this && it.binder == binder && it.reply == reply.binder }?.let(::dropGameLease)
         }
         return true
     }
@@ -206,8 +211,8 @@ class CopperVoiceService : Service() {
         active?.takeIf { it.gameBinder == lease.binder }?.let(::finish)
     }
 
-    private data class GameLease(val binder: IBinder, val reply: IBinder, val death: IBinder.DeathRecipient)
-    private class Session(val owner: String, var config: VoiceRelay.Config?, val gameBinder: IBinder?) {
+    private data class GameLease(val service: CopperVoiceService, val binder: IBinder, val reply: IBinder, val death: IBinder.DeathRecipient)
+    private class Session(val owner: AndroidSystemOwner, var config: VoiceRelay.Config?, val gameBinder: IBinder?) {
         val id: String = UUID.randomUUID().toString()
         var muted = false
         var state = "starting"
@@ -223,16 +228,16 @@ class CopperVoiceService : Service() {
         private val main = Handler(Looper.getMainLooper())
         private var instance: CopperVoiceService? = null
         private var active: Session? = null
+        private var closing: Pair<AndroidSystemOwner, VoiceRelay>? = null
         private var gameLease: GameLease? = null
-        private val failures = object : LinkedHashMap<String, String>() {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 32
+        private val failures = object : LinkedHashMap<AndroidSystemOwner, String>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AndroidSystemOwner, String>?): Boolean = size > 32
         }
 
         /** Only the authenticated host bridge may supply owner; it is not an RPC parameter. */
-        @JvmStatic
-        fun dispatch(context: Activity, owner: String, operation: String, params: JSONObject): JSONObject {
+        internal fun dispatch(context: Activity, owner: AndroidSystemOwner, operation: String, params: JSONObject): JSONObject {
             if (Looper.myLooper() != Looper.getMainLooper()) return error("voice_main_thread_required")
-            if (owner.isBlank()) return error("invalid_voice_owner")
+            if (!owner.isActive()) return error("invalid_voice_owner")
             val owned = active?.takeIf { it.owner == owner }
             return when (operation) {
                 "status" -> state(owned, failures[owner])
@@ -255,22 +260,29 @@ class CopperVoiceService : Service() {
             }
         }
 
-        @JvmStatic
-        fun revoke(context: Context, owner: String) {
-            val app = context.applicationContext
-            val action = Runnable {
-                active?.takeIf { it.owner == owner }?.let { stop(app, it) }
-                failures.remove(owner)
-            }
-            if (Looper.myLooper() == Looper.getMainLooper()) action.run() else main.post(action)
+        internal fun revoke(context: Context, owner: AndroidSystemOwner) {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            active?.takeIf { it.owner == owner }?.let { stop(context.applicationContext, it) }
+            failures.remove(owner)
+        }
+
+        internal fun isReclaimed(owner: AndroidSystemOwner): Boolean {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            pruneClosing()
+            return active?.owner != owner && closing?.first != owner
+        }
+
+        private fun pruneClosing() {
+            if (closing?.second?.isReclaimed() == true) closing = null
         }
 
         private fun foreground(activity: Activity): Boolean =
             !activity.isFinishing && !activity.isDestroyed &&
                 (activity.hasWindowFocus() || (activity as? LifecycleOwner)?.lifecycle?.currentState == Lifecycle.State.RESUMED)
 
-        private fun start(activity: Activity, owner: String, params: JSONObject): JSONObject {
-            if (active != null) return error("voice_unavailable")
+        private fun start(activity: Activity, owner: AndroidSystemOwner, params: JSONObject): JSONObject {
+            pruneClosing()
+            if (active != null || closing != null) return error("voice_unavailable")
             if (!foreground(activity)) return error("voice_foreground_required")
             val config = VoiceRelay.Config.parse(params) ?: return error("invalid_voice_parameters")
             val share = if (params.has("shareWithGame")) {
@@ -344,6 +356,9 @@ class CopperVoiceService : Service() {
 
         private fun clear(session: Session, failure: String?) {
             if (active !== session) return
+            instance?.takeIf { it.transportId == session.id }?.transport?.let { relay ->
+                closing = session.owner to relay
+            }
             session.config = null
             active = null
             if (failure != null) failures[session.owner] = failure

@@ -288,6 +288,7 @@ async function beginWamSignIn() {
     loginWaiting.value = true;
     try {
       account.value = await accountWamSignIn();
+      await refreshAccounts();
       showToast(t("account.store_authorized"), "success");
     } catch (e) {
       showToast(String(e), "error");

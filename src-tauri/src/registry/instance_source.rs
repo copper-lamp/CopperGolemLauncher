@@ -722,7 +722,7 @@ fn managed_instance_for_publish(root: &Path, id: &str, deadline: Instant) -> Res
     instance.ok_or_else(not_found)
 }
 
-fn instance_id(dir: &Path) -> io::Result<String> {
+pub(crate) fn instance_id(dir: &Path) -> io::Result<String> {
     let marker = dir.join(ID_FILE);
     match open_scoped(dir, &marker) {
         Ok(file) => decode_id(file),

@@ -235,6 +235,11 @@
         </service>
 
         <service android:name=".voice.CopperVoiceService" android:exported="false" android:foregroundServiceType="microphone" />
+        <!-- One extension generation per bound worker process; no foreground or automatic restart. -->
+        <service android:name=".nativebackend.CopperNativeBackendSlot0" android:process=":native_backend_0" android:exported="false" />
+        <service android:name=".nativebackend.CopperNativeBackendSlot1" android:process=":native_backend_1" android:exported="false" />
+        <service android:name=".nativebackend.CopperNativeBackendSlot2" android:process=":native_backend_2" android:exported="false" />
+        <service android:name=".nativebackend.CopperNativeBackendSlot3" android:process=":native_backend_3" android:exported="false" />
         <activity android:name=".network.vpn.CopperVpnConsentActivity" android:exported="false" />
         <service android:name=".network.vpn.CopperVpnService" android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="systemExempted">

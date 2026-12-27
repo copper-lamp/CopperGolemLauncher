@@ -36,6 +36,7 @@ import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import CoRingProgress from "../../components/ui/CoRingProgress.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { isInstanceRunning, refreshRunningInstances, useRunningInstances } from "../../composables/useRunningInstances";
 import CoPage from "../../components/layout/CoPage.vue";
 import DefaultHome from "./DefaultHome.vue";
 import HomeHeading from "./HomeHeading.vue";
@@ -124,12 +125,15 @@ const current = computed(() => {
   return versions.value.find((v) => v.name === selectedName.value) ?? null;
 });
 
+useRunningInstances();
+
 /** 实例选项：胶囊下拉里要显示封面，所以把 logo 一起带下去。 */
 const versionOptions = computed(() =>
   versions.value.map((v) => ({
     value: v.name,
     label: v.name,
     icon: v.logo_data_url,
+    runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
 );
 
@@ -512,6 +516,7 @@ function goDownload() {
                   <CoInstanceSelect
                     v-model="selectedName"
                     :options="versionOptions"
+                    @open="refreshRunningInstances"
                     class="home-simple__dock-select"
                   />
                 </div>
@@ -520,6 +525,7 @@ function goDownload() {
                 v-else
                 v-model="selectedName"
                 :options="versionOptions"
+                @open="refreshRunningInstances"
                 class="home-simple__dock-select"
               />
 

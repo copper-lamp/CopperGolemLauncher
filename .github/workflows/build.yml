@@ -1,9 +1,9 @@
 name: build
 
-# 三平台打包：push / PR 触发，产出 Windows / Linux / Android 安装包。
+# 双平台打包：push / PR 触发，产出 Windows / Android 安装包。
 #
 # 触发时机按项目要求「先在 push 跑通，再迁到 tag」——当前挂在 push/PR 上，
-# 待三平台都稳定后再改为 tag 触发并挂到 Release（见 docs/平台适配.md）。
+# 待两个平台都稳定后再改为 tag 触发并挂到 Release（见 docs/平台适配.md）。
 #
 # 打包前置：Tauri CLI 的 `beforeBuildCommand`（根 `npm run build` → 前端 build）
 # 会先构建前端产物，`tauri::generate_context!` 再把它内嵌进内核。
@@ -64,61 +64,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-installers
-          path: target/release/bundle/
-          if-no-files-found: error
-
-  # Linux x64：deb + AppImage。
-  linux:
-    name: Linux 安装包
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 安装 Tauri 系统依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
-
-      - name: 安装 Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: 缓存 Rust 构建产物
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: linux-x86_64
-
-      - name: 安装依赖
-        run: |
-          npm ci
-          npm --prefix frontend ci
-
-      - name: 打包 Linux 安装包
-        # Linux 走 rustls，openssl 由 libssl-dev 提供，无需 vendored。
-        run: npm run tauri:build -- --bundles deb,appimage
-
-      - name: 检查 Linux 打包产物
-        if: always()
-        run: find target/release/bundle -type f -print 2>/dev/null || true
-
-      - name: 上传 Linux 安装包
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-installers
           path: target/release/bundle/
           if-no-files-found: error
 

@@ -30,8 +30,10 @@ pub const SCHEMA_VERSION_V2: &str = "2";
 pub const SCHEMA_VERSION_V3: &str = "3";
 /// 清单格式版本 v4：前端 SDK 与由宿主管理的原生子进程。
 pub const SCHEMA_VERSION_V4: &str = "4";
+/// 清单格式版本 v5：可终止 Worker 与独立 Android 后端服务。
+pub const SCHEMA_VERSION_V5: &str = "5";
 pub const SUPPORTED_SCHEMA_VERSIONS: &[&str] = &[
-    SCHEMA_VERSION_V1, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4,
+    SCHEMA_VERSION_V1, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V5,
 ];
 
 pub const NATIVE_IPC_VERSION_V1: u32 = 1;
@@ -89,6 +91,9 @@ pub const API_VERSION_V1: u32 = 1;
 pub const API_VERSION_V2: u32 = 2;
 pub const SUPPORTED_API_VERSIONS: &[u32] = &[API_VERSION_V1, API_VERSION_V2];
 pub const FRONTEND_SDK_VERSION_V1: u32 = 1;
+pub const FRONTEND_SDK_VERSION_V2: u32 = 2;
+pub const ANDROID_EXTENSION_IPC_VERSION: u32 = 2;
+pub const ANDROID_EXTENSION_SERVICE_ABI: u32 = 1;
 /// Extension points an installed frontend SDK module may claim.
 pub const EXTENSION_GAME_VERSION_SOURCE: &str = "game.version-source";
 pub const EXTENSION_POINTS: &[&str] = &[EXTENSION_GAME_VERSION_SOURCE];
@@ -173,6 +178,8 @@ module_manifest! {
     /// 模块 API 版本。
     pub api_version: u32,
     pub frontend: FrontendSpec,
+    #[serde(default, skip_serializing_if = "AddonContributions::is_empty")]
+    pub contributions: AddonContributions,
     /// 只识别已退役的运行时声明，永不解释或启动其内容。
     #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
     runtime: Option<serde_json::Value>,
@@ -282,7 +289,7 @@ enum BackendWire {
     Dll(BackendSpec),
 }
 
-/// v4-only backend declaration. The launcher, not the module, chooses a target.
+/// Backend declaration. The launcher, not the module, chooses a target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeBackendManifest {
@@ -292,6 +299,8 @@ pub struct NativeBackendManifest {
     /// run inside the host process, so the function table version must be pinned.
     #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
     pub inprocess_abi: Option<u32>,
+    #[serde(default, deserialize_with = "present_field", skip_serializing_if = "Option::is_none")]
+    pub service_abi: Option<u32>,
     entrypoints: NativeEntrypoints,
     pub methods: Vec<String>,
     #[serde(default)]
@@ -302,6 +311,8 @@ pub struct NativeBackendManifest {
 enum NativeKind {
     #[serde(rename = "native")]
     Native,
+    #[serde(rename = "android-service")]
+    AndroidService,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +348,7 @@ impl NativeBackendManifest {
     /// Whether this backend is hosted inside the launcher process rather than in
     /// a supervised child process.
     pub fn is_inprocess(&self, platform: &str) -> bool {
-        platform == "android-arm64"
+        self.kind == NativeKind::Native && platform == "android-arm64"
     }
 
     pub(crate) fn entrypoint_path(&self, platform: &str) -> Result<PathBuf, KernelError> {
@@ -366,9 +377,15 @@ impl NativeBackendManifest {
         )))
     }
 
-    fn validate(&self, platforms: &[String], launcher_min: &str) -> Result<(), KernelError> {
-        if self.ipc_version != NATIVE_IPC_VERSION_V1 {
-            return Err(KernelError::Module("backend.ipc_version 必须为 1".into()));
+    fn validate(&self, platforms: &[String], launcher_min: &str, v5: bool) -> Result<(), KernelError> {
+        if v5 {
+            if self.kind != NativeKind::AndroidService || self.ipc_version != ANDROID_EXTENSION_IPC_VERSION
+                || self.service_abi != Some(ANDROID_EXTENSION_SERVICE_ABI) || self.inprocess_abi.is_some()
+            {
+                return Err(KernelError::Module("新版 Android 后端须使用 android-service、IPC 2 与服务 ABI 1，不允许 inprocess_abi".into()));
+            }
+        } else if self.kind != NativeKind::Native || self.ipc_version != NATIVE_IPC_VERSION_V1 || self.service_abi.is_some() {
+            return Err(KernelError::Module("旧版原生 backend 必须使用 native、IPC 1，不允许 service_abi".into()));
         }
         for &platform in SUPPORTED_PLATFORMS {
             let declared = platforms.iter().any(|value| value == platform);
@@ -383,7 +400,7 @@ impl NativeBackendManifest {
         // dlopen'ed into the launcher, so an unpinned function table would let a
         // manifest decide which host symbols it receives.
         let android = self.entrypoint_for("android-arm64").is_some();
-        if android {
+        if android && !v5 {
             if self.inprocess_abi != Some(NATIVE_INPROCESS_ABI_V1) {
                 return Err(KernelError::Module(format!(
                     "声明 android-arm64 原生后端时 backend.inprocess_abi 必须为 {NATIVE_INPROCESS_ABI_V1}"
@@ -445,6 +462,53 @@ pub struct FrontendSpec {
     pub sdk_version: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonContributions {
+    #[serde(default)]
+    pub routes: Vec<AddonRoute>,
+    #[serde(default)]
+    pub widgets: Vec<AddonWidget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonRoute {
+    pub id: String,
+    pub path: String,
+    pub title_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonWidget {
+    pub id: String,
+    pub title_key: String,
+}
+
+impl AddonContributions {
+    fn is_empty(&self) -> bool { self.routes.is_empty() && self.widgets.is_empty() }
+
+    fn validate(&self, addon_id: &str) -> Result<(), KernelError> {
+        let mut routes = std::collections::HashSet::new();
+        let mut paths = std::collections::HashSet::new();
+        let mut widgets = std::collections::HashSet::new();
+        let segment = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let key = |s: &str| s.len() <= 128 && s.split('.').all(segment);
+        let namespace = format!("/modules/{addon_id}");
+        let prefix = format!("{namespace}/");
+        if self.routes.len() > 16 || self.widgets.len() > 16
+            || self.routes.iter().any(|r| !segment(&r.id) || !key(&r.title_key)
+                || (r.path != namespace && !r.path.strip_prefix(&prefix).is_some_and(|p| p.split('/').all(segment)))
+                || !routes.insert(&r.id) || !paths.insert(&r.path))
+            || self.widgets.iter().any(|w| !segment(&w.id) || !key(&w.title_key) || !widgets.insert(&w.id))
+        {
+            return Err(KernelError::Module("新版扩展的声明式路由或组件格式不合法".into()));
+        }
+        Ok(())
+    }
+}
+
 // Missing fields use None. Explicit null is rejected by typed fields and is
 // still considered present by the retired runtime marker.
 fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -485,16 +549,24 @@ impl ModuleManifest {
         self.schema_version == SCHEMA_VERSION_V4
     }
 
+    pub fn is_v5(&self) -> bool {
+        self.schema_version == SCHEMA_VERSION_V5
+    }
+
+    pub(crate) fn requires_strict_package(&self) -> bool {
+        self.is_v4() || self.is_v5()
+    }
+
     pub fn is_native(&self) -> bool {
         self.native_backend().is_some()
     }
 
     pub fn uses_frontend_sdk(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION_V3 || self.is_v4()
+        self.schema_version == SCHEMA_VERSION_V3 || self.requires_strict_package()
     }
 
     pub fn native_backend(&self) -> Option<&NativeBackendManifest> {
-        self.native.as_ref().filter(|_| self.is_v4())
+        self.native.as_ref().filter(|_| self.requires_strict_package())
     }
 
     pub fn is_retired_node(&self) -> bool {
@@ -632,36 +704,54 @@ impl ModuleManifest {
             }
         }
 
-        if self.native.is_some() && !self.is_v4() {
-            return Err(KernelError::Module("原生 backend 只允许在 schema_version 4 中声明".into()));
+        if self.is_v5() && self.platforms.as_slice() != ["android-arm64"] {
+            return Err(KernelError::Module("新版扩展预览只支持 android-arm64".into()));
+        }
+        if self.is_v5() {
+            self.contributions.validate(&self.id)?;
+            if !self.permissions.is_empty() || !self.events.subscribe.is_empty() || !self.events.publish.is_empty()
+                || !self.intents.is_empty() || !self.extensions.is_empty()
+            {
+                return Err(KernelError::Module("新版扩展不接受旧版权限、事件、意图或扩展点".into()));
+            }
+        } else if !self.contributions.is_empty() {
+            return Err(KernelError::Module("旧版扩展不能声明新版 contributions".into()));
+        }
+        if self.native.is_some() && !self.requires_strict_package() {
+            return Err(KernelError::Module("原生 backend 只允许在 schema_version 4 或 5 中声明".into()));
         }
         if self.uses_frontend_sdk() {
-            if self.api_version != API_VERSION_V1 {
-                return Err(KernelError::Module(format!("schema_version {} 的 api_version 必须为 1", self.schema_version)));
+            let (api, sdk) = if self.is_v5() {
+                (API_VERSION_V2, FRONTEND_SDK_VERSION_V2)
+            } else {
+                (API_VERSION_V1, FRONTEND_SDK_VERSION_V1)
+            };
+            if self.api_version != api {
+                return Err(KernelError::Module(format!("schema_version {} 的 api_version 必须为 {api}", self.schema_version)));
             }
             if self.backend.is_some() {
                 return Err(KernelError::Module(format!("schema_version {} 不能声明 DLL backend", self.schema_version)));
             }
-            if self.frontend.sdk_version != Some(FRONTEND_SDK_VERSION_V1) {
-                return Err(KernelError::Module(format!("schema_version {} 的 frontend.sdk_version 必须为 1", self.schema_version)));
+            if self.frontend.sdk_version != Some(sdk) {
+                return Err(KernelError::Module(format!("schema_version {} 的 frontend.sdk_version 必须为 {sdk}", self.schema_version)));
             }
             if self.frontend.dist.trim().is_empty() {
                 return Err(KernelError::Module("frontend.dist 不能为空".into()));
             }
             self.frontend_entry()?;
-            if self.is_v4() {
+            if self.requires_strict_package() {
                 if let Some(duplicate) = first_duplicate(&self.platforms) {
                     return Err(KernelError::Module(format!("platforms 含重复平台 {duplicate:?}")));
                 }
                 if let Some(backend) = self.native_backend() {
-                    backend.validate(&self.platforms, &self.launcher.min)?;
+                    backend.validate(&self.platforms, &self.launcher.min, self.is_v5())?;
                 }
                 if semver::Version::parse(&self.launcher.min).is_err()
                     || self.launcher.max.as_ref().is_some_and(|max| semver::Version::parse(max).is_err())
                     || !model::is_valid_launcher_range(&self.launcher.min, self.launcher.max.as_deref())
                     || model::launcher_range_covers(&self.launcher.min, NATIVE_MIN_LAUNCHER, None) != Some(true)
                 {
-                    return Err(KernelError::Module(format!("schema_version 4 的 launcher 兼容区间无效，min 不得低于 {NATIVE_MIN_LAUNCHER}")));
+                    return Err(KernelError::Module(format!("schema_version {} 的 launcher 兼容区间无效，min 不得低于 {NATIVE_MIN_LAUNCHER}", self.schema_version)));
                 }
             }
         } else {
@@ -742,7 +832,7 @@ impl ModuleManifest {
                 self.platforms.iter().any(|p| p == current)
             }
             // 平台无法识别时不据此拒绝（交由动态库加载阶段的扩展名匹配兜底）。
-            None => !self.is_v4(),
+            None => !self.requires_strict_package(),
         }
     }
 

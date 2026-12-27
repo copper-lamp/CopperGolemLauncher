@@ -54,6 +54,8 @@ use crate::services::instance_metadata as meta;
 pub mod mods;
 /// 启动后监控：确认成功、区分失败原因、观察生命周期。
 pub mod monitor;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod game_sessions;
 /// 预加载清单生成（`copper-preload.json`）。
 pub mod preload;
 /// 窗口：游戏窗口呈现判定 + 启动器窗口行为。
@@ -340,6 +342,8 @@ impl HomeModule {
         let exe = launch::game_exe_path(&dir);
         let running = launch::is_process_running_at_path(&exe);
         if running {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if game_sessions::tracked(&dir) { return Ok(true); }
             monitor::observe_running(kernel.events(), kernel.runtime(), name, dir, exe);
         }
         Ok(running)
@@ -349,6 +353,17 @@ impl HomeModule {
     pub fn kill_game(kernel: &KernelContext, name: &str) -> Result<usize, KernelError> {
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            if let Some(result) = game_sessions::stop_tracked(&dir) { return result; }
+            if !crate::services::instance_compatibility::is_bound(&dir)
+                && meta::VersionMeta::read(&dir).is_some_and(|m| !m.is_uwp() && m.android.is_none())
+            {
+                return if launch::is_process_running_at_path(&launch::game_exe_path(&dir)) {
+                    Err(KernelError::InvalidArgument("session_not_controllable".into()))
+                } else { Ok(0) };
+            }
+        }
         launch::terminate_process_at_path(&launch::game_exe_path(&dir))
     }
 

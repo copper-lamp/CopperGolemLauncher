@@ -79,7 +79,9 @@ fn read_root_manifest(zip: &mut zip::ZipArchive<impl Read + Seek>) -> Result<Mod
     if raw.len() as u64 != entry.size() {
         return Err(KernelError::Module("模块包根清单实际大小与声明不一致".into()));
     }
-    ModuleManifest::parse_and_validate(&raw)
+    let manifest = ModuleManifest::parse_and_validate(&raw)?;
+    super::modules::validate_host_schema(&manifest)?;
+    Ok(manifest)
 }
 
 /// 把 .cglm 解包到调用方提供的空暂存目录。失败时不留下解包内容。
@@ -234,7 +236,7 @@ fn inspect_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, manifest: &Modu
         if !names.insert(name.to_uppercase()) {
             return Err(KernelError::Module("模块包含重复或大小写冲突路径".into()));
         }
-        if manifest.is_v4() {
+        if manifest.requires_strict_package() {
             let exact = if is_dir { raw.strip_suffix('/') } else { Some(raw) };
             if exact != Some(name.as_str()) || name.len() > MAX_NATIVE_PATH
                 || entry.name_raw() != raw.as_bytes() || is_dir && entry.size() != 0
@@ -245,7 +247,7 @@ fn inspect_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, manifest: &Modu
         }
         let size = entry.size();
         declared_total = declared_total.checked_add(size).ok_or_else(|| KernelError::Module("模块包大小溢出".into()))?;
-        if declared_total > MAX_TOTAL || size > entry_limit(&name, manifest.is_v4()) {
+        if declared_total > MAX_TOTAL || size > entry_limit(&name, manifest.requires_strict_package()) {
             return Err(KernelError::Module("模块包解压大小超过上限".into()));
         }
         entries.push(PackageEntry { name, relative, is_dir, size });
@@ -274,7 +276,7 @@ fn entry_limit(name: &str, native: bool) -> u64 {
 }
 
 fn extract_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, dest: &Path, manifest: &ModuleManifest, entries: &[PackageEntry]) -> Result<Option<String>, KernelError> {
-    let root = manifest.is_v4().then(|| fs::canonicalize(dest)).transpose()?;
+    let root = manifest.requires_strict_package().then(|| fs::canonicalize(dest)).transpose()?;
     let mut actual_total = 0u64;
     let mut files = HashSet::new();
     for (index, item) in entries.iter().enumerate() {
@@ -305,11 +307,11 @@ fn extract_entries<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, dest: &Path, ma
     let native_entries: HashSet<_> = manifest.native_backend().into_iter().flat_map(|backend| {
         manifest.platforms.iter().filter_map(|platform| backend.entrypoint_for(platform))
     }).collect();
-    let checksums = verify_inner_checksums(dest, manifest.uses_frontend_sdk().then_some(&files), manifest.is_v4(), &native_entries)?;
+    let checksums = verify_inner_checksums(dest, manifest.uses_frontend_sdk().then_some(&files), manifest.requires_strict_package(), &native_entries)?;
     if manifest.uses_frontend_sdk() {
         let frontend = format!("frontend/{}", manifest.frontend.register);
-        if manifest.is_v4() && !files.contains(&frontend) {
-            return Err(KernelError::Module(format!("缺少声明的 v4 模块前端入口: {frontend:?}")));
+        if manifest.requires_strict_package() && !files.contains(&frontend) {
+            return Err(KernelError::Module(format!("缺少声明的模块前端入口: {frontend:?}")));
         }
         manifest.validate_frontend_files(dest)?;
     }
@@ -479,6 +481,34 @@ impl VerifiedNativeExecutable {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Stage the exact receipt-pinned bytes into a freshly created app-internal
+    /// image. External storage is not a valid Android linker source.
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub(crate) fn stage_android_image(&mut self, root: &Path, session: uuid::Uuid, expected_sha256: &str) -> Result<PathBuf, KernelError> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(root)?;
+        let root = fs::canonicalize(root)?;
+        if !root.is_dir() {
+            return Err(KernelError::Module("Android 扩展镜像目录不可用".into()));
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(&root)?;
+        // Android 14 requires a dynamic image to be marked read-only before
+        // writing through the already-open descriptor. Never chmod the source.
+        staged.as_file().set_permissions(fs::Permissions::from_mode(0o400))?;
+        self._image.rewind()?;
+        let len = copy_bounded(&mut self._image, staged.as_file_mut(), MAX_ENTRY)?;
+        staged.as_file_mut().rewind()?;
+        validate_android_arm64_elf(staged.as_file_mut(), len)?;
+        staged.as_file_mut().rewind()?;
+        if !digest_file(staged.as_file_mut())?.eq_ignore_ascii_case(expected_sha256) {
+            return Err(KernelError::Module("Android 扩展镜像暂存摘要不匹配".into()));
+        }
+        staged.as_file().sync_all()?;
+        let target = root.join(format!("{session}.so"));
+        drop(staged.persist_noclobber(&target).map_err(|e| e.error)?);
+        Ok(target)
+    }
 }
 
 /// Capture the SHA-256 of a staged native image. Prefer the digest already
@@ -520,7 +550,7 @@ fn verify_native_image_for(
     // Android refuses to map a writable file into a process. Seal the verified
     // image before anything can dlopen it, and never fall back to writable.
     #[cfg(target_os = "android")]
-    if platform == "android-arm64" {
+    if platform == "android-arm64" && !manifest.is_v5() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&verified.path, fs::Permissions::from_mode(0o444))
             .map_err(|_| KernelError::Module("无法把原生模块镜像置为只读，拒绝装载".into()))?;

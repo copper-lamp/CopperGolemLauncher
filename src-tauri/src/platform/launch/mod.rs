@@ -14,6 +14,8 @@ use crate::services::instance_metadata::VersionMeta;
 mod android;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::launch_session;
 pub(crate) mod quick_play;
 
 /// 启动所需的内核能力集（意图处理器等 `'static` 场景捕获用）。

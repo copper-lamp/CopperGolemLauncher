@@ -83,6 +83,9 @@ struct PlaytimeDoc {
     first_seen_ms: i64,
     #[serde(default)]
     pending: Option<PendingSession>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    windows_sessions: std::collections::BTreeMap<String, PendingSession>,
     #[serde(default)]
     sessions: Vec<PlaySession>,
 }
@@ -97,6 +100,8 @@ impl PlaytimeDoc {
             version: STORE_VERSION,
             first_seen_ms: now,
             pending: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            windows_sessions: Default::default(),
             sessions: Vec::new(),
         }
     }
@@ -188,16 +193,59 @@ impl PlaytimeService {
 
     fn recover_at(&self, now: i64) {
         let mut inner = self.inner.lock();
-        if inner.doc.pending.is_none() {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let recovered = std::mem::take(&mut inner.doc.windows_sessions);
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let recovered = std::collections::BTreeMap::<String, PendingSession>::new();
+        if inner.doc.pending.is_none() && recovered.is_empty() {
             return;
         }
-        let settled = settle_pending(&mut inner.doc, "启动恢复");
+        let mut settled = settle_pending(&mut inner.doc, "启动恢复");
+        for pending in recovered.into_values() {
+            inner.doc.pending = Some(pending);
+            settled |= settle_pending(&mut inner.doc, "Windows 多会话恢复");
+        }
         if settled {
             sort_sessions(&mut inner.doc.sessions);
         }
         if let Err(error) = self.persist_locked(&mut inner, now) {
             log::warn!("[playtime] 恢复遗留会话后落盘失败：{error}");
         }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn begin_windows(&self, id: &str, instance: &str) -> Result<(), KernelError> {
+        let now = now_ms();
+        let mut inner = self.inner.lock();
+        inner.doc.windows_sessions.entry(id.to_owned()).or_insert_with(|| PendingSession {
+            instance: instance.to_owned(), started_ms: now, touched_ms: now,
+        });
+        self.persist_locked(&mut inner, now)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn touch_windows(&self, id: &str) {
+        let now = now_ms();
+        let mut inner = self.inner.lock();
+        let Some(pending) = inner.doc.windows_sessions.get_mut(id) else { return };
+        pending.touched_ms = now;
+        if now.saturating_sub(inner.last_persist_ms) >= TOUCH_PERSIST_INTERVAL_MS {
+            if let Err(error) = self.persist_locked(&mut inner, now) {
+                log::warn!("[playtime] Windows 会话心跳写入失败：{error}");
+            }
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn end_windows(&self, id: &str) -> Result<(), KernelError> {
+        let now = now_ms();
+        let mut inner = self.inner.lock();
+        let Some(pending) = inner.doc.windows_sessions.remove(id) else { return Ok(()) };
+        inner.doc.sessions.push(PlaySession {
+            instance: pending.instance, started_ms: pending.started_ms, ended_ms: now.max(pending.started_ms),
+        });
+        sort_sessions(&mut inner.doc.sessions);
+        self.persist_locked(&mut inner, now)
     }
 
     /// 登记会话开始。已有 `pending` 时先按恢复规则结算旧会话，绝不直接覆盖丢数据。

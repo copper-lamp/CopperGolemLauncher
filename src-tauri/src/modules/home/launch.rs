@@ -174,7 +174,7 @@ pub(crate) fn launch_compatibility(ctx:&LaunchCtx,name:&str,dir:&std::path::Path
     let ready=dir.join(format!("hook-ready-{}",uuid::Uuid::new_v4()));
     env.push(("COPPER_HOOK_READY_FILE".into(),ready.to_string_lossy().into_owned()));
     env.push(("COPPER_HOOK_HOST_EXE".into(),spec.executable.to_string_lossy().into_owned()));
-    let pid=super::injector::launch_with_injection(&spec.executable,&spec.source_root,&[],&env,&super::inject::hook_dll_path(dir),false)?;
+    let (pid, _handle)=super::injector::launch_with_injection(&spec.executable,&spec.source_root,&[],&env,&super::inject::hook_dll_path(dir),false)?;
     // Source leases deny ordinary replacement during this process; another launcher has no cooperative lock contract.
     let monitored_exe = spec.executable.clone();
     ctx.runtime.spawn(async move {let _leases=spec.leases;while super::monitor::is_process_alive(pid){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}});

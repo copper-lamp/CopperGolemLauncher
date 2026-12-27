@@ -416,6 +416,8 @@ pub fn run() {
             }
             app.manage(imports);
             app.manage(registry::native_backend::NativeBackends::default());
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            app.manage(registry::native_backend::v5::AndroidExtensions::default());
             app.manage(registry::native_grants::NativeGrants::new(
                 kernel.paths().data_dir().join("host"),
                 kernel.paths().modules_dir().to_path_buf(),
@@ -601,6 +603,16 @@ pub fn run() {
             commands::native_backend::module_native_call,
             commands::native_backend::module_native_cancel,
             commands::native_backend::module_native_deactivate,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            commands::native_backend::module_v5_prepare,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            commands::native_backend::module_v5_publish,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            commands::native_backend::module_v5_dispose,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            commands::native_backend::module_v5_call,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            commands::native_backend::module_v5_cancel,
             commands::native_grants::native_select_scope,
             commands::native_grants::native_list_workspaces,
             commands::native_grants::native_revoke_scope,
@@ -642,6 +654,12 @@ pub fn run() {
             commands::home::home_launch,
             commands::home::home_connect_server,
             commands::home::home_launch_world,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_launch,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_list,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            commands::home::game_session_stop,
             #[cfg(not(target_os = "android"))]
             commands::home::home_game_running,
             #[cfg(not(target_os = "android"))]

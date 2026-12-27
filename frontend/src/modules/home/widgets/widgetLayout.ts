@@ -1,4 +1,4 @@
-export const BUILTIN_WIDGET_ORDER = ["companion", "mods", "content", "playtime", "calendar"] as const;
+export const BUILTIN_WIDGET_ORDER = ["companion", "mods", "content", "playtime", "calendar", "fixed"] as const;
 export type BuiltinWidgetId = typeof BUILTIN_WIDGET_ORDER[number];
 
 export const ADDON_WIDGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;

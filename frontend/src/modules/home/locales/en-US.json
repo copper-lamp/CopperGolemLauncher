@@ -459,6 +459,25 @@
     "compatibility_unknown": "Compatibility pending DLL inspection"
   },
   "widget": {
+    "fixed": {
+      "title": "Launch an instance with a specific account",
+      "heading": "Pinned instance",
+      "manage": "Manage accounts",
+      "add": "Add account",
+      "remove": "Remove",
+      "confirm": "Remove {name}? This clears the account’s sign-in data from the launcher.",
+      "cancel": "Cancel",
+      "instance": "Select instance",
+      "account": "Select account",
+      "system": "System account",
+      "limited": "Launching with a saved account is not supported yet. Select the system account to play.",
+      "running": "Running",
+      "missing": "No instances available",
+      "removed": "The saved account was removed. Select an account again.",
+      "gone": "The pinned instance is unavailable. Select another instance.",
+      "unavailable": "This instance cannot launch",
+      "wait": "Waiting for game launch"
+    },
     "manage": {
       "title": "Manage widgets",
       "button": "Manage widgets",

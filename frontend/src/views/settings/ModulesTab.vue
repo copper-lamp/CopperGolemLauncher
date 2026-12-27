@@ -121,8 +121,10 @@ function reportActionFailure(error: unknown) {
     showToast(actionError.value, "error");
     return;
   }
-  actionError.value = String(error);
-  showToast(String(error), "error");
+  const code = isKernelApiError(error) ? error.context.code : undefined;
+  actionError.value = code === "android_legacy_schema" ? t("module.android_legacy_schema")
+    : code === "module.registry.block.cglm_schema" ? t("module.registry.block.cglm_schema") : String(error);
+  showToast(actionError.value, "error");
 }
 
 const marketJobs = ref<ModuleMarketJob[]>([]);
@@ -280,6 +282,9 @@ function badgesOf(row: ModuleRowView): RowBadge[] {
 
 /** 单条不可安装原因的文案。 */
 function reasonText(reason: BlockReason, row: ModuleRowView): string {
+  if (reason === "asset" && row.entry?.blocked_reason_key === "module.registry.block.cglm_schema") {
+    return t("module.registry.block.cglm_schema");
+  }
   switch (reason) {
     case "approval": return t(`${M}.reason.approval`);
     case "asset": return t(`${M}.reason.asset`);
@@ -455,8 +460,9 @@ const statusError = computed(() => status.value?.transport_error ?? (status.valu
               <span>{{ t(`${M}.local_only_hint`) }}</span>
             </div>
 
-            <div v-if="row.local?.error_code === 'node_backend_removed' || row.local?.error" class="modules-tab__error">
-              {{ row.local.error_code === "node_backend_removed" ? t(`${M}.node_backend_removed`) : row.local.error }}
+            <div v-if="row.local?.error_code || row.local?.error" class="modules-tab__error">
+              {{ row.local.error_code === "node_backend_removed" ? t(`${M}.node_backend_removed`)
+                : row.local.error_code === "android_legacy_schema" ? t("module.android_legacy_schema") : row.local.error }}
             </div>
 
             <!-- 权限横幅：三布尔摘要，可展开细粒度清单 -->

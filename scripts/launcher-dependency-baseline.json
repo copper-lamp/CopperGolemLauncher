@@ -1,1 +1,6 @@
-{}
+{
+  "src-tauri/src/registry/download_host.rs -> content_download": 1,
+  "src-tauri/src/registry/download_host.rs -> game_download": 1,
+  "src-tauri/src/registry/instance_source.rs -> game_download": 1,
+  "src-tauri/src/registry/instance_source.rs -> home": 5
+}

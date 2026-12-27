@@ -197,6 +197,38 @@ pub async fn home_launch_world(
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tauri::command]
+pub async fn game_session_launch(kernel: State<'_, KernelContext>, instance_id: String, login: crate::modules::home::game_sessions::Login) -> CommandResult<String> {
+    let kernel = kernel.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::modules::home::game_sessions::with_login(login, || {
+            let name = crate::registry::instance_source::managed_instance_name(&kernel, &instance_id)
+                .map_err(|_| KernelError::InvalidArgument("instance_unavailable".into()))?;
+            let ctx = crate::modules::home::launch::LaunchCtx::from_kernel(&kernel);
+            crate::platform::launch::launch_session(&ctx, &name, &instance_id)
+        })
+    }).await.map_err(|e| into_command_error(KernelError::Module(e.to_string())))?.map_err(launch_failure)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tauri::command]
+pub async fn game_session_list(kernel: State<'_, KernelContext>) -> CommandResult<Vec<crate::modules::home::game_sessions::Snapshot>> {
+    let kernel = kernel.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::modules::home::game_sessions;
+        game_sessions::recover(&kernel);
+        game_sessions::snapshots()
+    }).await.map_err(|e| into_command_error(KernelError::Module(e.to_string())))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tauri::command]
+pub fn game_session_stop(session_id: String, confirm_force: bool) -> CommandResult<()> {
+    if !confirm_force { return Err(into_command_error(KernelError::InvalidArgument("force_confirmation_required".into()))); }
+    crate::modules::home::game_sessions::stop(&session_id).map_err(into_command_error)
+}
+
 /// 该版本的游戏进程是否在运行（开始页「启动 / 退出」按钮形态的依据）。
 #[cfg(not(target_os = "android"))]
 #[tauri::command]

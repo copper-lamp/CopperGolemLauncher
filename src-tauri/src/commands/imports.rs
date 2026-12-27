@@ -110,6 +110,8 @@ impl InspectError {
 
     fn kernel(error: KernelError, fallback: &'static str) -> Self {
         let (code, detail) = match &error {
+            KernelError::Coded { code: crate::registry::modules::ANDROID_LEGACY_SCHEMA, .. } =>
+                (crate::registry::modules::ANDROID_LEGACY_SCHEMA, safe_detail(&error.payload())),
             KernelError::Io(e) => match e.kind() {
                 std::io::ErrorKind::PermissionDenied => ("permission_denied", None),
                 _ if matches!(e.raw_os_error(), Some(28 | 112)) => ("disk_full", None),
@@ -841,6 +843,9 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
                 &|id| native.retire_checked(id).map_err(|error| KernelError::Module(error.to_string())),
             ).map_err(|error| {
                 if matches!(error, KernelError::Conflict(_)) { CommandError::import_failure("conflict", "已存在同名内容，需要确认替换后才能继续。") }
+                else if matches!(error, KernelError::Coded { code: crate::registry::modules::ANDROID_LEGACY_SCHEMA, .. }) {
+                    CommandError::import_failure(crate::registry::modules::ANDROID_LEGACY_SCHEMA, error.friendly())
+                }
                 else { CommandError::import_failure("module_invalid", "模块安装失败，请检查文件或权限。") }
             })?;
         } else if item.module.is_some() {

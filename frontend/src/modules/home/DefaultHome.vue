@@ -26,6 +26,7 @@ import {
 import { useI18n } from "../../i18n";
 import { useToast } from "../../composables/useToast";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { isInstanceRunning, refreshRunningInstances } from "../../composables/useRunningInstances";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import HomeWidgets from "./widgets/HomeWidgets.vue";
 import WorldCards from "./WorldCards.vue";
@@ -80,6 +81,7 @@ const versionOptions = computed(() =>
     value: v.name,
     label: v.name,
     icon: v.logo_data_url,
+    runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
 );
 
@@ -182,6 +184,7 @@ watch(
           <CoInstanceSelect
             :model-value="selectedName"
             :options="versionOptions"
+            @open="refreshRunningInstances"
             variant="block"
             class="launch__select"
             @update:model-value="emit('select', $event)"
@@ -191,6 +194,7 @@ watch(
           v-else
           :model-value="selectedName"
           :options="versionOptions"
+          @open="refreshRunningInstances"
           variant="block"
           @update:model-value="emit('select', $event)"
         />

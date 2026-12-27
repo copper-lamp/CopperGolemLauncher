@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use copper_downloader::{DownloadOptions, DownloadStatus};
 
 use crate::error::KernelError;
-use crate::registry::modules::is_valid_module_id;
+use crate::registry::modules::{is_valid_module_id, validate_host_schema};
 use crate::registry::{native_install, package};
 use crate::services::registry::model::{parse_semver, Platform};
 use crate::state::KernelContext;
@@ -90,7 +90,7 @@ pub(crate) async fn install_remote(
                 .with_code("module", "market_version_changed"));
         }
     }
-    check_remote_target(kernel, id, market, &entry.repo)?;
+    check_remote_target(kernel, id, market, &entry.repo, cfg!(target_os = "android"))?;
 
     // 1) 可安装性（平台 / 内核区间 / api_version / yank / 资产摘要）。
     let platform = Platform::current();
@@ -155,7 +155,7 @@ pub(crate) async fn install_remote(
         let _operation = begin_mutation()?;
         let id = id.as_str();
         let kernel = &kernel;
-        check_remote_target(kernel, id, market, &entry.repo)?;
+        check_remote_target(kernel, id, market, &entry.repo, cfg!(target_os = "android"))?;
 
         // 3) 解包到临时目录（任一步失败都不落位，保持「要么旧版、要么完整新版」）。
         let modules_dir = kernel.paths().modules_dir();
@@ -169,6 +169,7 @@ pub(crate) async fn install_remote(
 
         let staged = (|| {
             let extracted = package::extract_package(&snapshot, &tmp_dir)?;
+            validate_host_schema(&extracted.manifest)?;
 
             // 4) 包内清单必须与远端条目一致。
             if extracted.manifest.id != entry.id {
@@ -190,6 +191,13 @@ pub(crate) async fn install_remote(
                 )));
             }
 
+            if cfg!(target_os = "android")
+                && asset.cglm_schema_version.as_deref() != Some(extracted.manifest.schema_version.as_str())
+            {
+                return Err(KernelError::Module("模块包清单版本与市场资产登记不一致".into())
+                    .with_code("module", "module.registry.block.cglm_schema"));
+            }
+
             // 5) 清单语义 + 平台 / 内核区间再校验（不信任远端元数据之外的包内声明）。
             extracted.manifest.validate()?;
             if !extracted.manifest.supports_current_platform() {
@@ -204,14 +212,14 @@ pub(crate) async fn install_remote(
                 )));
             }
 
-            check_remote_target(kernel, id, market, &entry.repo)?;
-            if extracted.manifest.is_native() {
+            check_remote_target(kernel, id, market, &entry.repo, extracted.manifest.is_v5())?;
+            if native_install::requires_receipt(&extracted.manifest) {
                 native_install::install(kernel, &tmp_dir, &extracted.manifest, digest.clone(), extracted.native_executable_sha256.as_deref(), native_install::Source::Registry { repository: entry.repo.clone() }, Some(&|id| {
                     native.retire_checked(id).map_err(|error| {
                         KernelError::Module(error.message).with_code("module", error.code)
                     })
                 }))?;
-                detach_replaced_registration(kernel, id);
+                if !extracted.manifest.is_v5() { detach_replaced_registration(kernel, id); }
             } else {
                 validate_legacy_replacement(kernel, id)?;
                 set_market_provenance(&tmp_dir, &extracted.manifest, &entry.repo)?;
@@ -285,12 +293,12 @@ pub(crate) fn market_update_allowed(kernel: &KernelContext, id: &str) -> bool {
     })
 }
 
-fn check_remote_target(kernel: &KernelContext, id: &str, market: Option<(&str, Option<&str>)>, repository: &str) -> Result<(), KernelError> {
+fn check_remote_target(kernel: &KernelContext, id: &str, market: Option<(&str, Option<&str>)>, repository: &str, can_keep_generation: bool) -> Result<(), KernelError> {
     if super::native_backend::NativeBackends::mapped_in_process(id) {
         return Err(KernelError::Module("原生后端仍在当前进程中，重启启动器后再更新".into())
             .with_code("module", "restart_required"));
     }
-    validate_replacement(kernel, id, false)?;
+    validate_replacement(kernel, id, can_keep_generation)?;
     let identity = installed_identity(kernel, id)?;
     match (market, identity) {
         (Some((_, None)), None) | (None, None) => Ok(()),
@@ -368,8 +376,8 @@ pub fn install_local_package(
 ) -> Result<InstallOutcome, KernelError> {
     install_local(archive, modules_dir, None, |staging, manifest, _digest, _pin| {
         validate_target(&manifest.id)?;
-        if manifest.is_native() {
-            return Err(KernelError::InvalidArgument("Use the confirmed import dialog for native module packages".into()));
+        if native_install::requires_receipt(manifest) {
+            return Err(KernelError::InvalidArgument("Use the confirmed import dialog for managed module packages".into()));
         }
         promote_legacy(staging, modules_dir, &manifest.id)
     })
@@ -388,10 +396,10 @@ pub(crate) fn install_confirmed_package(
         if std::fs::symlink_metadata(modules_dir.join(id)).is_ok() && !replace {
             return Err(KernelError::Conflict("Explicit module replacement confirmation required".into()));
         }
-        validate_replacement(kernel, id, manifest.is_native())?;
-        if manifest.is_native() {
+        validate_replacement(kernel, id, native_install::requires_receipt(manifest))?;
+        if native_install::requires_receipt(manifest) {
             native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(retire))?;
-            detach_replaced_registration(kernel, id);
+            if !manifest.is_v5() { detach_replaced_registration(kernel, id); }
             Ok(())
         } else {
             validate_legacy_replacement(kernel, id)?;
@@ -410,8 +418,10 @@ pub(crate) fn install_development_package(
     let modules_dir = kernel.paths().modules_dir();
     install_local(archive, modules_dir, None, |staging, manifest, digest, pin| {
         let id = &manifest.id;
-        if manifest.frontend.sdk_version != Some(1) || manifest.backend.is_some() {
-            return Err(KernelError::Module("Development deployment requires a frontend SDK v1 package without a legacy DLL".into()));
+        use super::manifest::{FRONTEND_SDK_VERSION_V1, FRONTEND_SDK_VERSION_V2};
+        let supported_sdk = if cfg!(target_os = "android") { FRONTEND_SDK_VERSION_V2 } else { FRONTEND_SDK_VERSION_V1 };
+        if manifest.frontend.sdk_version != Some(supported_sdk) || manifest.backend.is_some() {
+            return Err(KernelError::Module(format!("Development deployment requires a frontend SDK v{supported_sdk} package without a legacy DLL")));
         }
         if kernel.modules().is_registered(id) && kernel.modules().origin_of(id).is_builtin() {
             return Err(KernelError::Module("Cannot replace a built-in module".into()));
@@ -420,18 +430,18 @@ pub(crate) fn install_development_package(
             *needs_restart = Some(id.clone());
             return Err(KernelError::Module("The native module image is still mapped".into()));
         }
-        if manifest.is_native() {
+        if native_install::requires_receipt(manifest) {
             validate_replacement(kernel, id, true)?;
             native_install::install(kernel, staging, manifest, digest.to_owned(), pin, native_install::Source::Local, Some(&|id| {
                 native.retire_checked(id).map_err(|error| KernelError::Module(error.to_string()))
             }))?;
-            detach_replaced_registration(kernel, id);
+            if !manifest.is_v5() { detach_replaced_registration(kernel, id); }
         } else {
             validate_legacy_replacement(kernel, id)?;
             if kernel.modules().is_running(id) {
                 let current = kernel.modules().active_addon_manifest(kernel, id)
                     .ok_or_else(|| KernelError::Module("Cannot replace an unrecognized active module".into()))?;
-                if current.backend.is_some() || current.frontend.sdk_version != Some(1) {
+                if current.backend.is_some() || current.frontend.sdk_version != Some(supported_sdk) {
                     return Err(KernelError::Module("Cannot replace an active legacy module".into()));
                 }
             }
@@ -485,6 +495,7 @@ fn install_local(
     let staging = work.path().join("extracted");
     let extracted = package::extract_package(&snapshot, &staging)?;
     let m = extracted.manifest;
+    validate_host_schema(&m)?;
     m.validate()?;
     if !is_valid_module_id(&m.id) || !m.supports_current_platform() || !m.accepts_launcher(env!("CARGO_PKG_VERSION")) {
         return Err(KernelError::Module("模块清单身份、平台或启动器版本不兼容".into()));

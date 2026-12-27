@@ -459,6 +459,25 @@
     "compatibility_unknown": "兼容性待 DLL 检测"
   },
   "widget": {
+    "fixed": {
+      "title": "以指定账号启动实例",
+      "heading": "固定实例",
+      "manage": "管理账号",
+      "add": "添加账号",
+      "remove": "移除",
+      "confirm": "确认移除 {name}？将清除该账号在启动器中的登录信息。",
+      "cancel": "取消",
+      "instance": "选择实例",
+      "account": "选择账号",
+      "system": "系统账号",
+      "limited": "当前版本暂不支持用指定账号启动，请明确选择系统账号。",
+      "running": "运行中",
+      "missing": "没有可用实例",
+      "removed": "之前选择的账号已移除，请重新选择。",
+      "gone": "固定的实例已失效，请重新选择。",
+      "unavailable": "此实例不可启动",
+      "wait": "等待游戏启动"
+    },
     "manage": {
       "title": "管理小组件",
       "button": "管理小组件",

@@ -76,8 +76,24 @@ impl LaunchBackend for WindowsLauncher {
             monitor_after_launch(ctx, name, dir.to_path_buf(), exe, pid);
             return Ok(());
         }
-        launch_gdk(ctx, name, dir, &exe, meta, quick_play, extra_args)
+        launch_gdk(ctx, name, dir, &exe, meta, quick_play, extra_args).map(|_| ())
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn launch_session(ctx: &LaunchCtx, name: &str, expected_id: &str) -> Result<String, KernelError> {
+    let root = ctx.paths.versions_root(&ctx.settings);
+    let dir = crate::services::instance_metadata::resolve_version_dir(&root, name)?;
+    let meta = VersionMeta::read(&dir).ok_or_else(|| KernelError::InvalidArgument("instance_unavailable".into()))?;
+    if meta.is_uwp() || meta.android.is_some() || crate::services::instance_compatibility::is_bound(&dir)
+        || crate::registry::instance_source::instance_id(&dir.canonicalize()?)? != expected_id {
+        return Err(KernelError::InvalidArgument("unsupported_gdk_instance".into()));
+    }
+    let exe = game_exe_path(&dir);
+    if !exe.is_file() || is_process_running_at_path(&exe) {
+        return Err(KernelError::InvalidArgument("instance_unavailable".into()));
+    }
+    launch_gdk(ctx, name, &dir, &exe, meta, None, Vec::new())
 }
 
 // The existing injector accepts command-line fragments. Escape only the new
@@ -108,7 +124,9 @@ fn launch_gdk(
     mut meta: VersionMeta,
     quick_play: Option<QuickPlayTarget>,
     extra_args: Vec<String>,
-) -> Result<(), KernelError> {
+) -> Result<String, KernelError> {
+    #[cfg(target_arch = "x86_64")]
+    let lease = home::game_sessions::Lease::reserve(name, dir, &meta)?;
     // 0) prepare：骨架目录 + 预加载清单。
     prepare_instance(name, dir, &mut meta)?;
 
@@ -231,7 +249,7 @@ fn launch_gdk(
     // hook DLL starts before the game main thread; it consumes the client manifest asynchronously.
     let console = meta.enable_console;
     log::info!("[home/launch] 版本 `{name}` 启动并由 hook 管理客户端加载（console={console}）");
-    let pid = injector::launch_with_injection(exe, dir, &args, &env, &dll, console)?;
+    let (pid, handle) = injector::launch_with_injection(exe, dir, &args, &env, &dll, console)?;
 
     if let (Some(plan), Some(status_path)) = (client_plan, status_path) {
         let client = plan.client;
@@ -242,6 +260,12 @@ fn launch_gdk(
         });
     }
 
-    monitor_after_launch(ctx, name, dir.to_path_buf(), exe.to_path_buf(), pid);
-    Ok(())
+    #[cfg(target_arch = "x86_64")]
+    { Ok(home::game_sessions::monitor_game(ctx, name, pid, handle, lease)) }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        drop(handle);
+        home::launch::monitor_after_launch(ctx, name, dir.to_path_buf(), exe.to_path_buf(), pid);
+        Ok(String::new())
+    }
 }

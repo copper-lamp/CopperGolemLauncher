@@ -466,7 +466,7 @@ fn create_process(
     Ok(info)
 }
 
-/// 以挂起方式启动游戏、注入 DLL 后恢复主线程，返回进程 id。
+/// 保留进程对象的独立句柄，监控与停止不需要按可复用的 PID 再次打开进程。
 pub fn launch_with_injection(
     exe: &Path,
     cwd: &Path,
@@ -474,7 +474,8 @@ pub fn launch_with_injection(
     env: &[(String, String)],
     dll: &Path,
     console: bool,
-) -> Result<u32, KernelError> {
+) -> Result<(u32, std::os::windows::io::OwnedHandle), KernelError> {
+    use std::os::windows::io::BorrowedHandle;
     let exe_wide = wide(&exe.to_string_lossy());
     let cwd_wide = wide(&cwd.to_string_lossy());
     let env_block = build_env_block(env);
@@ -498,8 +499,10 @@ pub fn launch_with_injection(
     if let Some((_,ready))=env.iter().find(|(key,_)|key=="COPPER_HOOK_READY_FILE") {
         wait_hook_ready(Path::new(ready),std::time::Duration::from_secs(15))?;
     }
+    // Suspended owns the original handle until this function returns.
+    let handle = unsafe { BorrowedHandle::borrow_raw(suspended.process.0 as _) }.try_clone_to_owned()?;
     suspended.resume();
-    Ok(pid)
+    Ok((pid, handle))
 }
 
 fn wait_hook_ready(path:&Path,timeout:std::time::Duration)->Result<(),KernelError>{

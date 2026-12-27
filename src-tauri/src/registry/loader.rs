@@ -151,6 +151,8 @@ impl ModuleLoader {
         if manifest.id != id {
             return Err(KernelError::Module(format!("模块清单 id {:?} 与目录 {id:?} 不一致", manifest.id)));
         }
+        super::modules::validate_host_schema(&manifest)?;
+        manifest.validate()?;
 
         // 4. 平台 / API / 内核版本三重门禁。
         if !manifest.supports_current_platform() {
@@ -168,15 +170,17 @@ impl ModuleLoader {
             )));
         }
 
-        let native = manifest.is_native() || super::native_install::is_managed(kernel, id)?;
-        let (module, loader_name): (Arc<dyn Module>, _) = if native {
-            if manifest.is_native() && !kernel.modules().is_enabled(kernel, id) {
-                // Leave unapproved native packages in the installed view only.
+        let managed = super::native_install::requires_receipt(&manifest) || super::native_install::is_managed(kernel, id)?;
+        let (module, loader_name): (Arc<dyn Module>, _) = if managed {
+            if (manifest.is_v5() && !super::native_install::is_current_approved(kernel, id)?)
+                || (manifest.is_native() && !kernel.modules().is_enabled(kernel, id))
+            {
+                // Do not register an unapproved candidate.
                 return Ok(manifest.version.clone());
             }
             super::native_install::prepare_load(kernel, id, &dir, &manifest)?;
             manifest.validate_frontend_files(&dir)?;
-            (Arc::new(FrontendModule(Arc::clone(&manifest))), "native")
+            (Arc::new(FrontendModule(Arc::clone(&manifest))), if manifest.is_native() { "native" } else { "managed-frontend" })
         } else if manifest.is_frontend_only() {
             manifest.validate_frontend_files(&dir)?;
             (Arc::new(FrontendModule(Arc::clone(&manifest))), "frontend")
@@ -255,13 +259,13 @@ fn scan_module_dirs(modules_dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// 读取并校验模块目录下的 `module.json`。
+/// 只解析模块目录下的 `module.json`；调用方校验目录身份、宿主策略和语义。
 fn read_manifest(dir: &Path) -> Result<ModuleManifest, KernelError> {
     let path = dir.join("module.json");
     let raw = std::fs::read(&path).map_err(|e| {
         KernelError::Module(format!("读取模块清单失败 {}: {e}", path.display()))
     })?;
-    ModuleManifest::parse_and_validate(&raw)
+    ModuleManifest::parse(&raw)
 }
 
 /// 把清单权限字符串映射为沙箱 [`Permission`] 集合。
