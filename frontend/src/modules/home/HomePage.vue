@@ -80,6 +80,27 @@ const expandedWindow = useWindowMaximized(computed(() => !isDesktop.value), true
 const mode = ref<HomeMode>(
   settings.get<string>("home.mode", "default") === "simple" ? "simple" : "default",
 );
+const androidSimple = computed(() => isAndroid.value && mode.value === "simple");
+const simpleViewport = ref<HTMLElement | null>(null);
+const screenCenterOffset = ref({ x: 0, y: 0 });
+watch([androidSimple, simpleViewport], ([enabled, viewport], _, onCleanup) => {
+  if (!enabled || !viewport) return;
+  const measure = () => {
+    const bounds = viewport.getBoundingClientRect();
+    screenCenterOffset.value = {
+      x: (window.innerWidth - bounds.width) / 2 - bounds.left,
+      y: (window.innerHeight - bounds.height) / 2 - bounds.top,
+    };
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(viewport);
+  window.addEventListener("resize", measure, { passive: true });
+  measure();
+  onCleanup(() => {
+    observer.disconnect();
+    window.removeEventListener("resize", measure);
+  });
+}, { flush: "post" });
 const versions = ref<VersionView[]>([]);
 const selectedName = ref("");
 const loading = ref(true);
@@ -443,11 +464,16 @@ function goDownload() {
     </Teleport>
     <div class="home-page" :class="{ 'home-page--desktop': isDesktop }">
       <div
+        ref="simpleViewport"
         :class="['home-simple', {
           'home-simple--default': mode === 'default',
           'home-simple--scrolling': scrollingDefault,
-          'home-simple--android-compact': isAndroid && mode === 'simple',
+          'home-simple--android-compact': androidSimple,
         }]"
+        :style="androidSimple ? {
+          '--home-screen-dx': `${screenCenterOffset.x}px`,
+          '--home-screen-dy': `${screenCenterOffset.y}px`,
+        } : undefined"
         @scroll.passive="onHomeScroll"
       >
         <!-- 默认模式：启动区 / 列表区 / 小组件区 -->
@@ -586,12 +612,8 @@ function goDownload() {
 .home-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 
 @media (forced-colors: none) {
-  :global(html[data-wallpaper-material="active"] .home-page) {
+  :global(html[data-theme="dark"][data-wallpaper-material="active"] .home-page) {
     --home-wallpaper-text-shadow: 0 1px 2px rgb(0 0 0 / 85%), 0 1px 6px rgb(0 0 0 / 60%);
-  }
-
-  :global(html[data-theme="light"][data-wallpaper-material="active"] .home-page) {
-    --home-wallpaper-text-shadow: 0 0 2px rgb(255 255 255 / 95%), 0 1px 5px rgb(255 255 255 / 75%);
   }
 }
 
@@ -819,9 +841,12 @@ function goDownload() {
   font-weight: 600;
 }
 
-/* Android simple mode centers the whole group and leaves room beside the selector. */
+/* Shift the center by padding the opposite edge, without overlapping the shell. */
 .home-simple--android-compact {
-  padding-block: var(--copper-space-4);
+  padding-top: calc(var(--copper-space-4) + max(0px, 2 * var(--home-screen-dy, 0px)));
+  padding-bottom: calc(var(--copper-space-4) + max(0px, -2 * var(--home-screen-dy, 0px)));
+  padding-left: max(0px, 2 * var(--home-screen-dx, 0px));
+  padding-right: max(0px, -2 * var(--home-screen-dx, 0px));
 }
 
 .home-simple--android-compact .home-simple__center {
