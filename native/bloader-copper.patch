@@ -1,0 +1,54 @@
+diff --git a/src/bootstrap/xuser_bridge/mod.rs b/src/bootstrap/xuser_bridge/mod.rs
+index 7b857a9..b5e4847 100644
+--- a/src/bootstrap/xuser_bridge/mod.rs
++++ b/src/bootstrap/xuser_bridge/mod.rs
+@@ -73,6 +73,17 @@ unsafe extern "system" {
+     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+ }
+ 
++/// CopperCore manages all other game initialization itself. The managed-only
++/// entry is fail-closed and acknowledges only a verified session and installed hook.
++pub(crate) fn initialize_copper_managed() -> bool {
++    if SESSION.get().is_some() { return false; }
++    let (session, _updates) = match ipc::receive_session() {
++        Ok(Some(pair)) => pair,
++        _ => return false,
++    };
++    install_hook(Some(session), false).is_ok()
++}
++
+ pub fn initialize_before_mods(config: &crate::config::Config) {
+     cloud_saves::update_config(config);
+     let custom_saves = cloud_saves::enabled();
+diff --git a/src/lib.rs b/src/lib.rs
+index 918d8a9..a2fe6a4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,6 +30,12 @@ pub unsafe extern "system" fn DllMain(
+         DLL_PROCESS_ATTACH => {
+             crate::bootstrap::startup_metrics::record_attach();
+             crate::platform::utils::set_loader_module_handle(hinstance.0 as usize);
++            // CopperCore owns directory isolation and native mod policy. In its
++            // managed-only path the launcher invokes the explicit initializer
++            // after LoadLibrary returns, while the game main thread is suspended.
++            if reserved.is_null() && copper_managed_mode() {
++                return 1;
++            }
+             crate::platform::utils::set_exe_cwd();
+             crate::platform::logging::note_process_start();
+             crate::platform::crash_report::install_early();
+@@ -575,3 +581,14 @@ fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
+     }
+     "Unknown panic".to_string()
+ }
++
++fn copper_managed_mode() -> bool {
++    std::env::var_os("COPPER_MANAGED_XUSER").is_some_and(|value| value == "1")
++}
++
++/// Invoked by the launcher outside the loader lock, before the game main thread resumes.
++#[unsafe(no_mangle)]
++pub extern "system" fn CopperManagedXUserInitialize(_parameter: *mut c_void) -> u32 {
++    if !copper_managed_mode() { return 0; }
++    u32::from(crate::bootstrap::xuser_bridge::initialize_copper_managed())
++}
