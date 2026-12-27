@@ -1036,7 +1036,7 @@ onUnmounted(() => {
             <template v-else-if="activeDocument">
               <h2 :id="'cd-sec-doc-' + activeDocument.key" class="cd-block__title">{{ activeTabLabel }}</h2>
               <div ref="documentPanelRef" class="cd-doc-panel">
-                <div class="cd-doc" v-html="activeDocument.html" />
+                <div class="cd-doc" :class="{ 'cd-doc--selectable': activeDocument.key === 'readme' }" v-html="activeDocument.html" />
               </div>
             </template>
             <template v-else-if="docsError">

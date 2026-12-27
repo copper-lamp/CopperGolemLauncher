@@ -25,7 +25,7 @@ import "./styles/base.css";
 
 import { initI18n, initLocalI18n } from "./i18n";
 import { initTheme } from "./theme";
-import { initPlatform } from "./composables/usePlatform";
+import { initPlatform, usePlatform } from "./composables/usePlatform";
 import { initSettings } from "./composables/useSettings";
 import { initDownloadConcurrency, initDownloads } from "./composables/useDownloads";
 import { initDownloadFeedback } from "./composables/useDownloadFeedback";
@@ -175,6 +175,12 @@ async function probeKernel(): Promise<void> {
     logBoot("error", `内核探活失败：${String(error)}`);
   }
 }
+
+const { isMobile } = usePlatform();
+// Cancel only the browser action. Authored menus still receive the original event.
+window.addEventListener("contextmenu", (event) => {
+  if (!isMobile.value) event.preventDefault();
+}, { capture: true });
 
 app.mount("#app");
 startupProgress(.35);

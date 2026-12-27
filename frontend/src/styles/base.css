@@ -24,9 +24,8 @@ html {
   background-color: var(--copper-bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  /* 默认允许选择文本：日志、错误信息、版本说明都需要能被用户复制。
-   * 需要禁止选择的控件可在自身样式里单独设置。 */
-  user-select: text;
+  -webkit-user-select: none;
+  user-select: none;
   /* 关掉安卓 WebView 点按元素时叠的系统蓝色高亮：它无视主题、只在触屏出现，
    * 与本项目的铜色视觉完全割裂。关掉后由下面的 :active 叠雾替代（可继承，一处生效）。 */
   -webkit-tap-highlight-color: transparent;
@@ -69,6 +68,9 @@ html[data-form-factor="mobile"] .app-shell {
   padding-right: max(0px, calc(var(--copper-safe-right) - var(--copper-android-safe-compensation, 0px)));
 }
 
+/* Keep panning available, but never advertise a pinch-zoom gesture. */
+html[data-form-factor="mobile"] { touch-action: pan-x pan-y; }
+
 /*
  * 竖屏（底部标签栏形态）没有左导航来吸收左侧安全区，仍由外壳让出。
  * 圆角屏 / 挖孔屏在竖屏下把刘海放在顶部，左右 inset 通常为 0，但保留这条
@@ -103,10 +105,16 @@ html[data-form-factor="mobile"] .tips-rotator {
   background: transparent;
 }
 
-/* 可输入区域允许选择文本 */
-input,
-textarea {
-  user-select: text;
+/* Include overlays teleported outside #app and override component-local defaults. */
+body * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+body :is(input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], .cd-doc--selectable),
+body :is([contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], .cd-doc--selectable) * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
 }
 
 /* 通用工具类 */
