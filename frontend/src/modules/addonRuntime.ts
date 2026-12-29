@@ -10,7 +10,8 @@ import { registerSettings, type SettingsContribution } from "../services/setting
 import { createAddonScope, type AddonScope } from "./addonScope";
 import { activateSdkAddon, prepareNativeCapabilities } from "./addonSdkAdapter";
 import { createAddonRouteRefresh } from "./addonRouteRefresh";
-import { createInstalledWorkerRuntime } from "./addonWorkerRuntime";
+import { createInstalledExtensionRuntime } from "./inWindowRuntime";
+import { IN_WINDOW_SDK } from "./startInWindowAddon";
 import { registerModule, unregisterModule } from "./registry";
 
 /** 内核 `modules_frontends` 返回的一项。 */
@@ -26,7 +27,7 @@ export interface AddonFrontendDescriptor {
   nativeBackend?: boolean;
   /** Install receipt identity; not a runtime token. */
   install_id?: string;
-  /** Kernel-validated declarations for installed Worker SDK entries. */
+  /** Kernel-validated declarations for installed in-window SDK entries. */
   contributions?: unknown;
   display_name?: string;
 }
@@ -90,7 +91,7 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
   const attempts = new Map<string, { descriptor: AddonFrontendDescriptor; scope: AddonScope }>();
   const legacyExecutions = new Map<string, number>();
   const onRoutesChanged = createAddonRouteRefresh(router);
-  const workerRuntime = createInstalledWorkerRuntime(router, onRoutesChanged);
+  const extensionRuntime = createInstalledExtensionRuntime(router, onRoutesChanged);
   let snapshotSeq = 0;
   let revision = 0;
   let worker: Promise<AddonFrontendLoadReport[]> | undefined;
@@ -102,7 +103,7 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
       observed = revision;
       for (const descriptor of desired.values()) {
         const { id } = descriptor;
-        if (descriptor.sdk_version === 2) continue;
+        if (descriptor.sdk_version === 2 || descriptor.sdk_version === IN_WINDOW_SDK) continue;
         if (attempts.has(id) || desired.get(id) !== descriptor) continue;
         const scope = createAddonScope(id);
         attempts.set(id, { descriptor, scope });
@@ -156,7 +157,7 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
         attempts.delete(id);
       }
     }
-    workerRuntime.reconcile(desired);
+    extensionRuntime.reconcile(desired);
     if (!worker) worker = Promise.resolve().then(drain);
     return worker;
   }
@@ -169,7 +170,7 @@ async function startAddonRuntime(router: Router, devModuleId?: string): Promise<
     Promise.allSettled([
       listen("modules-changed", () => { if (initialized) changed(); }),
       listen<{ id: string; install: string }>("module-v5-wake", ({ payload }) => {
-        if (initialized && typeof payload?.id === "string" && typeof payload.install === "string") workerRuntime.wake(payload.id, payload.install);
+        if (initialized && typeof payload?.id === "string" && typeof payload.install === "string") extensionRuntime.wake(payload.id, payload.install);
       }),
       listen<Record<string, unknown>>("settings-changed", ({ payload }) => {
         if (initialized && Object.keys(payload).some(key => key.startsWith("modules.") && key.endsWith(".enabled"))) changed();

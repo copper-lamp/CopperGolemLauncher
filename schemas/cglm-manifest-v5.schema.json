@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Copper V5 · Worker SDK 2",
+  "title": "Copper V5 · In-window SDK 3",
   "type": "object",
   "required": [
     "schema_version",
@@ -14,7 +14,8 @@
     "author",
     "license",
     "display_name",
-    "description"
+    "description",
+    "contributions"
   ],
   "properties": {
     "schema_version": {
@@ -103,7 +104,8 @@
           "pattern": "\\.m?js$"
         },
         "sdk_version": {
-          "const": 2
+          "const": 3,
+          "description": "Trusted local in-window SDK (plain routes and widgets only)."
         }
       },
       "required": [
@@ -224,9 +226,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ui_contract": {
-          "const": 2
-        },
         "routes": {
           "type": "array",
           "items": {
@@ -245,14 +244,6 @@
               "path": {
                 "type": "string",
                 "minLength": 1
-              },
-              "view": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              },
-              "fallback_view": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
               }
             },
             "required": [
@@ -278,10 +269,6 @@
                 "type": "string",
                 "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)*$",
                 "maxLength": 128
-              },
-              "view": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
               }
             },
             "required": [
@@ -291,243 +278,31 @@
           },
           "maxItems": 16,
           "uniqueItems": true
-        },
-        "settings": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              },
-              "title_key": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)*$",
-                "maxLength": 128
-              },
-              "view": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              }
-            },
-            "required": [
-              "id",
-              "title_key"
-            ]
-          },
-          "maxItems": 16,
-          "uniqueItems": true
-        },
-        "views": {
-          "type": "object",
-          "maxProperties": 48,
-          "propertyNames": {
-            "type": "string",
-            "pattern": "^[a-z0-9-]{1,64}$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "renderer": {
-                "enum": [
-                  "host",
-                  "custom"
-                ]
-              },
-              "entry": {
-                "type": "string",
-                "pattern": "^views/.+\\.html$"
-              },
-              "commands": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "pattern": "^[a-z0-9-]{1,64}$"
-                },
-                "maxItems": 128,
-                "uniqueItems": true
-              },
-              "topics": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)*$",
-                  "maxLength": 128
-                },
-                "maxItems": 64,
-                "uniqueItems": true
-              },
-              "requires": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "maxItems": 32,
-                "uniqueItems": true
-              },
-              "optional": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "maxItems": 32,
-                "uniqueItems": true
-              }
-            },
-            "required": [
-              "renderer"
-            ]
-          }
-        },
-        "commands": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              },
-              "title_key": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)*$",
-                "maxLength": 128
-              },
-              "dangerous": {
-                "type": "boolean"
-              },
-              "allow_suspended": {
-                "type": "boolean"
-              },
-              "input": {
-                "type": "object",
-                "maxProperties": 32,
-                "propertyNames": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                  "not": {
-                    "enum": [
-                      "prototype",
-                      "constructor",
-                      "__proto__"
-                    ]
-                  }
-                },
-                "additionalProperties": {
-                  "type": "string",
-                  "pattern": "^(string|integer|boolean|number|object|array|null)\\??$"
-                }
-              },
-              "output": {
-                "type": "object",
-                "maxProperties": 32,
-                "propertyNames": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                  "not": {
-                    "enum": [
-                      "prototype",
-                      "constructor",
-                      "__proto__"
-                    ]
-                  }
-                },
-                "additionalProperties": {
-                  "type": "string",
-                  "pattern": "^(string|integer|boolean|number|object|array|null)\\??$"
-                }
-              }
-            },
-            "required": [
-              "id",
-              "title_key"
-            ]
-          },
-          "maxItems": 128,
-          "uniqueItems": true
-        },
-        "titles": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string",
-              "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)*$",
-              "maxLength": 128
-            },
-            "additionalProperties": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        "actions": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "slot": {
-                "enum": [
-                  "route.toolbar",
-                  "route.menu",
-                  "context",
-                  "status",
-                  "palette"
-                ]
-              },
-              "route": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              },
-              "command": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,64}$"
-              }
-            },
-            "required": [
-              "slot",
-              "command"
-            ]
-          },
-          "maxItems": 128,
-          "uniqueItems": true
-        },
-        "version_source": {
-          "type": "string",
-          "pattern": "^[a-z0-9-]{1,64}$"
-        },
-        "hooks": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "game.before-launch": {
-              "type": "string",
-              "pattern": "^[a-z0-9-]{1,64}$"
-            },
-            "game.launch-accepted": {
-              "type": "string",
-              "pattern": "^[a-z0-9-]{1,64}$"
-            },
-            "game.launch-failed": {
-              "type": "string",
-              "pattern": "^[a-z0-9-]{1,64}$"
-            },
-            "game.exited": {
-              "type": "string",
-              "pattern": "^[a-z0-9-]{1,64}$"
-            }
-          },
-          "required": []
         }
       },
-      "required": []
+      "required": [],
+      "anyOf": [
+        {
+          "required": [
+            "routes"
+          ],
+          "properties": {
+            "routes": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "widgets"
+          ],
+          "properties": {
+            "widgets": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
     },
     "worker_capabilities": {
       "type": "array",

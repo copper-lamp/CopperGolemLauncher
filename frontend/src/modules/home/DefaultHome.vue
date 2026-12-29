@@ -26,6 +26,7 @@ import {
 import { useI18n } from "../../i18n";
 import { useToast } from "../../composables/useToast";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { compatSourceLabel } from "./compatSourceLabel";
 import { isInstanceRunning, refreshRunningInstances } from "../../composables/useRunningInstances";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import HomeWidgets from "./widgets/HomeWidgets.vue";
@@ -72,14 +73,15 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const { info: showInfo, error: showError } = useToast();
-const { isAndroid } = usePlatform();
+const { isAndroid, isWindows } = usePlatform();
 
 // ---------------------------------------------------------------- 实例选择
 
 const versionOptions = computed(() =>
   props.versions.map((v) => ({
     value: v.name,
-    label: v.name,
+    label: isWindows.value ? v.display_name ?? v.name : v.name,
+    sourceBadge: isWindows.value ? compatSourceLabel(v.source) : undefined,
     icon: v.logo_data_url,
     runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
@@ -289,6 +291,7 @@ watch(
 
 /* 矩形卡片：无描边，底色阶差 + 阴影分层。 */
 .launch {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--copper-space-2);
@@ -298,6 +301,12 @@ watch(
   -webkit-backdrop-filter: var(--copper-material-panel-filter);
   backdrop-filter: var(--copper-material-panel-filter);
   box-shadow: var(--copper-shadow-card);
+}
+
+/* The launch panel is a stacking context because of backdrop-filter.
+ * Raise the panel itself so its open menu receives input above the world list. */
+.launch:has(.instance-select--open, [role="listbox"]) {
+  z-index: 3;
 }
 
 .launch__selects {

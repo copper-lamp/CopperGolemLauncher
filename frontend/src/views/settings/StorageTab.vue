@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 储存位置（一级页）：游戏数据目录 + 存储用量图表。
+// 储存位置（一级页）：目录设置；Windows 的用量图表在清理储存子页。
 //
 // 清理是独立子路由 settings-storage-cleanup，面包屑因此能拼出
-// 「设置 → 储存位置 → 清理储存」；本页只负责目录设置与图表，不阻塞扫描。
+// 「设置 → 储存位置 → 清理储存」；非 Windows 保留本页的用量图表。
 //
 // 用量扫描完全交给后端后台线程：本页只订阅快照与事件，进入页面时投递一次扫描，
 // 分类结果谁先完成谁先显示，页面本身从不等待整轮扫盘。
@@ -10,8 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { Trash2 } from "@lucide/vue";
+import { ChevronRight, CircleAlert, Trash2 } from "@lucide/vue";
 
 import StorageUsageCard from "../../components/ui/StorageUsageCard.vue";
 import CoButton from "../../components/ui/CoButton.vue";
@@ -22,8 +21,7 @@ import SettingsContributions from "./SettingsContributions.vue";
 import { useSettings } from "../../composables/useSettings";
 import { useI18n } from "../../i18n";
 import { showToast } from "../../composables/useToast";
-import { homeVersionsRoot } from "../../api/home";
-import { storageStatus } from "../../api/storage";
+import { storageOpenDirectory, storageStatus, type StorageDirectory } from "../../api/storage";
 import { useStorageScan } from "../../composables/useStorageScan";
 import { usePlatform } from "../../composables/usePlatform";
 import { androidStorageStatus } from "../../composables/useAndroidStorageStatus";
@@ -35,7 +33,12 @@ const router = useRouter();
 
 const resolvedRoot = ref("");
 const environmentOverride = ref(false);
-const { isAndroid, isMobile } = usePlatform();
+const { isAndroid, isMobile, isWindows } = usePlatform();
+const nativeDirLabel = computed(() => isWindows.value ? "settings.storage.copper_dir" : "settings.storage.game_dir");
+const compatDirs = [
+  { key: "game.compat_levi_directory", label: "settings.storage.compat_levi_dir", directory: "levilauncher" },
+  { key: "game.compat_bb_directory", label: "settings.storage.compat_bb_dir", directory: "bedrockboot" },
+] as const;
 const { init: initScan } = useStorageScan();
 
 const gameDir = computed({
@@ -47,17 +50,21 @@ const gameDir = computed({
 async function loadRootState() {
   if (isAndroid.value) return;
   try {
-    resolvedRoot.value = await homeVersionsRoot();
     const status = await storageStatus();
+    resolvedRoot.value = status.versions;
     environmentOverride.value = status.environmentOverride;
   } catch (e) {
     showToast(String(e), "error");
   }
 }
 
-async function pickFolder() {
-  const selected = await open({ directory: true, multiple: false });
-  if (typeof selected === "string" && selected) gameDir.value = selected;
+async function pickFolder(key = "game.directory") {
+  try {
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected === "string" && selected) await set(key, selected);
+  } catch (e) {
+    showToast(String(e), "error");
+  }
 }
 
 function resetDir() {
@@ -65,12 +72,11 @@ function resetDir() {
   void loadRootState();
 }
 
-async function reveal(path: string) {
-  if (!path) return;
+async function reveal(directory: StorageDirectory) {
   try {
-    await openPath(path);
+    await storageOpenDirectory(directory);
   } catch (e) {
-    showToast(String(e), "error");
+    showToast(e instanceof Error ? e.message : String(e), "error");
   }
 }
 
@@ -93,14 +99,22 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   void loadRootState();
-  void initScan();
+  if (!isWindows.value) void initScan();
 });
 </script>
 
 <template>
   <div class="storage-tab">
-    <SettingSection v-if="!isAndroid" title-key="settings.storage.game_dir">
-      <SettingRow wide label-key="settings.storage.game_dir" hint-key="settings.storage.game_dir_hint">
+    <div v-if="isWindows" class="storage-tab__cleanup-link" data-settings-anchor="storage-usage" tabindex="-1">
+      <CoButton data-settings-anchor="storage-cleanup" variant="secondary" @click="openCleanup">
+        <Trash2 :size="16" aria-hidden="true" />
+        <span>{{ t("settings.storage.usage.title") }}</span>
+        <ChevronRight :size="16" aria-hidden="true" />
+      </CoButton>
+    </div>
+
+    <SettingSection v-if="!isAndroid" :title-key="nativeDirLabel">
+      <SettingRow wide :label-key="nativeDirLabel" hint-key="settings.storage.game_dir_hint">
         <div class="game-dir__row">
           <CoTextField
             class="game-dir__field"
@@ -109,20 +123,32 @@ onMounted(() => {
             :disabled="environmentOverride"
             @update:model-value="gameDir = $event"
           />
-          <CoButton variant="secondary" size="sm" :disabled="environmentOverride" @click="pickFolder"><span>{{ t("settings.storage.browse") }}</span></CoButton>
+          <CoButton variant="secondary" size="sm" @click="reveal('copper')"><span>{{ t("settings.storage.open") }}</span></CoButton>
+          <CoButton variant="secondary" size="sm" :disabled="environmentOverride" @click="pickFolder()"><span>{{ t("settings.storage.browse") }}</span></CoButton>
           <CoButton variant="ghost" size="sm" :disabled="environmentOverride" @click="resetDir"><span>{{ t("settings.storage.reset") }}</span></CoButton>
-          <CoButton variant="secondary" size="sm" @click="reveal(resolvedRoot)"><span>{{ t("settings.storage.open") }}</span></CoButton>
         </div>
       </SettingRow>
-      <p class="game-dir__resolved">{{ t("settings.storage.resolved", { path: resolvedRoot || "—" }) }}</p>
       <p v-if="(gameDir.trim() && resolvedRoot !== gameDir.trim()) || environmentOverride" class="game-dir__warn">{{ t("settings.storage.overridden") }}</p>
     </SettingSection>
 
     <AndroidStorageNotice v-if="androidStorageStatus?.mode === 'legacy'" placement="settings" />
 
-    <StorageUsageCard data-settings-anchor="storage-usage" tabindex="-1" :aria-label="t('settings.storage.usage.title')" />
+    <template v-if="isWindows">
+      <SettingSection v-for="entry in compatDirs" :key="entry.key" :title-key="entry.label">
+        <SettingRow wide :label-key="entry.label" hint-key="settings.storage.compat_dir_hint">
+          <div class="game-dir__row">
+            <CoTextField class="game-dir__field" :model-value="get<string>(entry.key, '')" :placeholder="t('settings.storage.compat_dir_unset')" :aria-label="t(entry.label)" readonly />
+            <CoButton variant="secondary" size="sm" :disabled="!get<string>(entry.key, '')" @click="reveal(entry.directory)"><span>{{ t("settings.storage.open") }}</span></CoButton>
+            <CoButton variant="secondary" size="sm" @click="pickFolder(entry.key)"><span>{{ t("settings.storage.browse") }}</span></CoButton>
+            <CoButton variant="ghost" size="sm" :disabled="!get<string>(entry.key, '')" @click="set(entry.key, '')"><span>{{ t("settings.storage.compat_dir_clear") }}</span></CoButton>
+          </div>
+        </SettingRow>
+      </SettingSection>
+    </template>
 
-    <div class="storage-tab__footer">
+    <StorageUsageCard v-if="!isWindows" data-settings-anchor="storage-usage" tabindex="-1" :aria-label="t('settings.storage.usage.title')" />
+
+    <div v-if="!isWindows" class="storage-tab__footer">
       <p class="storage-tab__note">{{ t("settings.storage.cleanup.lead") }}</p>
       <CoButton data-settings-anchor="storage-cleanup" variant="primary" @click="openCleanup">
         <Trash2 :size="16" /><span>{{ t("settings.storage.cleanup.title") }}</span>
@@ -130,6 +156,11 @@ onMounted(() => {
     </div>
 
     <SettingsContributions v-if="!isMobile" category="storage" />
+
+    <div v-if="isWindows" class="storage-tab__compat-note">
+      <CircleAlert :size="20" aria-hidden="true" />
+      <p>{{ t("settings.storage.compat_migration_hint") }}</p>
+    </div>
   </div>
 </template>
 
@@ -137,9 +168,11 @@ onMounted(() => {
 .storage-tab{display:grid;gap:var(--copper-space-4);max-width:840px}
 .game-dir__row{display:flex;align-items:center;gap:var(--copper-space-2);flex-wrap:wrap}
 .game-dir__field{flex:1 1 240px;min-width:180px}
-.game-dir__resolved,.game-dir__warn{margin:0 var(--copper-space-2) var(--copper-space-2);font-size:var(--copper-font-size-xs);overflow-wrap:anywhere}
-.game-dir__resolved{color:var(--copper-text-secondary)}
-.game-dir__warn{color:var(--copper-warning)}
+.game-dir__warn{margin:0 var(--copper-space-2) var(--copper-space-2);font-size:var(--copper-font-size-xs);overflow-wrap:anywhere;color:var(--copper-warning)}
 .storage-tab__footer{display:flex;align-items:center;justify-content:space-between;gap:var(--copper-space-3);flex-wrap:wrap}
 .storage-tab__note{margin:0;font-size:var(--copper-font-size-sm);color:var(--copper-text-secondary)}
+.storage-tab__cleanup-link{display:flex;justify-content:flex-end}
+.storage-tab__compat-note{display:flex;align-items:flex-start;gap:var(--copper-space-3);padding:var(--copper-space-4);border-radius:var(--copper-radius-md);background:color-mix(in srgb,var(--copper-success) 13%,transparent);color:var(--copper-text)}
+.storage-tab__compat-note svg{flex:none;color:var(--copper-success)}
+.storage-tab__compat-note p{margin:0;font-size:var(--copper-font-size-sm)}
 </style>

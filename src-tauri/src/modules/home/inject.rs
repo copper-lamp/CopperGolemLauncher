@@ -229,6 +229,11 @@ fn ensure_exe_writable(exe: &Path) -> Result<(), KernelError> {
 /// 产出备份**——备份是这次改写的唯一回滚手段，必须与替换在同一操作里完成。
 #[cfg(windows)]
 fn replace_exe_with_backup(exe: &Path, bytes: &[u8]) -> Result<(), KernelError> {
+    replace_exe_file(exe, bytes, true)
+}
+
+#[cfg(windows)]
+fn replace_exe_file(exe: &Path, bytes: &[u8], keep_backup: bool) -> Result<(), KernelError> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
 
@@ -236,10 +241,14 @@ fn replace_exe_with_backup(exe: &Path, bytes: &[u8]) -> Result<(), KernelError> 
     let backup = backup_path(exe);
     // 备份名指向已存在的文件时 ReplaceFileW 会失败。旧备份来自上一轮补丁，
     // 已无意义（真正的原始文件在第一次打补丁时就存下了）。
-    if backup.is_file() {
+    if keep_backup && backup.is_file() {
         let _ = std::fs::remove_file(&backup);
     }
-    let tmp = exe.with_extension("copper-inject-tmp");
+    let tmp = if keep_backup {
+        exe.with_extension("copper-inject-tmp")
+    } else {
+        exe.with_extension(format!("copper-console-{}.tmp", uuid::Uuid::new_v4()))
+    };
     write_through(&tmp, bytes)?;
 
     let exe_w = wide(exe);
@@ -249,7 +258,7 @@ fn replace_exe_with_backup(exe: &Path, bytes: &[u8]) -> Result<(), KernelError> 
         ReplaceFileW(
             PCWSTR(exe_w.as_ptr()),
             PCWSTR(tmp_w.as_ptr()),
-            PCWSTR(backup_w.as_ptr()),
+            if keep_backup { PCWSTR(backup_w.as_ptr()) } else { PCWSTR::null() },
             REPLACE_FILE_FLAGS(0),
             None,
             None,
@@ -533,6 +542,16 @@ pub fn prepare_remote(
 }
 
 /// 按版本设置应用/撤销控制台子系统（独立入口，供设置页即时生效）。
+#[cfg(windows)]
+pub(super) fn apply_compat_console(exe: &Path, console: bool) -> Result<(), KernelError> {
+    let mut image = pe::parse(std::fs::read(exe)?).map_err(|e| pe_err("解析游戏启动文件失败", e))?;
+    let want = if console { 3 } else { 2 };
+    if image.subsystem() == want { return Ok(()); }
+    image.set_subsystem_in_place(want);
+    replace_exe_file(exe, &image.into_data(), false)
+}
+
+/// 应用铜自有实例的控制台设置，并修复校验和。
 #[cfg(windows)]
 pub fn apply_console(exe: &Path, console: bool) -> Result<(), KernelError> {
     let bytes = std::fs::read(exe)?;

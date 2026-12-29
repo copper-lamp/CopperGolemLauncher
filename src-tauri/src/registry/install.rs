@@ -418,8 +418,8 @@ pub(crate) fn install_development_package(
     let modules_dir = kernel.paths().modules_dir();
     install_local(archive, modules_dir, None, |staging, manifest, digest, pin| {
         let id = &manifest.id;
-        use super::manifest::{FRONTEND_SDK_VERSION_V1, FRONTEND_SDK_VERSION_V2};
-        let supported_sdk = if cfg!(any(windows, target_os = "android")) { FRONTEND_SDK_VERSION_V2 } else { FRONTEND_SDK_VERSION_V1 };
+        use super::manifest::{FRONTEND_SDK_VERSION_IN_WINDOW, FRONTEND_SDK_VERSION_V1};
+        let supported_sdk = if cfg!(any(windows, target_os = "android")) { FRONTEND_SDK_VERSION_IN_WINDOW } else { FRONTEND_SDK_VERSION_V1 };
         if manifest.frontend.sdk_version != Some(supported_sdk) || manifest.backend.is_some() {
             return Err(KernelError::Module(format!("Development deployment requires a frontend SDK v{supported_sdk} package without a legacy DLL")));
         }

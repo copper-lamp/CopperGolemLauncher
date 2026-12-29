@@ -54,8 +54,12 @@ const lockedInstanceLabel = computed(() => {
   const locked = lockedInstance.value;
   if (!locked) return '';
   const found = instances.value.find(item => item.name === locked);
-  return found ? `${found.name} — ${found.game_version}` : locked;
+  return found ? instanceLabel(found) : locked;
 });
+function instanceLabel(item: VersionView): string {
+  const source = item.source === "levilauncher" ? "LeviLauncher" : item.source === "bedrockboot" ? "BedrockBoot" : "";
+  return `${item.display_name ?? item.name} — ${item.game_version}${source ? ` · ${source}` : ""}`;
+}
 /** 稳定错误码 → 用户可读原因；不再把英文原始异常直接抛给用户。 */
 function describeError(error: unknown): string {
   if (isKernelApiError(error)) return failureText(error.context.code);
@@ -217,7 +221,7 @@ onUnmounted(() => { releaseModal?.(); disposed = true; if (timer) clearInterval(
           </template>
           <template v-else>
             <p v-if="lockedInstance" class="import-locked"><span>{{ text('lockedInstance') }}</span><strong>{{ lockedInstanceLabel }}</strong></p>
-            <CoSelect v-else v-model="instance" :label="text('instance')" :placeholder="text('choose')" :options="instances.map(item => ({ value: item.name, label: `${item.name} — ${item.game_version}` }))" :disabled="busy || loading" />
+            <CoSelect v-else v-model="instance" :label="text('instance')" :placeholder="text('choose')" :options="instances.map(item => ({ value: item.name, label: instanceLabel(item) }))" :disabled="busy || loading" />
             <p v-if="loading" role="status">{{ text('loading') }}</p><p v-else-if="!instances.length">{{ text('noInstances') }} <button :disabled="busy" @click="loadInstances">{{ text('retryInstances') }}</button></p>
             <p v-if="current.kind === 'world'">{{ text('worldCopy') }}</p>
           </template>

@@ -1,34 +1,34 @@
 import { shallowRef } from "vue";
 import type { Router } from "vue-router";
-import { createWorkerAddonHost, readWorkerDescriptor, type WorkerDescriptor, type WorkerPublication, type WorkerRuntimeDeps } from "./addonWorkerHost";
-import { prepareWorkerBackend } from "./addonWorkerBackend";
-import { startInstalledAddonWorker } from "./startInstalledAddonWorker";
-import { versionSourceAvailable } from "./addonExtensions";
-import { registerWorkerUi } from "./addonWorkerUi";
+import { createInWindowHost, readInWindowDescriptor, type InWindowDescriptor, type InWindowPublication, type InWindowDeps } from "./inWindowHost";
+import { prepareAddonBackend } from "./addonBackend";
+import { addonUiComponents } from "./addonUiComponents";
+import { registerInWindowUi } from "./inWindowUi";
 import type { AddonFrontendDescriptor } from "./addonRuntime";
+import { IN_WINDOW_SDK } from "./startInWindowAddon";
 
-function sameUi(a: WorkerDescriptor, b: WorkerDescriptor): boolean {
+function sameUi(a: InWindowDescriptor, b: InWindowDescriptor): boolean {
   return a.hasBackend === b.hasBackend && JSON.stringify(a.contributions) === JSON.stringify(b.contributions);
 }
 
-const reloaders = new Map<string, (install: string) => Promise<void>>();
-export function reloadInstalledWorker(id: string, install: string) {
+const reloaders = new Map<string, (install: string) => Promise<boolean>>();
+export function reloadInstalledExtension(id: string, install: string) {
   const reload = reloaders.get(id);
   if (!reload) return Promise.reject(new Error("generation_inactive"));
   return reload(install);
 }
 
-export function createInstalledWorkerRuntime(router: Router, routesChanged: () => void,
-  deps: WorkerRuntimeDeps = { prepare: prepareWorkerBackend, start: startInstalledAddonWorker }) {
-  type Record = { update(descriptor: WorkerDescriptor): void; wake(install: string): Promise<void>; remove(): Promise<void> };
+export function createInstalledExtensionRuntime(router: Router, routesChanged: () => void,
+  deps: InWindowDeps = { prepare: prepareAddonBackend, components: addonUiComponents }) {
+  type Record = { update(descriptor: InWindowDescriptor): void; wake(install: string): Promise<void>; remove(): Promise<void> };
   const records = new Map<string, Record>();
   const retiring = new Map<string, Promise<void>>();
-  const error = (id: string, reason: unknown) => console.warn("[addons] Worker runtime failed", id, reason);
+  const error = (id: string, reason: unknown) => console.warn("[addons] in-window runtime failed", id, reason);
 
-  function create(initial: WorkerDescriptor): Record {
-    const publication = shallowRef<WorkerPublication>();
+  function create(initial: InWindowDescriptor): Record {
+    const publication = shallowRef<InWindowPublication>();
     let desired = initial;
-    let mounted: WorkerDescriptor | undefined;
+    let mounted: InWindowDescriptor | undefined;
     let clear: (() => void) | undefined;
     let flushing: Promise<void> | undefined;
     let enabled = true;
@@ -48,9 +48,8 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
         finally { scheduleIdle(); }
       }, 30000);
     }
-    const host = createWorkerAddonHost({ ...deps, preflight(descriptor) {
+    const host = createInWindowHost({ ...deps, preflight(descriptor) {
       deps.preflight?.(descriptor);
-      if (descriptor.contributions.version_source && !versionSourceAvailable(descriptor.id)) throw new Error("version_source_conflict");
       for (const item of descriptor.contributions.routes) {
         if (router.getRoutes().some(route => route.path.toLowerCase() === item.path.toLowerCase()
           && route.meta.addonModuleId !== descriptor.id)) throw new Error("duplicate_addon_route");
@@ -59,7 +58,7 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
       if (!enabled) return;
       if (!active) {
         publication.value = undefined;
-        // Retain static entry points for explicit recovery after a Worker crash.
+        // Retain static entry points for explicit recovery after runtime failure.
         return;
       }
       try {
@@ -72,10 +71,10 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
         void host.unload().catch(reason => error(initial.id, reason));
       }
     });
-    function mount(descriptor: WorkerDescriptor) {
+    function mount(descriptor: InWindowDescriptor) {
       if (mounted && mounted.display_name === descriptor.display_name && sameUi(mounted, descriptor)) return;
       clear?.(); clear = undefined; mounted = undefined;
-      clear = registerWorkerUi(router, descriptor, () => publication.value, activate, routesChanged);
+      clear = registerInWindowUi(router, descriptor, () => publication.value, activate, routesChanged);
       mounted = descriptor;
     }
     function activate(force = false): Promise<void> {
@@ -83,7 +82,7 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
       if (unloading) return unloading.then(() => activate(force));
       if (flushing) return force ? Promise.reject(new Error("busy")) : flushing;
       async function apply() {
-        let attempted: WorkerDescriptor;
+        let attempted: InWindowDescriptor;
         do {
           attempted = desired;
           try { await host.activate(attempted, force); force = false; }
@@ -94,7 +93,11 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
       return flushing;
     }
     mount(initial);
-    const reload = (install: string) => desired.install_id === install ? activate(true) : Promise.reject(new Error("stale_install"));
+    const reload = (install: string) => {
+      if (desired.install_id !== install) return Promise.reject(new Error("stale_install"));
+      if (!host.active) return Promise.resolve(false);
+      return activate(true).then(() => true);
+    };
     reloaders.set(initial.id, reload);
     return {
       wake(install) { return desired.install_id === install ? activate() : Promise.reject(new Error("stale_install")); },
@@ -123,7 +126,7 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
     const raw = latest.get(id);
     if (!raw) return;
     try {
-      const descriptor = readWorkerDescriptor(raw);
+      const descriptor = readInWindowDescriptor(raw);
       const record = records.get(id);
       if (record) record.update(descriptor);
       else records.set(id, create(descriptor));
@@ -134,7 +137,7 @@ export function createInstalledWorkerRuntime(router: Router, routesChanged: () =
     if (latest.get(id)?.install_id !== install || retiring.has(id)) return;
     void records.get(id)?.wake(install).catch(reason => error(id, reason));
   }, reconcile(snapshot: ReadonlyMap<string, AddonFrontendDescriptor>) {
-    latest = new Map([...snapshot].filter(([, descriptor]) => descriptor.sdk_version === 2));
+    latest = new Map([...snapshot].filter(([, descriptor]) => descriptor.sdk_version === IN_WINDOW_SDK));
     for (const [id, record] of records) {
       if (!latest.has(id)) { records.delete(id); cleanupPending.set(id, record); }
     }

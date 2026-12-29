@@ -37,9 +37,9 @@ function choose(field: "instance" | "login", value: string) {
   saving = saving.then(async () => { await settings.set(preference, next); });
 }
 const identity = (v: VersionView) => JSON.stringify([v.folder, v.created_at]);
-const instances = computed(() => props.versions.filter(v => !v.is_android));
+const instances = computed(() => props.versions.filter(v => !v.is_android && !v.source));
 const instanceOptions = computed(() => instances.value.map(v => ({
-  value: identity(v), label: v.name, image: v.logo_data_url, icon: v.logo_data_url ? undefined : Gamepad2,
+  value: identity(v), label: v.display_name ?? v.name, image: v.logo_data_url, icon: v.logo_data_url ? undefined : Gamepad2,
 })));
 const selected = computed(() => instances.value.find(v => identity(v) === instance.value));
 const accountOptions = computed(() => [

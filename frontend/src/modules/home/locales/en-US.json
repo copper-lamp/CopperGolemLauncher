@@ -340,6 +340,7 @@
       "loader_installing": "Working…",
       "loader_success": "LeviLamina installation completed",
       "loader_failed": "LeviLamina installation failed: {message}",
+      "loader_error_unknown": "The loader operation failed without an error message.",
       "changed": "Instance mode switched",
       "switch_failed": "Could not switch instance mode: {message}"
     },

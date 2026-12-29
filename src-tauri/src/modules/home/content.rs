@@ -25,6 +25,23 @@ pub use export::export_content;
 use crate::services::instance_metadata::resolve_version_dir;
 use crate::services::instance_access;
 
+pub(crate) fn content_roots(kernel: &KernelContext, name: &str, write: bool) -> Result<ContentRoots, KernelError> {
+    #[cfg(windows)]
+    if super::compat_directory::is_id(name) {
+        let users = super::compat_directory::resolve(kernel, name)?.data_root()?.join("Users");
+        return Ok(ContentRoots {
+            com_mojang: users.join("Shared").join(SHARED_GAME_DIR),
+            users_root: users,
+            worlds: None,
+        });
+    }
+    if write {
+        instance_access::content_roots_for_write(&kernel.versions_root(), name)
+    } else {
+        instance_access::content_roots(&kernel.versions_root(), name)
+    }
+}
+
 /// 内容根视图的对外转出：目录规则住在 `isolate`，但既有调用点
 /// （`content_download::install_target` 等）按 `content::ContentRoots` 引用，
 /// 保持这条路径不变以免规则与调用点两处都在动。
@@ -88,7 +105,7 @@ pub struct ContentItem {
 
 /// 列出已加入资源（加载目录 + 截图）。
 pub fn list_content(kernel: &KernelContext, name: &str) -> Result<Vec<ContentItem>, KernelError> {
-    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, false)?;
     let mut items = Vec::new();
     collect_dir_items(
         &roots.com_mojang.join("resource_packs"),
@@ -196,7 +213,7 @@ fn inspect(path: &Path) -> (bool, Option<u64>, Option<i64>) {
 /// MCBE 的截图落点没有公开文档，而且随渠道（UWP / GDK）与版本变化。这里按
 /// 上述顺序探测并只采用**实际存在**的目录：没有截图时清单里就不出现这一分类，
 /// 不猜也不建空目录。
-pub fn existing_screenshots_dir(kernel:&KernelContext,name:&str)->Result<PathBuf,KernelError>{let roots=instance_access::content_roots(&kernel.versions_root(),name)?;screenshots_dir(&roots).ok_or_else(||KernelError::InvalidArgument("screenshots_directory_missing".into()))}
+pub fn existing_screenshots_dir(kernel:&KernelContext,name:&str)->Result<PathBuf,KernelError>{let roots=content_roots(kernel,name,false)?;screenshots_dir(&roots).ok_or_else(||KernelError::InvalidArgument("screenshots_directory_missing".into()))}
 
 /// 压缩包扩展名（MCBE 资源可打包为 zip / mcpack / mcaddon / addon）。
 ///
@@ -229,12 +246,16 @@ pub fn worlds_dir(
     name: &str,
     create: bool,
 ) -> Result<PathBuf, KernelError> {
+    #[cfg(windows)]
+    if super::compat_directory::is_id(name) {
+        return Ok(content_roots(kernel, name, false)?.users_root);
+    }
     let control=resolve_version_dir(&kernel.versions_root(),name)?;
     if super::compatibility::is_bound(&control){
         // Opening Users needs no account choice and never invents a world directory.
         return Ok(super::compatibility::shared_data(&control)?.users);
     }
-    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, true)?;
     let dir = first_player_worlds_dir(&roots).unwrap_or_else(|| {
         // UWP 和安卓均提供确定落点。
         if let Some(worlds) = roots.worlds.as_ref() {
@@ -331,7 +352,7 @@ pub fn set_content_enabled(
     item_id: &str,
     enabled: bool,
 ) -> Result<(), KernelError> {
-    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, true)?;
     let item = find_item(&roots, item_id)?;
     if item.kind == ContentKind::Screenshots {
         return Err(KernelError::InvalidArgument("截图不支持启用 / 停用".into()));
@@ -358,7 +379,7 @@ pub fn remove_content(
     name: &str,
     item_id: &str,
 ) -> Result<(), KernelError> {
-    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, true)?;
     let item = find_item(&roots, item_id)?;
     let path = Path::new(&item.path);
     if path.is_dir() {
@@ -387,7 +408,7 @@ pub fn content_preview(
     name: &str,
     item_id: &str,
 ) -> Result<Option<String>, KernelError> {
-    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, false)?;
     let item = find_item(&roots, item_id)?;
     preview_for_item(&item)
 }
@@ -496,7 +517,7 @@ pub fn open_content_folder(
     name: &str,
     item_id: &str,
 ) -> Result<String, KernelError> {
-    let roots = instance_access::content_roots(&kernel.versions_root(), name)?;
+    let roots = content_roots(kernel, name, false)?;
     let item = find_item(&roots, item_id)?;
     let path = Path::new(&item.path);
     // 文件取父目录，目录取自身。

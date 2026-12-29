@@ -36,6 +36,7 @@ import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import CoRingProgress from "../../components/ui/CoRingProgress.vue";
 import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoInstanceSelect from "../../components/ui/CoInstanceSelect.vue";
+import { compatSourceLabel } from "./compatSourceLabel";
 import { isInstanceRunning, refreshRunningInstances, useRunningInstances } from "../../composables/useRunningInstances";
 import CoPage from "../../components/layout/CoPage.vue";
 import DefaultHome from "./DefaultHome.vue";
@@ -60,6 +61,7 @@ import {
   onVersionInstalled,
   onVersionRemoved,
   onVersionsChanged,
+  onSettingsChanged,
 } from "../../events";
 
 type HomeMode = "simple" | "default";
@@ -152,7 +154,8 @@ useRunningInstances();
 const versionOptions = computed(() =>
   versions.value.map((v) => ({
     value: v.name,
-    label: v.name,
+    label: isWindows.value ? v.display_name ?? v.name : v.name,
+    sourceBadge: isWindows.value ? compatSourceLabel(v.source) : undefined,
     icon: v.logo_data_url,
     runningLabel: isInstanceRunning(v.name) ? t("module.home.widget.fixed.running") : undefined,
   })),
@@ -172,7 +175,7 @@ const launchSpawned = ref(false);
 
 /** 客户端模式是实例属性：当前实例 mode=client 且平台是 Windows。 */
 const clientMode = computed(
-  () => isWindows.value && current.value?.mode === "client",
+  () => isWindows.value && !current.value?.source && current.value?.mode === "client",
 );
 
 /** 当前实例选中的客户端 id（空串 = 未选择）。 */
@@ -295,6 +298,9 @@ onMounted(async () => {
     await onVersionInstalled(() => void refresh()),
     await onVersionRemoved(() => void refresh()),
     await onVersionsChanged(() => void refresh()),
+    await onSettingsChanged(changed => {
+      if (isWindows.value && ("game.compat_levi_directory" in changed || "game.compat_bb_directory" in changed)) void refresh();
+    }),
     await onClientsChanged(() => void loadClients()),
     await onClientInjectResult((result) => {
       if (result.instance !== selectedName.value) return;
@@ -386,7 +392,7 @@ async function launch() {
   // 下面的 catch 里复位，不留「点不动」的按钮。
   beginLaunch(version.name);
   try {
-    if(!await ensureGamePrerequisites(version.name)){endSession();return;}
+    if(!version.source && !await ensureGamePrerequisites(version.name)){endSession();return;}
     await homeLaunch(version.name);
     if (isAndroid.value) endSession();
     else launchSpawned.value = true;
@@ -410,7 +416,7 @@ async function launchNamed(name: string) {
   if (selectedName.value !== name) selectedName.value = name;
   beginLaunch(name);
   try {
-    if(!await ensureGamePrerequisites(name)){endSession();return;}
+    if(!version?.source && !await ensureGamePrerequisites(name)){endSession();return;}
     await homeLaunch(name);
     if (isAndroid.value) endSession();
     else launchSpawned.value = true;
@@ -614,6 +620,8 @@ function goDownload() {
 @media (forced-colors: none) {
   :global(html[data-theme="dark"][data-wallpaper-material="active"] .home-page) {
     --home-wallpaper-text-shadow: 0 1px 2px rgb(0 0 0 / 85%), 0 1px 6px rgb(0 0 0 / 60%);
+    --home-wallpaper-element-shadow: drop-shadow(0 1px 2px rgb(0 0 0 / 85%));
+    --home-wallpaper-icon-shadow: 0 2px 5px rgb(0 0 0 / 65%);
   }
 }
 

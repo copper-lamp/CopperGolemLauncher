@@ -76,7 +76,13 @@ fn write_response(queue: &Path, id: uuid::Uuid, response: &Value) -> io::Result<
 
 fn execute(kernel: &KernelContext, request: Request) -> Result<Value, (&'static str, &'static str)> {
     use crate::{modules::home::{launch::{launch_game_with_options, LaunchCtx}, HomeModule}, registry::instance_source};
-    let lookup = |id: &str| instance_source::managed_instance_name(kernel, id).map_err(|_| ("instance_unavailable", "Managed instance is unavailable"));
+    let lookup = |id: &str| {
+        #[cfg(windows)]
+        if crate::modules::home::compat_directory::is_id(id) {
+            return Ok(id.to_owned());
+        }
+        instance_source::managed_instance_name(kernel, id).map_err(|_| ("instance_unavailable", "Managed instance is unavailable"))
+    };
     match request {
         Request::HostStatus => Ok(json!({"ready":true,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"logsDir":kernel.paths().logs_dir()})),
         Request::LogsTail { lines } => {
@@ -97,13 +103,29 @@ fn execute(kernel: &KernelContext, request: Request) -> Result<Value, (&'static 
             Ok(json!({"source":"kernel.log","lines":tail,"truncatedBytes":start}))
         }
         Request::ModuleList => Ok(json!(kernel.modules().list(kernel))),
-        Request::InstanceList => serde_json::to_value(instance_source::cli_instances(kernel)
-            .map_err(|_| ("instance_unavailable", "Could not list managed instances"))?)
-            .map_err(|_| ("host_failure", "Could not encode managed instances")),
+        Request::InstanceList => {
+            let managed = instance_source::cli_instances(kernel)
+                .map_err(|_| ("instance_unavailable", "Could not list managed instances"))?;
+            let rows = managed.into_iter().map(|instance| json!(instance));
+            #[cfg(windows)]
+            let rows = rows.chain(crate::modules::home::compat_directory::list(kernel).into_iter().map(|view| json!({
+                "id": view.name, "name": view.display_name.unwrap_or(view.name.clone()),
+                "gameVersion": view.game_version, "platform": "windows", "source": view.source,
+            })));
+            Ok(Value::Array(rows.collect()))
+        }
         Request::GameLaunch { instance_id, args } => {
             static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _launch = LAUNCH.lock().map_err(|_| ("host_failure", "Launch queue is unavailable"))?;
             let name = lookup(&instance_id)?;
+            #[cfg(windows)]
+            if crate::modules::home::compat_directory::is_id(&name) {
+                let start = HomeModule::prepare_direct_launch(kernel, &name, args)
+                    .map_err(|error| { log::warn!("[agent-cli] compatibility launch rejected: {error}"); ("game_launch_failed", "Launcher rejected launch; see host log") })?
+                    .ok_or(("instance_unavailable", "Compatibility instance is unavailable"))?;
+                start().map_err(|error| { log::warn!("[agent-cli] compatibility launch failed: {error}"); ("game_launch_failed", "Launcher rejected launch; see host log") })?;
+                return Ok(json!({"instanceId":instance_id,"accepted":true}));
+            }
             launch_game_with_options(&LaunchCtx::from_kernel(kernel), &name, true, None, args)
                 .map_err(|error| { log::warn!("[agent-cli] launch failed: {error}"); ("game_launch_failed", "Launcher rejected launch; see host log") })?;
             Ok(json!({"instanceId":instance_id,"accepted":true}))

@@ -136,6 +136,12 @@ pub(crate) use crate::services::instance_metadata::mods_dir_at;
 use crate::services::instance_metadata::ensure_mod_management_allowed;
 
 pub fn mods_dir(kernel: &KernelContext, name: &str, create: bool) -> Result<PathBuf, KernelError> {
+    #[cfg(windows)]
+    if super::compat_directory::is_id(name) {
+        let dir = mods_dir_at(&super::compat_directory::resolve(kernel, name)?.path);
+        if create { std::fs::create_dir_all(&dir)?; }
+        return Ok(dir);
+    }
     crate::services::instance_metadata::mods_dir(&kernel.versions_root(), name, create)
 }
 

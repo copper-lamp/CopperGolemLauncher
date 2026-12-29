@@ -340,6 +340,7 @@
       "loader_installing": "处理中…",
       "loader_success": "LeviLamina 安装完成",
       "loader_failed": "LeviLamina 安装失败：{message}",
+      "loader_error_unknown": "加载器操作失败，未返回具体原因。",
       "changed": "实例模式已切换",
       "switch_failed": "切换实例模式失败：{message}"
     },

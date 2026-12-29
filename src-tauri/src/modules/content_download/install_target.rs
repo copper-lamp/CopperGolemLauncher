@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::error::KernelError;
 use crate::services::content_archive::{discover_addon_pack_roots, find_world_root, has_template_module, resolve_template_root, resolve_world_root};
-use crate::services::instance_access;
+use crate::modules::home::{content, mods};
 use crate::services::instance_layout::{ContentRoots, TEMPLATES_DIR};
 use crate::services::instance_metadata as meta;
 use crate::services::paths::ensure_writable_dir;
@@ -264,7 +264,7 @@ pub fn resolve(
     // 内容根不可用（实例元数据异常 / 骨架建不出来）→ 报错，不静默降级。
     // 用写入侧口径：投递是写操作，必须落在标准布局上，并顺带把骨架建好，
     // 否则「装完游戏还没启动过」的实例会没有落点目录。
-    let roots = instance_access::content_roots_for_write(&kernel.versions_root(), version)?;
+    let roots = content::content_roots(kernel, version, true)?;
 
     // 暂存目录先建好并探测可写：内容根可用但缓存不可写是可能的，
     // 让它在投递前就带着路径报错，而不是等下载完成才失败。
@@ -284,9 +284,13 @@ pub fn resolve(
 
 /// 目标实例是否真实存在（版本目录 + 可读元数据）。
 ///
-/// 与 [`instance_access::content_roots_for_write`] 的存在性前提一致，但**不创建任何
+/// 与内容根解析的存在性前提一致，但**不创建任何
 /// 目录**：这里只是判定「有没有可用实例」，不产生副作用。
 fn instance_exists(kernel: &KernelContext, version: &str) -> bool {
+    #[cfg(windows)]
+    if crate::modules::home::compat_directory::is_id(version) {
+        return crate::modules::home::compat_directory::resolve(kernel, version).is_ok();
+    }
     let Ok(dir) = meta::resolve_version_dir(&kernel.versions_root(), version) else {
         return false;
     };
@@ -311,7 +315,7 @@ fn resolve_shader_pack(
     if !instance_exists(kernel, version) {
         return Ok(download_only(kernel, filename));
     }
-    let shaderpacks = meta::mods_dir(&kernel.versions_root(), version, true)?
+    let shaderpacks = mods::mods_dir(kernel, version, true)?
         .join("arke")
         .join("shaderpacks");
     ensure_writable_dir(&shaderpacks, "光影包目录")?;
@@ -344,7 +348,7 @@ pub fn place_shader_pack_confirmed(
     if !instance_exists(kernel, version) {
         return Err(KernelError::InvalidArgument("目标实例不存在".into()));
     }
-    let shaderpacks = meta::mods_dir(&kernel.versions_root(), version, true)?
+    let shaderpacks = mods::mods_dir(kernel, version, true)?
         .join("arke")
         .join("shaderpacks");
     ensure_writable_dir(&shaderpacks, "光影包目录")?;

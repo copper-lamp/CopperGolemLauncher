@@ -15,6 +15,8 @@ use super::instance_metadata::{self as meta, VersionMeta};
 #[serde(rename_all = "snake_case")]
 pub struct VersionView {
     pub name: String,
+    pub source: Option<String>,
+    pub display_name: Option<String>,
     pub game_version: String,
     pub version_type: String,
     pub is_android: bool,
@@ -84,6 +86,8 @@ pub(crate) fn to_view(root: &std::path::Path, mut meta: VersionMeta) -> VersionV
     VersionView {
         editor_supported: !compatibility::is_automatic(&dir)&&isolate::supports_editor_mode(&meta.game_version, &meta.version_type),
         name: meta.name.clone(),
+        source: None,
+        display_name: None,
         game_version: meta.game_version.clone(),
         version_type: meta.version_type.clone(),
         is_android: meta.android.is_some(),

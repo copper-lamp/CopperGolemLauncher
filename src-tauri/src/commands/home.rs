@@ -89,6 +89,16 @@ pub fn home_version_delete(kernel: State<'_, KernelContext>, name: String) -> Co
 /// 启动游戏（成功后后台确认进程并广播 `game.launched` / `game.exited`）。
 #[tauri::command]
 pub async fn home_launch(kernel: State<'_, KernelContext>, name: String, login: Option<LaunchLogin>) -> CommandResult<LaunchOutcome> {
+    #[cfg(windows)]
+    if crate::modules::home::compat_directory::is_id(&name) && matches!(&login, Some(LaunchLogin::Managed { .. })) {
+        return Err(launch_failure(KernelError::InvalidArgument("managed_session_disabled_or_unsupported".into())));
+    }
+    #[cfg(windows)]
+    if let Some(start) = crate::modules::home::HomeModule::prepare_direct_launch(kernel.inner(), &name, Vec::new()).map_err(launch_failure)? {
+        return tauri::async_runtime::spawn_blocking(start).await
+            .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
+            .map_err(launch_failure);
+    }
     let ctx=crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     if matches!(&login, Some(LaunchLogin::Managed { .. })) {

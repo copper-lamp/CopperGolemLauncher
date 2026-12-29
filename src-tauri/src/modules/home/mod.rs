@@ -19,6 +19,10 @@ use crate::services::loader_catalog;
 use crate::state::KernelContext;
 
 pub mod content;
+#[cfg(windows)]
+pub(crate) mod compat_directory;
+#[cfg(windows)]
+mod compat_launch;
 use crate::services::instance_compatibility as compatibility;
 /// 默认模式列表区：跨实例的世界与外部服务器扫描。
 pub mod dashboard;
@@ -77,6 +81,7 @@ use crate::services::instance_query::{self, to_view};
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct VersionMetaUpdate {
+    pub enable_isolation: Option<bool>,
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
     pub use_copper_account: Option<bool>,
@@ -116,6 +121,10 @@ pub fn resolve_open_dir(
 ) -> Result<std::path::PathBuf, KernelError> {
     match kind {
         OpenDirKind::Version => {
+            #[cfg(windows)]
+            if compat_directory::is_id(name) {
+                return Ok(compat_directory::resolve(kernel, name)?.path);
+            }
             let dir = meta::resolve_version_dir(&kernel.versions_root(), name)?;
             if !dir.is_dir() {
                 return Err(KernelError::InvalidArgument(format!("版本 `{name}` 不存在")));
@@ -148,10 +157,18 @@ impl HomeModule {
     }
 
     pub fn list_versions(kernel: &KernelContext) -> Vec<VersionView> {
-        instance_query::list_versions(&kernel.versions_root())
+        let versions = instance_query::list_versions(&kernel.versions_root());
+        #[cfg(windows)]
+        return versions.into_iter().chain(compat_directory::list(kernel)).collect();
+        #[cfg(not(windows))]
+        versions
     }
 
     pub fn get_version(kernel: &KernelContext, name: &str) -> Result<VersionView, KernelError> {
+        #[cfg(windows)]
+        if compat_directory::is_id(name) {
+            return Ok(compat_directory::resolve(kernel, name)?.view);
+        }
         instance_query::get_version(&kernel.versions_root(), name)
     }
 
@@ -214,12 +231,17 @@ impl HomeModule {
         name: &str,
         update: &VersionMetaUpdate,
     ) -> Result<VersionView, KernelError> {
+        #[cfg(windows)]
+        if compat_directory::is_id(name) {
+            compat_directory::resolve(kernel, name)?.save(update)?;
+            return Self::get_version(kernel, name);
+        }
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
         let mut meta = VersionMeta::read(&dir)
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
         if compatibility::is_bound(&dir) {
-            let VersionMetaUpdate { use_copper_account: Some(enabled), enable_editor_mode: None, enable_console: None,
+            let VersionMetaUpdate { use_copper_account: Some(enabled), enable_isolation: None, enable_editor_mode: None, enable_console: None,
                 notes: None, tags: None, group: None, mode: None, client_id: None, client_dll: None, launch_args: None, env_vars: None } = update
             else { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); };
             if !meta.supports_copper_account() {
@@ -351,11 +373,28 @@ impl HomeModule {
         kernel: &KernelContext,
         name: &str,
     ) -> Result<launch::LaunchOutcome, KernelError> {
+        #[cfg(windows)]
+        if let Some(start) = Self::prepare_direct_launch(kernel, name, Vec::new())? { return start(); }
         launch::launch_game(&launch::LaunchCtx::from_kernel(kernel), name, true)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepare_direct_launch(kernel: &KernelContext, name: &str, args: Vec<String>) -> Result<Option<impl FnOnce() -> Result<launch::LaunchOutcome, KernelError> + Send>, KernelError> {
+        if !compat_directory::is_id(name) { return Ok(None); }
+        launch::validate_extra_args(&args)?;
+        let mut instance = compat_directory::resolve(kernel, name)?;
+        instance.args.extend(args);
+        let ctx = launch::LaunchCtx::from_kernel(kernel);
+        Ok(Some(move || compat_launch::start(&ctx, instance)))
     }
 
     /// 该版本的游戏进程是否在运行（开始页按钮形态的依据）。
     pub fn game_running(kernel: &KernelContext, name: &str) -> Result<bool, KernelError> {
+        #[cfg(windows)]
+        if compat_directory::is_id(name) {
+            let dir = compat_directory::resolve(kernel, name)?.path;
+            return Ok(launch::is_process_running_at_path(&dir.join(launch::GAME_EXE)));
+        }
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
         let exe = launch::game_exe_path(&dir);
@@ -370,6 +409,11 @@ impl HomeModule {
 
     /// 结束该版本运行中的游戏进程，返回结束的进程数。
     pub fn kill_game(kernel: &KernelContext, name: &str) -> Result<usize, KernelError> {
+        #[cfg(windows)]
+        if compat_directory::is_id(name) {
+            let dir = compat_directory::resolve(kernel, name)?.path;
+            return launch::terminate_process_at_path(&dir.join(launch::GAME_EXE));
+        }
         let root = kernel.versions_root();
         let dir = meta::resolve_version_dir(&root, name)?;
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -506,6 +550,10 @@ impl Module for HomeModule {
                     "versions.changed",
                     serde_json::json!({ "gameDirectory": v }),
                 );
+            }
+            #[cfg(windows)]
+            if payload.get("game.compat_levi_directory").is_some() || payload.get("game.compat_bb_directory").is_some() {
+                events.publish("versions.changed", serde_json::json!({}));
             }
         });
         *self.subs.lock().unwrap() = vec![sub_a, sub_b, sub_c];

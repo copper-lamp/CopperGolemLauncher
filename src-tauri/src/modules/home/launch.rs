@@ -146,9 +146,7 @@ pub(crate) fn launch_game_request(
     ctx: &LaunchCtx, name: &str, check_running: bool, quick_play: Option<QuickPlayTarget>, extra_args: Vec<String>,
     #[cfg(all(windows, target_arch = "x86_64"))] login: Option<super::game_sessions::Login>,
 ) -> Result<LaunchOutcome, KernelError> {
-    if extra_args.len() > 64 || extra_args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0')) {
-        return Err(KernelError::InvalidArgument("Invalid one-time game arguments".into()));
-    }
+    validate_extra_args(&extra_args)?;
     let dir = resolve_launch_dir(&ctx.paths, &ctx.settings, name)?;
     let meta = VersionMeta::read(&dir)
         .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 元数据缺失")))?;
@@ -776,4 +774,11 @@ mod tests {
                 std::iter::once(path).chain(children.into_iter())
             })
     }
+}
+
+pub(super) fn validate_extra_args(args: &[String]) -> Result<(), KernelError> {
+    if args.len() > 64 || args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0')) {
+        return Err(KernelError::InvalidArgument("Invalid one-time game arguments".into()));
+    }
+    Ok(())
 }

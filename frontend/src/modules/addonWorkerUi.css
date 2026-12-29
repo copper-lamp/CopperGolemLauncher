@@ -1,4 +1,0 @@
-.worker-addon-view { display: grid; gap: var(--copper-space-3); padding: var(--copper-space-4); color: var(--copper-text); }
-.worker-addon-view :is(p, label) { margin: 0; overflow-wrap: anywhere; }
-.worker-addon-view label { display: grid; gap: var(--copper-space-2); }
-.worker-addon-view button { justify-self: start; }

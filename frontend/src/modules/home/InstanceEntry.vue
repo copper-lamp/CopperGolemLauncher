@@ -35,6 +35,7 @@ import CoSegmented from "../../components/ui/CoSegmented.vue";
 import CoSelect from "../../components/ui/CoSelect.vue";
 import CoButton from "../../components/ui/CoButton.vue";
 import InstancePackPanel from "./InstancePackPanel.vue";
+import { compatSourceLabel } from "./compatSourceLabel";
 import type { InstancePackSummary } from "../content-download/api";
 import CoSwitch from "../../components/ui/CoSwitch.vue";
 import IconEditDialog from "./IconEditDialog.vue";
@@ -100,6 +101,14 @@ const loaderCatalog = ref<LoaderVersions | null>(null);
 const selectedLoader = ref("");
 const loaderBusy = ref(false);
 const loaderLoading = ref(false);
+const loaderError = ref("");
+let loaderRefresh = 0;
+
+function loaderErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error) return error;
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string" && error.message) return error.message;
+  return t("module.home.instance.mode.loader_error_unknown");
+}
 
 const loaderInstalled = computed(() => loaderStatusView.value?.installed === true);
 const loaderInstalledVersion = computed(() => loaderStatusView.value?.version ?? "");
@@ -135,17 +144,21 @@ const loaderInstalledLabel = computed(() =>
 );
 
 async function refreshLoader() {
+  const request = ++loaderRefresh;
   const view = current.value;
   loaderStatusView.value = null;
   loaderCatalog.value = null;
   selectedLoader.value = "";
-  if (!view || view.compatibility) return;
+  loaderError.value = "";
+  loaderLoading.value = false;
+  if (!view || view.compatibility || (!view.source && view.mode !== "levi")) return;
   loaderLoading.value = true;
   try {
     const [status, versions] = await Promise.all([
       loaderStatus(view.name),
       loaderVersions(view.name),
     ]);
+    if (request !== loaderRefresh) return;
     loaderStatusView.value = status;
     loaderCatalog.value = versions;
     // 同步版本视图里的 loader 字段，避免加载器装完后「未安装」警告仍然残留。
@@ -157,11 +170,13 @@ async function refreshLoader() {
       status.version && options.includes(status.version)
         ? status.version
         : options[0] ?? "";
-  } catch {
+  } catch (error) {
+    if (request !== loaderRefresh) return;
     loaderStatusView.value = null;
     loaderCatalog.value = null;
+    loaderError.value = loaderErrorMessage(error);
   } finally {
-    loaderLoading.value = false;
+    if (request === loaderRefresh) loaderLoading.value = false;
   }
 }
 
@@ -170,11 +185,14 @@ async function submitLoader(force: boolean, version: string) {
   const view = current.value;
   if (!view || !version || loaderBusy.value) return;
   loaderBusy.value = true;
+  loaderError.value = "";
   try {
     await loaderJobSubmit(view.name, version, force);
     showToast(t("module.home.instance.mode.loader_job_submitted", { version }), "success");
   } catch (error) {
-    showToast(t("module.home.instance.mode.loader_failed", { message: String(error) }), "error");
+    const message = t("module.home.instance.mode.loader_failed", { message: loaderErrorMessage(error) });
+    if (current.value?.name === view.name) loaderError.value = message;
+    showToast(message, "error");
   } finally {
     loaderBusy.value = false;
   }
@@ -284,6 +302,7 @@ async function changeMode(value: string) {
 // ---------------------------------------------------------------- 开关
 
 async function saveToggle(update: {
+  enable_isolation?: boolean;
   enable_console?: boolean;
   enable_editor_mode?: boolean;
   use_copper_account?: boolean;
@@ -305,7 +324,7 @@ async function saveToggle(update: {
 
 async function refreshLaunchState() {
   const name = current.value?.name;
-  if (!name || current.value?.compatibility) { launchState.value = null; return; }
+  if (!name || current.value?.source || current.value?.compatibility) { launchState.value = null; return; }
   try {
     launchState.value = await homeLaunchFileState(name);
   } catch {
@@ -363,7 +382,7 @@ const actionGroups = computed<EntryActionGroup[]>(() => {
 
   const manage: EntryAction[] = [];
   // 中间那格随模式变化：原版不显示，模组模式进模组页，客户端模式进客户端页。
-  if (view.mode === "levi") {
+  if (view.source || view.mode === "levi") {
     manage.push({
       key: "mods",
       icon: Puzzle,
@@ -436,14 +455,16 @@ const actionGroups = computed<EntryActionGroup[]>(() => {
 
   return [
     { key: "manage", label: t("module.home.instance.group.manage"), items: manage },
-    { key: "maintain", label: t("module.home.instance.group.maintain"), items: maintain },
+    ...(!view.source ? [{ key: "maintain", label: t("module.home.instance.group.maintain"), items: maintain }] : []),
   ];
 });
 
 // ---------------------------------------------------------------- 生命周期
 
 /** 当前实例变化后重取启动文件状态（还原按钮的可用性依赖它）。 */
-watch(currentName, () => { void refreshLaunchState(); void refreshLoader(); }, { immediate: true });
+watch(currentName, () => void refreshLaunchState(), { immediate: true });
+watch(() => current.value && (current.value.source || current.value.mode === "levi") ? currentName.value : "",
+  () => void refreshLoader(), { immediate: true });
 
 async function deleteVersion() {
   const target = current.value;
@@ -475,6 +496,7 @@ function onUpdated(updated: VersionView) {
           <button
             type="button"
             class="entry__cover"
+            :disabled="!!current.source"
             :title="t('module.home.basic.logo_hint')"
             @click="iconDialogOpen = true"
           >
@@ -483,8 +505,9 @@ function onUpdated(updated: VersionView) {
           </button>
 
           <div class="entry__ident">
-            <h1 class="entry__name">{{ current.name }}</h1>
+            <h1 class="entry__name">{{ current.display_name ?? current.name }}</h1>
             <p class="entry__meta">
+              <span v-if="current.source">{{ compatSourceLabel(current.source) }}</span>
               <span>{{ current.game_version }}</span>
               <span v-if="createdLabel">{{ createdLabel }}</span>
               <span>{{ typeLabel }}</span>
@@ -502,7 +525,7 @@ function onUpdated(updated: VersionView) {
           <p v-if="current.compatibility.users_root">{{ compatText('usersPath') }}: {{ current.compatibility.users_root }}</p>
           <p v-if="current.compatibility.shared_content_root">{{ compatText('contentPath') }}: {{ current.compatibility.shared_content_root }}</p>
         </div>
-        <div class="entry__section">
+        <div v-if="!current.source" class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.mode.label") }}</span>
           <div class="entry__mode">
             <CoSegmented
@@ -514,42 +537,14 @@ function onUpdated(updated: VersionView) {
           </div>
           <p v-if="modeWarning" class="entry__warning">{{ modeWarning }}</p>
           <p v-else-if="modeHint" class="entry__hint">{{ modeHint }}</p>
-          <div v-if="current.mode === 'levi'" class="entry__loader">
-            <div class="entry__loader-head">
-              <span class="entry__section-label">{{ t("module.home.instance.mode.loader_label") }}</span>
-              <span class="entry__loader-version">{{ loaderInstalledLabel }}</span>
-            </div>
-            <div class="entry__loader-row">
-              <CoSelect
-                v-model="selectedLoader"
-                class="entry__loader-select"
-                :label="t('module.home.loader.version')"
-                :options="loaderOptions"
-                :placeholder="t(loaderLoading ? 'common.loading' : 'module.home.loader.no_versions')"
-                :disabled="loaderLoading || loaderBusy || !loaderOptions.length || !!current.compatibility"
-              />
-              <CoButton
-                class="entry__loader-action"
-                size="sm"
-                variant="primary"
-                :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility"
-                @click="runLoaderAction"
-              >
-                <RefreshCw v-if="loaderAction === 'reinstall'" :size="15" />
-                <Download v-else :size="15" />
-                {{ t(`module.home.instance.mode.loader_${loaderAction}`) }}
-              </CoButton>
-            </div>
-            <p v-if="loaderReason && !loaderOptions.length" class="entry__hint">{{ loaderReason }}</p>
-          </div>
         </div>
 
-        <InstancePackPanel :instance="current.name" @loaded="packState = $event" />
+        <InstancePackPanel v-if="!current.source" :instance="current.name" @loaded="packState = $event" />
 
         <div class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.options.label") }}</span>
           <ul class="entry__rows">
-            <li v-if="current.copper_account_supported" class="entry__row">
+            <li v-if="!current.source && current.copper_account_supported" class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.use_copper_account") }}</span>
               <CoSwitch
                 :model-value="current.use_copper_account"
@@ -561,7 +556,12 @@ function onUpdated(updated: VersionView) {
             </li>
             <li class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.isolation") }}</span>
-              <CoSwitch :model-value="true" disabled />
+              <CoSwitch
+                :model-value="current.source ? current.enable_isolation : true"
+                :label="t('module.home.meta.isolation')"
+                :disabled="!current.source || saving"
+                @update:model-value="(value: boolean) => void saveToggle({ enable_isolation: value })"
+              />
             </li>
             <li class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.console") }}</span>
@@ -583,6 +583,35 @@ function onUpdated(updated: VersionView) {
               />
             </li>
           </ul>
+        </div>
+        <div v-if="current.source || current.mode === 'levi'" class="entry__loader">
+          <div class="entry__loader-head">
+            <span class="entry__section-label">{{ t("module.home.instance.mode.loader_label") }}</span>
+            <span class="entry__loader-version">{{ loaderInstalledLabel }}</span>
+          </div>
+          <div class="entry__loader-row">
+            <CoSelect
+              v-model="selectedLoader"
+              class="entry__loader-select"
+              :label="t('module.home.loader.version')"
+              :options="loaderOptions"
+              :placeholder="t(loaderLoading ? 'common.loading' : 'module.home.loader.no_versions')"
+              :disabled="loaderLoading || loaderBusy || !loaderOptions.length || !!current.compatibility"
+            />
+            <CoButton
+              class="entry__loader-action"
+              size="sm"
+              variant="primary"
+              :disabled="loaderLoading || loaderBusy || !selectedLoader || !!current.compatibility"
+              @click="runLoaderAction"
+            >
+              <RefreshCw v-if="loaderAction === 'reinstall'" :size="15" />
+              <Download v-else :size="15" />
+              {{ t(`module.home.instance.mode.loader_${loaderAction}`) }}
+            </CoButton>
+          </div>
+          <p v-if="loaderReason && !loaderOptions.length" class="entry__hint">{{ loaderReason }}</p>
+          <p v-if="loaderError" class="entry__warning">{{ loaderError }}</p>
         </div>
       </section>
 

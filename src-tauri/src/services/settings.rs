@@ -196,6 +196,10 @@ pub fn defaults() -> HashMap<String, Value> {
     m.insert("theme.accent".into(), Value::String("#c97b3d".into()));
     // 游戏目录（版本根；空 = 使用默认 %APPDATA%/.../versions）
     m.insert("game.directory".into(), Value::String(String::new()));
+    #[cfg(windows)]
+    for key in ["game.compat_levi_directory", "game.compat_bb_directory"] {
+        m.insert(key.into(), Value::String(String::new()));
+    }
     // LLM 模型表（非敏感项）由 `services::llm` 以单键 `llm.models`（JSON 数组）自持，
     // 缺失即空表，故不在此设默认。API Key 不走设置——密钥环存储见 `services::llm`
     // （settings_all 会整表下发前端）。内核不预设任何 base URL。

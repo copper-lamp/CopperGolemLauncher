@@ -21,7 +21,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: string;
     /** 选项：`icon` 为实例封面的 data URL，缺失时用占位图标。 */
-    options: Array<{ value: string; label: string; icon?: string | null; runningLabel?: string }>;
+    options: Array<{ value: string; label: string; icon?: string | null; runningLabel?: string; sourceBadge?: string }>;
     /** 占位图标（实例用 Gamepad2，客户端用 PlugZap）。 */
     icon?: Component;
     variant?: "pill" | "block";
@@ -136,6 +136,7 @@ async function onControlKeydown(event: KeyboardEvent) {
       <span class="instance-select__label" :title="current?.label ?? placeholder">
         {{ current?.label ?? placeholder }}
       </span>
+      <span v-if="current?.sourceBadge" class="instance-select__source">{{ current.sourceBadge }}</span>
       <ChevronDown :size="16" :stroke-width="2" class="instance-select__chevron" />
     </button>
 
@@ -158,6 +159,7 @@ async function onControlKeydown(event: KeyboardEvent) {
             <component :is="selectIcon" v-else :size="20" :stroke-width="1.6" />
           </span>
           <span class="instance-select__option-label" :title="option.label">{{ option.label }}</span>
+          <span v-if="option.sourceBadge" class="instance-select__source">{{ option.sourceBadge }}</span>
           <span v-if="option.runningLabel" class="instance-select__running" role="img"
             :aria-label="option.runningLabel" :title="option.runningLabel" />
         </button>
@@ -174,6 +176,10 @@ async function onControlKeydown(event: KeyboardEvent) {
 .instance-select {
   position: relative;
   min-width: 0;
+}
+
+.instance-select--open {
+  z-index: 1;
 }
 
 /* 触发条：无描边，靠底色阶差与页面分离。 */
@@ -275,9 +281,7 @@ async function onControlKeydown(event: KeyboardEvent) {
   gap: 2px;
   padding: 6px;
   border-radius: var(--copper-radius-lg);
-  background: var(--copper-material-popover);
-  -webkit-backdrop-filter: var(--copper-material-popover-filter);
-  backdrop-filter: var(--copper-material-popover-filter);
+  background: var(--copper-material-popover-solid);
   box-shadow: var(--copper-shadow);
 }
 
@@ -312,6 +316,14 @@ async function onControlKeydown(event: KeyboardEvent) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.instance-select__source {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--copper-radius-sm);
+  background: color-mix(in srgb, var(--copper-accent) 12%, transparent);
+  font-size: 11px;
 }
 
 .instance-select--disabled {

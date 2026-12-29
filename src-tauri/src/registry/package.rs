@@ -66,7 +66,9 @@ struct PackageEntry {
 pub(crate) fn inspect_manifest(archive: &Path) -> Result<ModuleManifest, KernelError> {
     let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))
         .map_err(|e| KernelError::Module(format!("模块包不是合法的 zip 容器: {e}")))?;
-    read_root_manifest(&mut zip)
+    let manifest = read_root_manifest(&mut zip)?;
+    super::modules::validate_host_schema(&manifest)?;
+    Ok(manifest)
 }
 
 fn read_root_manifest(zip: &mut zip::ZipArchive<impl Read + Seek>) -> Result<ModuleManifest, KernelError> {
@@ -80,13 +82,15 @@ fn read_root_manifest(zip: &mut zip::ZipArchive<impl Read + Seek>) -> Result<Mod
     if raw.len() as u64 != entry.size() {
         return Err(KernelError::Module("模块包根清单实际大小与声明不一致".into()));
     }
-    let manifest = ModuleManifest::parse_and_validate(&raw)?;
-    super::modules::validate_host_schema(&manifest)?;
-    Ok(manifest)
+    ModuleManifest::parse_and_validate(&raw)
 }
 
 /// 把 .cglm 解包到调用方提供的空暂存目录。失败时不留下解包内容。
 pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPackage, KernelError> {
+    extract_archive(archive_path, dest, super::modules::validate_host_schema)
+}
+
+fn extract_archive(archive_path: &Path, dest: &Path, admit: impl FnOnce(&ModuleManifest) -> Result<(), KernelError>) -> Result<ExtractedPackage, KernelError> {
     let file = File::open(archive_path).map_err(|e| {
         KernelError::Module(format!("打开模块包失败 {}: {e}", archive_path.display()))
     })?;
@@ -101,6 +105,7 @@ pub fn extract_package(archive_path: &Path, dest: &Path) -> Result<ExtractedPack
 
     let manifest = read_root_manifest(&mut zip)?;
 
+    admit(&manifest)?;
     let entries = inspect_entries(&mut zip, &manifest)?;
     match fs::symlink_metadata(dest) {
         Ok(meta) if meta.is_dir() && !is_link(&meta) && fs::read_dir(dest)?.next().is_none() => {}
@@ -1084,35 +1089,72 @@ mod tests {
 
     #[test]
     fn extracts_valid_package_and_reads_manifest() {
+        let manifest = in_window_manifest(3);
+        let entry = b"export function initialize() {}";
+        let style = b".demo { color: var(--copper-text-primary); }";
+        let sums = format!("{}  module.json\n{}  frontend/register.js\n{}  frontend/demo.css\n",
+            hex_digest(&manifest), hex_digest(entry), hex_digest(style));
         let pkg = build_package(
             "ok",
             &[
-                ("module.json", MANIFEST.as_bytes()),
-                ("backend/copper_module_demo.so", b"dylib"),
-                ("frontend/register.js", b"js"),
+                (MANIFEST_FILE, &manifest),
+                ("frontend/register.js", entry),
+                ("frontend/demo.css", style),
+                (CHECKSUM_FILE, sums.as_bytes()),
             ],
         );
         let dest = temp_dest("ok");
         let out = extract_package(&pkg, &dest).unwrap();
         assert_eq!(out.manifest.id, "copper-lamp.demo-tools");
-        assert!(dest.join("backend/copper_module_demo.so").is_file());
-        assert!(dest.join("frontend/register.js").is_file());
+        assert_eq!(fs::read(dest.join("frontend/register.js")).unwrap(), entry);
+        assert_eq!(fs::read(dest.join("frontend/demo.css")).unwrap(), style);
 
         let _ = std::fs::remove_dir_all(pkg.parent().unwrap());
         let _ = std::fs::remove_dir_all(&dest);
     }
 
-    fn schema_three_manifest() -> Vec<u8> {
+    fn in_window_manifest(sdk: u32) -> Vec<u8> {
         let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
-        manifest["schema_version"] = "3".into();
-        manifest["frontend"]["sdk_version"] = 1.into();
+        manifest["schema_version"] = "5".into();
+        manifest["api_version"] = 2.into();
+        manifest["frontend"]["sdk_version"] = sdk.into();
+        manifest["platforms"] = serde_json::json!(["windows-x86_64", "android-arm64", "windows-aarch64"]);
+        manifest["contributions"] = serde_json::json!({"routes": [{
+            "id": "main", "path": "/modules/copper-lamp.demo-tools", "title_key": "title"
+        }]});
         manifest.as_object_mut().unwrap().remove("backend");
         serde_json::to_vec(&manifest).unwrap()
     }
 
     #[test]
+    fn retired_worker_manifest_is_readable_but_not_admitted() {
+        let raw = in_window_manifest(2);
+        assert_eq!(ModuleManifest::parse_and_validate(&raw).unwrap().frontend.sdk_version, Some(2));
+        let pkg = build_package("retired-worker", &[(MANIFEST_FILE, &raw)]);
+        let dest = temp_dest("retired-worker");
+        for error in [inspect_manifest(&pkg).unwrap_err(), extract_package(&pkg, &dest).unwrap_err()] {
+            assert!(matches!(error, KernelError::Coded { domain: "module", code: "android_legacy_schema", .. }));
+        }
+        assert!(!dest.exists());
+        fs::remove_dir_all(pkg.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires COPPER_CGLM_SMOKE_PACKAGE pointing to a built Copper Wire CGLM"]
+    fn copper_wire_artifact_passes_kernel_package_validation() {
+        let archive = PathBuf::from(std::env::var_os("COPPER_CGLM_SMOKE_PACKAGE").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let out = extract_package(&archive, root.path()).unwrap();
+        assert_eq!(out.manifest.id, "community.vnt-lan");
+        assert_eq!(out.manifest.frontend.sdk_version, Some(3));
+        assert!(out.manifest.native_backend().is_some());
+        assert!(out.dir.join("frontend/in-window.js").is_file());
+        assert!(out.dir.join("frontend/assets/copper-wire.css").is_file());
+    }
+
+    #[test]
     fn module_preview_needs_only_manifest_but_install_checks_payload() {
-        let raw = schema_three_manifest();
+        let raw = in_window_manifest(3);
         let archive = build_package("manifest-preview", &[(MANIFEST_FILE, &raw)]);
         let dest = temp_dest("manifest-preview");
         assert!(inspect_manifest(&archive).is_ok());
@@ -1123,7 +1165,7 @@ mod tests {
 
     #[test]
     fn frontend_package_requires_a_complete_checksum_manifest_and_entry() {
-        let manifest = schema_three_manifest();
+        let manifest = in_window_manifest(3);
         let entry = b"export {};";
         let manifest_sum = format!("{}  module.json\n", hex_digest(&manifest));
         let all_sums = format!("{manifest_sum}{}  frontend/register.js\n", hex_digest(entry));
@@ -1174,6 +1216,16 @@ mod tests {
     const NATIVE_EXE: &str = "backend/native-demo.exe";
     const FRONTEND: &str = "frontend/register.js";
 
+    // Keep testing legacy payload validators independently of platform admission.
+    fn extract_legacy_fixture(archive: &Path, dest: &Path) -> Result<ExtractedPackage, KernelError> {
+        extract_archive(archive, dest, |manifest| {
+            assert!(manifest.is_v4());
+            #[cfg(any(windows, target_os = "android"))]
+            assert!(super::super::modules::validate_host_schema(manifest).is_err());
+            Ok(())
+        })
+    }
+
     fn sums(files: &[(&str, &[u8])]) -> String {
         files.iter().map(|(name, data)| format!("{}  {name}\n", hex_digest(data))).collect()
     }
@@ -1192,7 +1244,7 @@ mod tests {
         let image = pe_headers();
         let archive = native_archive_with_extras("native-valid", &image, &[("LICENSE", b"MIT")]);
         let dest = temp_dest("native-valid");
-        let extracted = extract_package(&archive, &dest).unwrap();
+        let extracted = extract_legacy_fixture(&archive, &dest).unwrap();
         let expected = hex_digest(&image);
         let pin = expected.as_str();
         let is_host = cfg!(all(windows, target_arch = "x86_64"));
@@ -1345,7 +1397,7 @@ mod tests {
             files.push((CHECKSUM_FILE, checksums.as_bytes()));
             let archive = build_package(tag, &files);
             let dest = temp_dest(tag);
-            let result = extract_package(&archive, &dest);
+            let result = extract_legacy_fixture(&archive, &dest);
             if valid {
                 let extracted = result.unwrap_or_else(|error| panic!("{tag}: {}", error.friendly()));
                 let is_android = cfg!(all(target_os = "android", target_arch = "aarch64"));
@@ -1413,7 +1465,7 @@ mod tests {
             files.push((CHECKSUM_FILE, checksums.as_bytes()));
             let archive = build_package(tag, &files);
             let dest = temp_dest(tag);
-            let result = extract_package(&archive, &dest);
+            let result = extract_legacy_fixture(&archive, &dest);
             if valid {
                 let expected = Platform::current().and_then(|platform| match platform {
                     Platform::WindowsX86_64 => Some(hex_digest(&x64)),
@@ -1451,7 +1503,7 @@ mod tests {
             }
             let archive = build_package(tag, &files);
             let dest = temp_dest(tag);
-            let result = extract_package(&archive, &dest);
+            let result = extract_legacy_fixture(&archive, &dest);
             if checksummed && !extra_backend {
                 assert!(result.unwrap().native_executable_sha256.is_none());
             } else {
@@ -1484,7 +1536,7 @@ mod tests {
             }
             let archive = build_package(tag, &contents);
             let dest = temp_dest(tag);
-            assert!(extract_package(&archive, &dest).is_err(), "{tag}");
+            assert!(extract_legacy_fixture(&archive, &dest).is_err(), "{tag}");
             assert!(!dest.exists(), "rejected staging directory still present: {tag}");
             let _ = fs::remove_dir_all(archive.parent().unwrap());
         }
@@ -1496,7 +1548,7 @@ mod tests {
         for path in ["frontend/Register.js", "Frontend/nested.js", "backend/native-demo.exe/child", "backend/./other", "assets/CON.txt", "assets/report."] {
             let archive = native_archive_with_extras("native-path", &image, &[(path, b"data")]);
             let dest = temp_dest("native-path");
-            assert!(extract_package(&archive, &dest).is_err(), "{path}");
+            assert!(extract_legacy_fixture(&archive, &dest).is_err(), "{path}");
             assert!(!dest.exists());
             let _ = fs::remove_dir_all(archive.parent().unwrap());
         }
@@ -1513,7 +1565,7 @@ mod tests {
         for exe in [b"not an executable".as_slice(), &image[..100], &dll, &arm, &x86, &pe32, &broken] {
             let archive = native_archive_with_extras("native-pe", exe, &[]);
             let dest = temp_dest("native-pe");
-            assert!(extract_package(&archive, &dest).unwrap_err().friendly().contains("PE32+"));
+            assert!(extract_legacy_fixture(&archive, &dest).unwrap_err().friendly().contains("PE32+"));
             assert!(!dest.exists());
             let _ = fs::remove_dir_all(archive.parent().unwrap());
         }
@@ -1525,7 +1577,7 @@ mod tests {
         let overlong = format!("resource/{}.txt", "a".repeat(240));
         let archive = native_archive_with_extras("native-long", &image, &[(overlong.as_str(), b"text")]);
         let dest = temp_dest("native-long");
-        assert!(extract_package(&archive, &dest).is_err());
+        assert!(extract_legacy_fixture(&archive, &dest).is_err());
         assert!(!dest.exists());
         let _ = fs::remove_dir_all(archive.parent().unwrap());
 
@@ -1535,7 +1587,7 @@ mod tests {
         zip.add_symlink("backend/link.exe", "other.exe", zip::write::SimpleFileOptions::default()).unwrap();
         drop(zip.finish().unwrap());
         let dest = temp_dest("native-link");
-        assert!(extract_package(&archive, &dest).unwrap_err().friendly().contains("链接"));
+        assert!(extract_legacy_fixture(&archive, &dest).unwrap_err().friendly().contains("链接"));
         assert!(!dest.exists());
         let _ = fs::remove_dir_all(archive.parent().unwrap());
     }

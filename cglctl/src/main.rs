@@ -15,6 +15,8 @@ Commands:
   game status --instance ID
   request get UUID
 
+On Windows, instance list includes configured LeviLauncher and BedrockBoot instances.
+Use the listed ID to launch or query status. Compatibility launch uses game login only.
 Options may appear before or after commands. Use --arg=VALUE for values starting with '-'.";
 
 type Failure = (u8, &'static str, String, Option<uuid::Uuid>);

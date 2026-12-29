@@ -84,11 +84,13 @@ pub fn list_frontends(kernel: &KernelContext) -> Vec<AddonFrontendView> {
         if !is_valid_module_id(id) {
             continue;
         }
-        if let Some((manifest, install_id)) = super::native_install::v5_frontend_manifest(kernel, id) {
+        if let Some((manifest, install_id, styles)) = super::native_install::v5_frontend_assets(kernel, id) {
+            let prefix = format!("{URL_PREFIX}/v5/{id}/{install_id}/");
             out.push(AddonFrontendView {
                 id: id.to_owned(), namespace: manifest.i18n_namespace.clone(), display_name: manifest.display_name.clone(),
-                entry_url: format!("{URL_PREFIX}/v5/{id}/{install_id}/{}", manifest.frontend.register),
-                style_urls: Vec::new(), frontend_events: Vec::new(), extensions: Vec::new(),
+                entry_url: format!("{prefix}{}", manifest.frontend.register),
+                style_urls: styles.into_iter().map(|path| format!("{prefix}{path}")).collect(),
+                frontend_events: Vec::new(), extensions: Vec::new(),
                 sdk_version: manifest.frontend.sdk_version, native_backend: Some(manifest.is_native()),
                 install_id: Some(install_id), contributions: Some(manifest.contributions),
             });
@@ -267,8 +269,7 @@ fn asset_response(
         .header("X-Content-Type-Options", "nosniff");
     // Native packages can reuse resource URLs, including relative imports.
     // A miss during a slot transition must not hide a later successful load.
-    // V5 HTML is fetched as data and opened only inside the shell-created sandbox.
-    // Never render an asset as a privileged standalone document.
+    // A package asset must not become a privileged standalone document.
     if no_store && matches!(content_type, "text/html" | "image/svg+xml") {
         response = response.header("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'");
     }

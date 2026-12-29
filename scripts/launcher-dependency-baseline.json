@@ -1,4 +1,6 @@
 {
+  "src-tauri/src/modules/content_download/install_target.rs -> home": 3,
+  "src-tauri/src/modules/loader/mod.rs -> home": 5,
   "src-tauri/src/registry/download_host.rs -> content_download": 1,
   "src-tauri/src/registry/download_host.rs -> game_download": 1,
   "src-tauri/src/registry/instance_source.rs -> game_download": 1,

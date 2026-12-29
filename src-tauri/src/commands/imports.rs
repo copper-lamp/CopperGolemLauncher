@@ -861,7 +861,7 @@ fn commit_existing(app: &tauri::AppHandle, kernel: &KernelContext, ticket: Strin
                 ).map_err(|error| map_install_error(error, "shader"))?;
                 return Ok(());
             }
-            let roots = crate::services::instance_access::content_roots_for_write(&kernel.versions_root(), &instance)
+            let roots = crate::modules::home::content::content_roots(kernel, &instance, true)
                 .map_err(|_| CommandError::import_failure("instance_not_found", "目标实例不存在或不可写入。"))?;
             if item.preview.kind == "llomd" {
                 return Err(CommandError::import_failure("wrong_page", "该文件应在安卓端的原生模块或模组页导入。"));

@@ -4,11 +4,13 @@
 // 这里只做两件事：勾选要清理的分类、确认后交给后端删除。所有分类都可清理，
 // 不能清理的东西（游戏本体、存档）根本不会出现在这里。
 
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Check, Trash2 } from "@lucide/vue";
 
 import CoButton from "../../components/ui/CoButton.vue";
+import StorageUsageCard from "../../components/ui/StorageUsageCard.vue";
+import { usePlatform } from "../../composables/usePlatform";
 import { useI18n } from "../../i18n";
 import { formatBytes } from "../../api/download";
 import { useStorageScan } from "../../composables/useStorageScan";
@@ -19,6 +21,10 @@ import { STORAGE_GROUPS } from "../../services/storage-categories";
 const { t } = useI18n();
 const router = useRouter();
 const scan = useStorageScan();
+const { isWindows } = usePlatform();
+onMounted(() => {
+  if (isWindows.value) void scan.init();
+});
 
 const selected = ref<string[]>([]);
 const confirmOpen = ref(false);
@@ -113,6 +119,8 @@ function goBack() {
       </div>
       <CoButton variant="ghost" size="sm" @click="goBack"><span>{{ t("settings.storage.cleanup.back") }}</span></CoButton>
     </header>
+
+    <StorageUsageCard v-if="isWindows" data-settings-anchor="storage-usage" tabindex="-1" :aria-label="t('settings.storage.usage.title')" />
 
     <section class="cleanup__list">
       <p v-if="scanning" class="cleanup__notice" role="status">{{ t("settings.storage.cleanup.scanning") }}</p>

@@ -93,6 +93,7 @@ pub const API_VERSION_V2: u32 = 2;
 pub const SUPPORTED_API_VERSIONS: &[u32] = &[API_VERSION_V1, API_VERSION_V2];
 pub const FRONTEND_SDK_VERSION_V1: u32 = 1;
 pub const FRONTEND_SDK_VERSION_V2: u32 = 2;
+pub const FRONTEND_SDK_VERSION_IN_WINDOW: u32 = 3;
 pub const WASM_EXTENSION_IPC_VERSION: u32 = 2;
 pub const WASM_EXTENSION_ABI: u32 = 1;
 /// Extension points an installed frontend SDK module may claim.
@@ -846,6 +847,11 @@ impl ModuleManifest {
         }
         if self.is_v5() {
             self.contributions.validate(&self.id)?;
+            if self.frontend.sdk_version == Some(FRONTEND_SDK_VERSION_IN_WINDOW)
+                && (self.contributions.ui_contract.is_some() || (self.contributions.routes.is_empty() && self.contributions.widgets.is_empty()))
+            {
+                return Err(KernelError::Module("同窗 SDK 只接受普通路由和首页组件声明，且至少声明一项".into()));
+            }
             if !self.contributions.hooks.is_empty() && !self.worker_capabilities.iter().any(|c| c == "events.observe") && !self.native_backend().is_some_and(|b| b.capabilities.iter().any(|cap| cap == "events.observe")) {
                 return Err(KernelError::Module("游戏生命周期钩子需要 events.observe".into()));
             }
@@ -872,7 +878,9 @@ impl ModuleManifest {
             if self.backend.is_some() {
                 return Err(KernelError::Module(format!("schema_version {} 不能声明 DLL backend", self.schema_version)));
             }
-            if self.frontend.sdk_version != Some(sdk) {
+            if self.frontend.sdk_version != Some(sdk)
+                && !(self.is_v5() && self.frontend.sdk_version == Some(FRONTEND_SDK_VERSION_IN_WINDOW))
+            {
                 return Err(KernelError::Module(format!("schema_version {} 的 frontend.sdk_version 必须为 {sdk}", self.schema_version)));
             }
             if self.frontend.dist.trim().is_empty() {

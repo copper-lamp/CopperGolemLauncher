@@ -38,7 +38,8 @@ pub(crate) struct NativeInstallReceipt {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NativeInstallView {
     pub(crate) approved: bool,
-    pub(crate) worker: bool,
+    pub(crate) v5: bool,
+    pub(crate) frontend_sdk: Option<u32>,
     pub(crate) digest: String,
     pub(crate) approval_id: String,
     pub(crate) version: String,
@@ -512,7 +513,7 @@ pub(crate) fn install_view(kernel: &KernelContext, id: &str) -> Option<NativeIns
     if active.id != id { return None; }
     let manifest = validate_raw(&paths.target, &active).ok()?;
     Some(NativeInstallView {
-        approved: active.enabled, worker: manifest.is_v5(),
+        approved: active.enabled, v5: manifest.is_v5(), frontend_sdk: manifest.frontend.sdk_version,
         digest: active.digest, approval_id: active.approval_id, version: active.version,
         source: match active.source { Source::Local => "local".into(), Source::Registry { repository } => repository },
         capabilities: active.capabilities,
@@ -540,14 +541,24 @@ pub(crate) fn is_current_approved(kernel: &KernelContext, id: &str) -> Result<bo
 }
 
 pub(crate) fn v5_frontend_manifest(kernel: &KernelContext, id: &str) -> Option<(ModuleManifest, String)> {
+    let (manifest, install, _) = v5_frontend_assets(kernel, id)?;
+    Some((manifest, install))
+}
+
+pub(crate) fn v5_frontend_assets(kernel: &KernelContext, id: &str) -> Option<(ModuleManifest, String, Vec<String>)> {
     let _guard = JOURNAL.lock();
     if !kernel.settings().get_or(&enabled_key(id), false) { return None; }
     let paths = Paths::new(kernel, id, false).ok()??;
     let (dir, slot) = approved_v5_slot(&paths, paths.read().ok()??, id, None)?;
     if !ensure_plain_dir(&dir, false).ok()? { return None; }
     let manifest = validate_raw(&dir, &slot).ok()?;
-    (manifest.is_v5() && manifest.supports_current_platform() && manifest.accepts_launcher(env!("CARGO_PKG_VERSION")))
-        .then_some((manifest, slot.approval_id))
+    if !manifest.is_v5() || !matches!(&slot.source, Source::Local) || !manifest.supports_current_platform()
+        || !manifest.accepts_launcher(env!("CARGO_PKG_VERSION")) || super::modules::validate_host_schema(&manifest).is_err()
+    { return None; }
+    let mut styles: Vec<_> = slot.files.keys().filter_map(|path| path.strip_prefix("frontend/"))
+        .filter(|path| path.ends_with(".css")).map(str::to_owned).collect();
+    styles.sort();
+    Some((manifest, slot.approval_id, styles))
 }
 
 /// Resolve only the selected, approved slot. A newly installed but unapproved
@@ -567,7 +578,7 @@ pub(crate) fn prepare_worker_slot(kernel: &KernelContext, id: &str, approval: &s
         return Err(failure("Worker capabilities were not included in the approved receipt; reinstall required"));
     }
     manifest.validate_frontend_files(&dir)?;
-    if !manifest.is_v5() { return Err(failure("not a Worker installation")); }
+    if !manifest.is_v5() || !matches!(&slot.source, Source::Local) { return Err(failure("not a local in-window installation")); }
     super::modules::validate_host_schema(&manifest)?;
     let executable_sha256 = manifest.native_backend().map(|b| {
         let path = b.entrypoint().ok_or_else(|| failure("missing WASM entrypoint"))?;
@@ -590,9 +601,14 @@ pub(crate) fn resolve_frontend_generation(kernel: &KernelContext, id: &str, appr
 
 fn read_frontend_slot(dir: &Path, slot: &Slot, relative: &Path) -> Result<Vec<u8>, KernelError> {
     use std::path::Component;
-    if !ensure_plain_dir(dir, false)? || !validate_raw(dir, slot)?.is_v5() {
-        return Err(failure("not a v5 module slot"));
+    if !ensure_plain_dir(dir, false)? || !matches!(&slot.source, Source::Local) {
+        return Err(failure("not a local in-window installation"));
     }
+    let manifest = validate_raw(dir, slot)?;
+    if !manifest.is_v5() || !manifest.supports_current_platform() || !manifest.accepts_launcher(env!("CARGO_PKG_VERSION")) {
+        return Err(failure("incompatible in-window installation"));
+    }
+    super::modules::validate_host_schema(&manifest)?;
     let mut path = dir.join("frontend");
     if !ensure_plain_dir(&path, false)? { return Err(failure("missing frontend directory")); }
     let mut receipt_path = String::from("frontend");
@@ -689,6 +705,11 @@ pub(crate) fn set_enabled(kernel: &KernelContext, id: &str, enabled: bool, diges
 /// Stage and publish a verified native package, retaining the previous version
 /// until the supervisor confirms a successful activation of this exact digest.
 pub(crate) fn install(kernel: &KernelContext, staging: &Path, manifest: &ModuleManifest, digest: String, executable_pin: Option<&str>, source: Source, retire: Option<&dyn Fn(&str) -> Result<(), KernelError>>) -> Result<(), KernelError> {
+    if manifest.frontend.sdk_version == Some(super::manifest::FRONTEND_SDK_VERSION_IN_WINDOW)
+        && !matches!(&source, Source::Local)
+    {
+        return Err(failure("同窗扩展只能通过本地导入安装"));
+    }
     let guard = JOURNAL.lock();
     let id = &manifest.id;
     super::modules::validate_host_schema(manifest)?;
@@ -832,18 +853,22 @@ mod tests {
         (manifest, slot)
     }
 
-    fn stage_frontend(root: &Path, payload: &[u8]) -> Slot {
+    fn stage_frontend(root: &Path, payload: &[u8], sdk: u32) -> Slot {
         let schema: serde_json::Value = serde_json::from_str(include_str!("../../../schemas/cglm-manifest-v4.schema.json")).unwrap();
         let mut example = schema["examples"][1].clone();
         example["schema_version"] = serde_json::json!("5");
-        example["platforms"] = serde_json::json!(["android-arm64"]);
+        example["platforms"] = serde_json::json!(["android-arm64", "windows-x86_64", "windows-aarch64"]);
         example["api_version"] = serde_json::json!(2);
-        example["frontend"]["sdk_version"] = serde_json::json!(2);
+        example["frontend"]["sdk_version"] = serde_json::json!(sdk);
+        let id = example["id"].as_str().unwrap();
+        example["contributions"] = serde_json::json!({"routes": [{
+            "id": "main", "path": format!("/modules/{id}"), "title_key": "title"
+        }]});
         let raw = serde_json::to_vec(&example).unwrap();
         let manifest = ModuleManifest::parse_and_validate(&raw).unwrap();
         let frontend_path = format!("frontend/{}", manifest.frontend.register);
         let mut sums = String::new();
-        for (file, bytes) in [(package::MANIFEST_FILE, raw.as_slice()), (frontend_path.as_str(), payload)] {
+        for (file, bytes) in [(package::MANIFEST_FILE, raw.as_slice()), (frontend_path.as_str(), payload), ("frontend/demo.css", payload)] {
             let path = root.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
@@ -853,13 +878,14 @@ mod tests {
         pin_staging_payload(root, &manifest, hash_bytes(payload), None, Source::Local).unwrap()
     }
 
+    #[cfg(any(windows, target_os = "android"))]
     #[test]
     fn android_v5_frontend_receipt_preserves_approved_generation() {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths { target: root.path().join("target"), host: root.path().join("host") };
-        let mut old = stage_frontend(&paths.previous(), b"previous");
+        let mut old = stage_frontend(&paths.previous(), b"previous", 3);
         old.enabled = true;
-        let mut active = stage_frontend(&paths.target, b"candidate");
+        let mut active = stage_frontend(&paths.target, b"candidate", 3);
         let previous = Previous { native: Some(old.clone()), manifest_sha256: old.files[package::MANIFEST_FILE].clone(), enabled: true };
         let state = || State::Ready { active: active.clone(), previous: Some(previous.clone()) };
         let (previous_dir, previous_slot) = approved_v5_slot(&paths, state(), &old.id, None).unwrap();
@@ -867,6 +893,7 @@ mod tests {
         assert!(approved_v5_slot(&paths, state(), &old.id, Some(&active.approval_id)).is_none());
         let entry = validate_raw(&previous_dir, &previous_slot).unwrap().frontend.register;
         assert_eq!(read_frontend_slot(&previous_dir, &previous_slot, Path::new(&entry)).unwrap(), b"previous");
+        assert_eq!(read_frontend_slot(&previous_dir, &previous_slot, Path::new("demo.css")).unwrap(), b"previous");
         assert!(read_frontend_slot(&previous_dir, &previous_slot, Path::new("../module.json")).is_err());
         fs::write(previous_dir.join("frontend").join(entry), b"modified").unwrap();
         assert!(read_frontend_slot(&previous_dir, &previous_slot, Path::new("register.js")).is_err());
@@ -874,6 +901,28 @@ mod tests {
         let active_id = active.approval_id.clone();
         let new_state = State::Ready { active, previous: Some(previous) };
         assert_eq!(approved_v5_slot(&paths, new_state, &old.id, None).unwrap().1.approval_id, active_id);
+    }
+
+    #[test]
+    fn retired_worker_receipt_is_readable_and_removable_but_cannot_serve_assets() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths { target: root.path().join("target"), host: root.path().join("host") };
+        fs::create_dir(&paths.host).unwrap();
+        let user_data = root.path().join("module-data");
+        fs::write(&user_data, b"keep me").unwrap();
+        let mut active = stage_frontend(&paths.target, b"legacy", 2);
+        active.enabled = true;
+        paths.write(&State::Ready { active: active.clone(), previous: None }).unwrap();
+        let (dir, slot) = approved_v5_slot(&paths, paths.read().unwrap().unwrap(), &active.id, None).unwrap();
+        let manifest = validate_raw(&dir, &slot).unwrap();
+        assert_eq!(manifest.frontend.sdk_version, Some(2));
+        assert!(read_frontend_slot(&dir, &slot, Path::new(&manifest.frontend.register)).is_err());
+        assert!(read_frontend_slot(&dir, &slot, Path::new("demo.css")).is_err());
+        paths.write(&State::Removing).unwrap();
+        finish_remove(&paths).unwrap();
+        assert!(!paths.target.exists());
+        assert!(paths.read().unwrap().is_none());
+        assert_eq!(fs::read(user_data).unwrap(), b"keep me");
     }
 
     #[test]

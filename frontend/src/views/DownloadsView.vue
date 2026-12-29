@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <CoPage :width="isMobile ? 'default' : 'full'">
+  <CoPage class="downloads-page" :width="isMobile ? 'default' : 'full'">
     <header class="downloads__toolbar">
       <label class="downloads__concurrency" :title="t('download.concurrency_hint')">
         <span class="downloads__concurrency-label">{{ t("download.concurrency") }}</span>
@@ -836,6 +836,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@media (forced-colors: none) {
+  :global(html[data-theme="dark"][data-wallpaper-material="active"] .downloads-page) {
+    text-shadow: 0 1px 2px rgb(0 0 0 / 85%), 0 1px 6px rgb(0 0 0 / 60%);
+  }
+  .downloads-page :is(button, input, select) { text-shadow: inherit; }
+}
 
 .downloads__toolbar {
   display: flex;

@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { WorkerSdkError, type WorkerJson } from "./addonWorkerProtocol";
-import type { WorkerBackend, WorkerDescriptor } from "./addonWorkerHost";
+import { AddonSdkError, type AddonJson } from "./addonJson";
+import type { AddonBackend, InWindowDescriptor } from "./inWindowHost";
+import { checkAddonAbort } from "./addonAbort";
 
-function nativeError(error: unknown): WorkerSdkError {
-  if (error instanceof WorkerSdkError) return error;
+function nativeError(error: unknown): AddonSdkError {
+  if (error instanceof AddonSdkError) return error;
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-  return new WorkerSdkError(typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "transport_failed");
+  return new AddonSdkError(typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "transport_failed");
 }
 
 function requestUuid(): string {
@@ -18,21 +19,21 @@ function requestUuid(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-/** The token remains in the trusted launcher realm, never in the addon Worker. */
-export async function prepareWorkerBackend(descriptor: WorkerDescriptor, signal: AbortSignal): Promise<WorkerBackend> {
-  signal.throwIfAborted();
+/** The host retains the kernel generation token and forwards declared calls. */
+export async function prepareAddonBackend(descriptor: InWindowDescriptor, signal: AbortSignal): Promise<AddonBackend> {
+  checkAddonAbort(signal);
   let generation: string | undefined;
   const stopped = new AbortController();
   const earlyStops = new Set<string>();
   const unlisten = await listen<{ generation: string }>("module-v5-stopped", ({ payload }) => {
     if (!generation) { if (earlyStops.size < 512) earlyStops.add(payload.generation); }
-    else if (payload.generation === generation) stopped.abort(new WorkerSdkError("backend_stopped"));
+    else if (payload.generation === generation) stopped.abort(new AddonSdkError("backend_stopped"));
   });
   try {
-    signal.throwIfAborted();
+    checkAddonAbort(signal);
     ({ generation } = await invoke<{ generation: string }>("module_v5_prepare", { moduleId: descriptor.id, installId: descriptor.install_id }));
-    if (!generation) throw new WorkerSdkError("invalid_response");
-    if (earlyStops.has(generation)) stopped.abort(new WorkerSdkError("backend_stopped"));
+    if (!generation) throw new AddonSdkError("invalid_response");
+    if (earlyStops.has(generation)) stopped.abort(new AddonSdkError("backend_stopped"));
   } catch (error) {
     unlisten();
     throw nativeError(error);
@@ -48,8 +49,8 @@ export async function prepareWorkerBackend(descriptor: WorkerDescriptor, signal:
       try { await invoke("module_v5_dispose", { generation }); } catch (error) { throw nativeError(error); }
     },
     async call(method, params, callSignal) {
-      if (callSignal.aborted) throw new WorkerSdkError("cancelled");
-      stopped.signal.throwIfAborted();
+      if (callSignal.aborted) throw new AddonSdkError("cancelled");
+      checkAddonAbort(stopped.signal);
       // These commands are explicitly mapped. Never pass an extension-supplied IPC name or activation.
       const grants = new Map<string, string>([
         ["filesystem.select", "native_select_scope"], ["filesystem.workspaces", "native_list_workspaces"],
@@ -59,20 +60,20 @@ export async function prepareWorkerBackend(descriptor: WorkerDescriptor, signal:
       ]);
       const grant = grants.get(method);
       if (grant) {
-        if (!params || typeof params !== "object" || Array.isArray(params)) throw new WorkerSdkError("invalid_request");
+        if (!params || typeof params !== "object" || Array.isArray(params)) throw new AddonSdkError("invalid_request");
         const { kind, lifetime, handle, key, url } = params;
         try {
-          const response = await invoke<WorkerJson>(grant, { activation: "v5:" + generation, kind, lifetime, handle, key, url });
-          callSignal.throwIfAborted(); stopped.signal.throwIfAborted(); return response;
+          const response = await invoke<AddonJson>(grant, { activation: "v5:" + generation, kind, lifetime, handle, key, url });
+          checkAddonAbort(callSignal); checkAddonAbort(stopped.signal); return response;
         } catch (error) { throw nativeError(error); }
       }
       const requestId = requestUuid();
       const cancel = () => { void invoke("module_v5_cancel", { generation, requestId }).catch(() => {}); };
       callSignal.addEventListener("abort", cancel, { once: true });
       try {
-        const result = await invoke<WorkerJson>("module_v5_call", { generation, requestId, method, params, timeoutMs: 38_000 });
-        if (callSignal.aborted) throw new WorkerSdkError("cancelled");
-        stopped.signal.throwIfAborted();
+        const result = await invoke<AddonJson>("module_v5_call", { generation, requestId, method, params, timeoutMs: 38_000 });
+        if (callSignal.aborted) throw new AddonSdkError("cancelled");
+        checkAddonAbort(stopped.signal);
         return result;
       } catch (error) { throw nativeError(error); }
       finally { callSignal.removeEventListener("abort", cancel); }

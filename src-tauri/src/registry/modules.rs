@@ -28,6 +28,10 @@ pub(crate) fn validate_host_schema(manifest: &ModuleManifest) -> Result<(), Kern
 }
 
 fn validate_host_schema_for(manifest: &ModuleManifest, android: bool) -> Result<(), KernelError> {
+    if manifest.is_v5() && manifest.frontend.sdk_version != Some(super::manifest::FRONTEND_SDK_VERSION_IN_WINDOW) {
+        return Err(KernelError::Module("此扩展使用已停用的 Worker 前端，请安装同窗版。现有数据已保留。".into())
+            .with_code("module", ANDROID_LEGACY_SCHEMA));
+    }
     if android && (!manifest.is_v5() || manifest.validate().is_err()) {
         return Err(KernelError::Module(ANDROID_LEGACY_SCHEMA_MESSAGE.into())
             .with_code("module", ANDROID_LEGACY_SCHEMA));
@@ -714,6 +718,13 @@ mod tests {
         example["api_version"] = serde_json::json!(2);
         example["frontend"]["sdk_version"] = serde_json::json!(2);
         example["platforms"] = serde_json::json!(["windows-x86_64", "android-arm64"]);
+        let manifest = ModuleManifest::parse(&serde_json::to_vec(&example).unwrap()).unwrap();
+        assert!(validate_host_schema_for(&manifest, true).is_err());
+        assert!(validate_host_schema_for(&manifest, false).is_err());
+        example["frontend"]["sdk_version"] = serde_json::json!(3);
+        example["contributions"] = serde_json::json!({"routes": [{
+            "id": "main", "path": format!("/modules/{}", manifest.id), "title_key": "nav-title"
+        }]});
         let manifest = ModuleManifest::parse(&serde_json::to_vec(&example).unwrap()).unwrap();
         assert!(validate_host_schema_for(&manifest, true).is_ok());
     }

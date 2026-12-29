@@ -14,7 +14,8 @@ export type ModuleSource = "builtin" | "installed" | string;
 
 export interface NativeInstallView {
   approved?: boolean;
-  worker?: boolean;
+  v5?: boolean;
+  frontend_sdk?: number | null;
   digest: string;
   approval_id: string;
   version: string;

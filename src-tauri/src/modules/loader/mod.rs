@@ -81,6 +81,10 @@ pub fn environment() -> Environment {
 }
 
 fn instance_dir(kernel: &KernelContext, instance: &str) -> Result<PathBuf, KernelError> {
+    #[cfg(windows)]
+    if crate::modules::home::compat_directory::is_id(instance) {
+        return Ok(crate::modules::home::compat_directory::resolve(kernel, instance)?.path);
+    }
     let dir = resolve_version_dir(&kernel.versions_root(), instance)?;
     if !dir.is_dir() {
         return Err(KernelError::InvalidArgument(format!(
@@ -173,6 +177,10 @@ pub async fn versions(
 ) -> Result<LoaderVersions, KernelError> {
     let dir = instance_dir(kernel, instance)?;
     let game_version = instance_game_version(&dir).unwrap_or_default();
+    #[cfg(windows)]
+    let game_version = if crate::modules::home::compat_directory::is_id(instance) {
+        crate::modules::home::compat_directory::resolve(kernel, instance)?.view.game_version
+    } else { game_version };
     let env = environment();
     #[cfg(not(target_os = "android"))]
     {
@@ -301,11 +309,11 @@ pub async fn install_with_sink(
     if crate::services::instance_metadata::is_bound(&dir) {
         return Err(KernelError::InvalidArgument("compat_mode_unsupported".into()));
     }
-    let Some(meta) = VersionMeta::read(&dir) else {
-        return Err(KernelError::InvalidArgument("instance_meta_missing".into()));
-    };
-    if meta.is_uwp() {
-        return Err(KernelError::InvalidArgument("uwp_loader_unsupported".into()));
+    if !is_external(instance) {
+        let meta = VersionMeta::read(&dir).ok_or_else(|| KernelError::InvalidArgument("instance_meta_missing".into()))?;
+        if meta.is_uwp() {
+            return Err(KernelError::InvalidArgument("uwp_loader_unsupported".into()));
+        }
     }
     if crate::platform::game_process::is_process_running_at_path(
         &crate::platform::game_process::owned_game_exe_path(&dir),
@@ -368,7 +376,7 @@ pub async fn install_with_sink(
         .await
         .map_err(map_lip)?;
     let installed = current_version(&state);
-    update_meta_loader(&dir, installed.as_deref())?;
+    if !is_external(instance) { update_meta_loader(&dir, installed.as_deref())?; }
     kernel.events().publish(
         "loader.changed",
         serde_json::json!({
@@ -409,7 +417,7 @@ pub async fn uninstall(
         .await
         .map_err(map_lip)?;
     let installed = current_version(&state);
-    update_meta_loader(&dir, installed.as_deref())?;
+    if !is_external(instance) { update_meta_loader(&dir, installed.as_deref())?; }
     kernel.events().publish(
         "loader.changed",
         serde_json::json!({
@@ -438,6 +446,13 @@ fn update_meta_loader(dir: &Path, version: Option<&str>) -> Result<(), KernelErr
         VersionMeta::write(dir, &meta)?;
     }
     Ok(())
+}
+
+fn is_external(instance: &str) -> bool {
+    #[cfg(windows)]
+    return crate::modules::home::compat_directory::is_id(instance);
+    #[cfg(not(windows))]
+    { let _ = instance; false }
 }
 
 fn progress_sink(kernel: &KernelContext, instance: &str) -> Sink {

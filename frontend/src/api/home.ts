@@ -5,7 +5,6 @@
 // `VersionMetaUpdate` 为 snake_case），与后端声明一致。
 
 import { call } from "./core";
-import { launchWithHooks } from "../modules/views/gameHooks";
 
 /** 版本类型（与后端 `VersionMeta.version_type` 对应）。 */
 export type VersionType = "release" | "preview" | "beta";
@@ -13,11 +12,13 @@ export type VersionType = "release" | "preview" | "beta";
 /** 版本清单视图（与后端 `VersionView` 同构，snake_case）。 */
 export interface VersionView {
   name: string;
+  source?: "levilauncher" | "bedrockboot";
+  display_name?: string;
   game_version: string;
   version_type: string;
   /** True only for APK/APKS-backed Android game instances. */
   is_android: boolean;
-  /** 恒为 true：隔离强制开启，没有关闭入口。 */
+  /** 铜自有实例强制开启；兼容实例使用来源设置。 */
   enable_isolation: boolean;
   enable_editor_mode: boolean;
   /** 以控制台子系统启动（后端改写游戏 exe 的 PE Subsystem，下次启动生效）。 */
@@ -60,6 +61,7 @@ export interface CompatibilityStatus {
 }
 /** 版本设置部分更新（仅覆盖提供的字段；字段名 snake_case 与后端一致）。 */
 export interface VersionMetaUpdate {
+  enable_isolation?: boolean;
   enable_editor_mode?: boolean;
   enable_console?: boolean;
   use_copper_account?: boolean;
@@ -177,7 +179,7 @@ export function homeVersionDelete(name: string): Promise<void> {
 export type LaunchLogin = { mode: "system" } | { mode: "managed"; account_id: string };
 
 export function homeLaunch(name: string, login?: LaunchLogin): Promise<LaunchOutcome> {
-  return launchWithHooks(name, () => call<LaunchOutcome>("home_launch", { name, login }));
+  return call<LaunchOutcome>("home_launch", { name, login });
 }
 
 /** Windows Bedrock protocol direct-connect request. Protocol acceptance is not connection confirmation. */
@@ -187,7 +189,7 @@ export function homeConnectServer(instance: string, address: string, port: numbe
 
 /** Start an isolated instance and quick-play a local world. */
 export function homeLaunchWorld(instance: string, world: string): Promise<LaunchOutcome> {
-  return launchWithHooks(instance, () => call<LaunchOutcome>("home_launch_world", { instance, world }));
+  return call<LaunchOutcome>("home_launch_world", { instance, world });
 }
 
 /** 该版本的游戏进程是否在运行（开始页按钮形态的依据）。 */

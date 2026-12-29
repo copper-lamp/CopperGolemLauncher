@@ -475,6 +475,7 @@ pub fn run() {
             commands::kernel::kernel_info,
             commands::kernel::paths_snapshot,
             commands::storage::storage_status,
+            commands::storage::storage_open_directory,
             commands::storage::android_storage_status,
             commands::logs::read_launcher_log,
             commands::storage::storage_preview,

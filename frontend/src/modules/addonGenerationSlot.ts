@@ -1,3 +1,5 @@
+import { abortReason, checkAddonAbort } from "./addonAbort.ts";
+
 /** One extension's next-SDK generations. Resources are prepared without publishing contributions. */
 export interface AddonGenerationPart {
   readonly ready: Promise<void>;
@@ -63,9 +65,9 @@ export function createAddonGenerationSlot<T>(
     const candidate: Entry = { token: Symbol("addon generation"), contributions, parts: [], detach: [] };
     const result = Promise.resolve().then(async () => {
       try {
-        abort.signal.throwIfAborted();
+        checkAddonAbort(abort.signal);
         const waits = [startFrontend, startBackend].map(start => Promise.resolve().then(() => {
-          abort.signal.throwIfAborted();
+          checkAddonAbort(abort.signal);
           const part = start(abort.signal);
           candidate.parts.push(part);
           const stopped = part.stopped;
@@ -91,7 +93,7 @@ export function createAddonGenerationSlot<T>(
         // Cancellation must not depend on a stalled readiness acknowledgement.
         let onAbort!: () => void;
         const cancelled = new Promise<never>((_, reject) => {
-          onAbort = () => reject(abort.signal.reason);
+          onAbort = () => reject(abortReason(abort.signal));
           abort.signal.addEventListener("abort", onAbort, { once: true });
         });
         const deadline = setTimeout(() => {
@@ -103,7 +105,7 @@ export function createAddonGenerationSlot<T>(
           clearTimeout(deadline);
           abort.signal.removeEventListener("abort", onAbort);
         }
-        abort.signal.throwIfAborted();
+        checkAddonAbort(abort.signal);
         if (commit) {
           await commit();
           // A successful kernel commit fenced the previous token. If the new
@@ -115,7 +117,7 @@ export function createAddonGenerationSlot<T>(
             void reclaim(previous.parts);
             notifyActiveChanged();
           }
-          abort.signal.throwIfAborted();
+          checkAddonAbort(abort.signal);
         }
       } catch (reason) {
         detach(candidate);

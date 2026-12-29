@@ -34,6 +34,9 @@ export interface StorageScanSnapshot {
 export interface StorageCleanResult { freedBytes: number; cleared: Record<string, number> }
 
 export const storageStatus = () => call<StorageStatus>('storage_status');
+export type StorageDirectory = "copper" | "levilauncher" | "bedrockboot";
+export const storageOpenDirectory = (directory: StorageDirectory) =>
+  call<void>("storage_open_directory", { directory });
 export const storageSnapshot = storageStatus;
 export const storagePreview = (request: StorageRequest) => call<StoragePreview>('storage_preview', { request });
 export const storageApply = (request: StorageRequest) => call<StorageApplied>('storage_apply', { request });

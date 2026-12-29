@@ -39,6 +39,52 @@ pub fn storage_status(kernel: State<'_, KernelContext>) -> CommandResult<Value> 
     storage::status(kernel.paths(), kernel.settings()).map_err(super::into_command_error)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageDirectory {
+    Copper,
+    Levilauncher,
+    Bedrockboot,
+}
+
+#[tauri::command]
+pub fn storage_open_directory(
+    kernel: State<'_, KernelContext>,
+    directory: StorageDirectory,
+) -> CommandResult<()> {
+    use crate::error::KernelError;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let path = match directory {
+            StorageDirectory::Copper => kernel.versions_root(),
+            #[cfg(windows)]
+            StorageDirectory::Levilauncher | StorageDirectory::Bedrockboot => {
+                let key = match directory {
+                    StorageDirectory::Levilauncher => "game.compat_levi_directory",
+                    _ => "game.compat_bb_directory",
+                };
+                let value = kernel.settings().get_or::<String>(key, String::new());
+                std::path::PathBuf::from(value.trim())
+            }
+            #[cfg(not(windows))]
+            _ => return Err(super::into_command_error(KernelError::InvalidArgument("This storage directory is not available".into()))),
+        };
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(super::into_command_error(KernelError::InvalidArgument(
+                format!("Directory does not exist: {}", path.display()),
+            )));
+        }
+        return tauri_plugin_opener::open_path(path, None::<&str>)
+            .map_err(|error| super::into_command_error(KernelError::Module(error.to_string())));
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (kernel, directory);
+        Err(super::into_command_error(KernelError::InvalidArgument("Opening storage directories is not supported on this platform".into())))
+    }
+}
+
 #[tauri::command]
 pub fn storage_preview(
     kernel: State<'_, KernelContext>,

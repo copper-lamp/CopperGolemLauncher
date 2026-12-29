@@ -655,6 +655,18 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+.world :is(.world__text, .world__info) {
+  text-shadow: var(--home-wallpaper-text-shadow, none);
+}
+
+.world :is(.world__icon, .world__icon-btn) {
+  box-shadow: var(--home-wallpaper-icon-shadow, none);
+}
+
+.world :is(.world__pin > svg, .world__grip) {
+  filter: var(--home-wallpaper-element-shadow, none);
+}
+
 /* 卡片本体就是 ReorderItem 的根节点：高度过渡放这里，下方卡片才会被真实推挤。 */
 .world {
   position: relative;
@@ -1035,7 +1047,7 @@ onUnmounted(() => {
   font-size: var(--copper-font-size-sm);
   font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--copper-shadow-subtle);
+  box-shadow: var(--home-wallpaper-icon-shadow, var(--copper-shadow-subtle));
   transition:
     box-shadow var(--copper-duration-fast) var(--copper-easing),
     transform var(--copper-duration-fast) var(--copper-easing);
