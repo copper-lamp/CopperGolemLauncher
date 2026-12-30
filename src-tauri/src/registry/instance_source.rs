@@ -741,7 +741,7 @@ pub(crate) fn instance_id(dir: &Path) -> io::Result<String> {
     }
 }
 
-fn read_instance_id(dir: &Path) -> Option<String> {
+pub(crate) fn read_instance_id(dir: &Path) -> Option<String> {
     decode_id(open_scoped(dir, &dir.join(ID_FILE)).ok()?).ok()
 }
 

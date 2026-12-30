@@ -223,4 +223,10 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
         name: "core_account_reauthentication",
         sql: "ALTER TABLE core_account ADD COLUMN needs_login INTEGER NOT NULL DEFAULT 0;",
     },
+    #[cfg(windows)]
+    Migration {
+        version: 8,
+        name: "windows_account_identity_by_local_id",
+        sql: "DROP INDEX IF EXISTS idx_core_account_xuid;",
+    },
 ];

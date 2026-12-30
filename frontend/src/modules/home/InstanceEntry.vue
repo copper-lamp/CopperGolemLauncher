@@ -59,6 +59,7 @@ import {
 } from "../../api/loader";
 import { compatibilityReason, useCompatibilityText } from '../../services/compatibility-messages';
 import { useVersionInstance } from "./useVersionInstance";
+import { cachedPcModCount } from "./pcMods";
 
 /** 右侧动作按钮。稿子里的按钮只有文字，没有图标，这里保持一致。 */
 interface EntryAction {
@@ -84,6 +85,11 @@ const router = useRouter();
 const { isAndroid, isWindows } = usePlatform();
 const { current, currentName, loading, refresh, applyView } = useVersionInstance(() => {
   performance.mark("copper:home:detail-list-selection");
+});
+const modUpdateCount = computed(() => {
+  const view = current.value;
+  return isWindows.value && !isAndroid.value && view?.loader && !view.compatibility && !view.is_android
+    ? cachedPcModCount(view.name, JSON.stringify([view.loader, view.game_version])) : 0;
 });
 
 watch(current, (value, previous) => {
@@ -662,6 +668,7 @@ function onUpdated(updated: VersionView) {
           >
             <component :is="action.icon" :size="15" :stroke-width="1.7" />
             <span>{{ action.label }}</span>
+            <small v-if="action.key === 'mods' && modUpdateCount" class="entry__mod-badge">{{ t('module.home.mods.pc.available', { count: modUpdateCount }) }}</small>
           </button>
         </section>
       </aside>
@@ -959,6 +966,7 @@ function onUpdated(updated: VersionView) {
   color: var(--copper-text-secondary);
   transition: color var(--copper-duration-fast) var(--copper-easing);
 }
+.entry__mod-badge { margin-inline-start: auto; color: var(--copper-accent); font-size: var(--copper-font-size-xs); }
 
 @media (hover: hover) {
   .entry__action:hover:not(:disabled, .entry__action--danger) {

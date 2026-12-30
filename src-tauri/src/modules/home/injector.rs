@@ -169,7 +169,7 @@ fn build_command_line(exe: &[u16], args: &[String]) -> Vec<u16> {
 }
 
 /// 当前进程是否处于提升状态。
-fn current_token_elevated() -> bool {
+pub(crate) fn current_token_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {

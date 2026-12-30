@@ -318,6 +318,9 @@ pub(crate) fn bound_managed_payload(
 }
 
 #[cfg(target_arch = "x86_64")]
+pub(crate) mod bedd;
+
+#[cfg(target_arch = "x86_64")]
 fn resolve_managed_account(ctx: &LaunchCtx, meta: &VersionMeta, login: Option<home::game_sessions::Login>) -> Result<Option<String>, KernelError> {
     let enabled = meta.supports_copper_account() && meta.uses_copper_account();
     let mut selected = ctx.settings.get::<String>("windows.xbox.selection");

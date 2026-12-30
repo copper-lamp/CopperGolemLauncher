@@ -10,6 +10,8 @@ pub mod range;
 pub mod remote;
 pub mod resolve;
 pub mod source;
+mod update;
+pub use update::{PreparedUpdate, UpdateChange};
 pub mod workspace;
 
 use std::{

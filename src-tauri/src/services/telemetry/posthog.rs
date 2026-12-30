@@ -264,8 +264,43 @@ struct Properties<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Measure {
-    Runtime { duration_ms: i64 },
-    Error { code: super::ErrorCode, count: u64 },
+    Runtime {
+        duration_ms: i64,
+    },
+    Error {
+        code: super::ErrorCode,
+        count: u64,
+        #[serde(flatten)]
+        context: Option<WireContext>,
+    },
+}
+
+#[derive(Serialize)]
+struct WireContext {
+    diagnostic_schema: u8,
+    failure_stage: super::Stage,
+    failure_cause: super::Cause,
+    process_arch: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os_version: Option<String>,
+}
+
+impl From<super::Context> for WireContext {
+    fn from(value: super::Context) -> Self {
+        Self {
+            diagnostic_schema: 1,
+            failure_stage: value.stage,
+            failure_cause: value.cause,
+            process_arch: std::env::consts::ARCH,
+            http_status: value.http_status,
+            game_version: value.game_version.map(|v| v.dotted()),
+            os_version: value.os_version.map(|v| v.dotted()),
+        }
+    }
 }
 
 impl<'a> Event<'a> {
@@ -274,7 +309,18 @@ impl<'a> Event<'a> {
             Kind::Runtime { duration_ms } => {
                 ("coppergolem_runtime", Measure::Runtime { duration_ms })
             }
-            Kind::Error { code, count } => ("coppergolem_error", Measure::Error { code, count }),
+            Kind::Error {
+                code,
+                count,
+                context,
+            } => (
+                "coppergolem_error",
+                Measure::Error {
+                    code,
+                    count,
+                    context: context.map(Into::into),
+                },
+            ),
         };
         Self {
             event,

@@ -13,6 +13,8 @@ pub mod download;
 pub mod game_download;
 pub mod home;
 mod mod_market;
+#[cfg(windows)]
+pub(crate) mod pc_mod_updates;
 pub mod i18n;
 pub mod intents;
 pub mod imports;

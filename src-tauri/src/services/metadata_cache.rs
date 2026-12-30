@@ -47,6 +47,16 @@ fn store<T: Serialize>(root: &Path, key: &str, value: &T) -> Result<(),KernelErr
     tx.execute("DELETE FROM metadata WHERE validated < ?1", [now().saturating_sub(MAX_AGE)])?;
     tx.commit()?; Ok(())
 }
+/// Read the last validated value without refreshing it or extending its lifetime.
+pub(crate) fn read_cached<T: DeserializeOwned>(root: &Path, key: &str) -> Option<T> {
+    with_file_access(|| read(root, key).map(|(_, value)| value))
+}
+
+/// Persist a value fetched and validated separately by a strict refresh caller.
+pub(crate) fn cache_success<T: Serialize>(root: &Path, key: &str, value: &T) -> Result<(), KernelError> {
+    with_file_access(|| store(root, key, value))
+}
+
 /// Identity must include provider, schema, platform, locale, and the entire query/page.
 /// A failed fetch never updates the successful value or its timestamp.
 pub async fn load<T,F,Fut>(root: &Path, key: &str, refresh_after: u64, fetch: F) -> Result<T,KernelError>

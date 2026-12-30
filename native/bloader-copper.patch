@@ -20,8 +20,39 @@ index 7b857a9..b5e4847 100644
  pub fn initialize_before_mods(config: &crate::config::Config) {
      cloud_saves::update_config(config);
      let custom_saves = cloud_saves::enabled();
+diff --git a/src/game/launch_info.rs b/src/game/launch_info.rs
+index 934aff5..ae9b248 100644
+--- a/src/game/launch_info.rs
++++ b/src/game/launch_info.rs
+@@ -200,7 +200,7 @@ pub fn install(game_dir: &Path) -> bool {
+     logging::scoped_debug_message(
+         "launch-info",
+         &format!(
+-            "text=© Mojang AB · BMCBL · BLoader v{}",
++            "text=© Mojang AB · BMCBL x CGL · BLoader v{}",
+             build_info::VERSION
+         ),
+     );
+@@ -655,7 +655,7 @@ fn classify_handle(
+             return None;
+         };
+         let launch_text = format!(
+-            "© Mojang AB · BMCBL · BLoader v{}",
++            "© Mojang AB · BMCBL x CGL · BLoader v{}",
+             build_info::VERSION
+         );
+         let rewritten: Arc<[u8]> = match target {
+@@ -961,7 +961,7 @@ fn rewrite_language_bytes(input: &[u8], launch_text: &str) -> Vec<u8> {
+ mod tests {
+     use super::*;
+ 
+-    const TEST_TEXT: &str = "© Mojang AB · BMCBL · BLoader v0.2.77";
++    const TEST_TEXT: &str = "© Mojang AB · BMCBL x CGL · BLoader v0.2.77";
+ 
+     #[test]
+     fn rewrites_copyright_without_touching_other_keys() {
 diff --git a/src/lib.rs b/src/lib.rs
-index 918d8a9..a2fe6a4 100644
+index 918d8a9..24bb33f 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -30,6 +30,12 @@ pub unsafe extern "system" fn DllMain(
@@ -37,7 +68,110 @@ index 918d8a9..a2fe6a4 100644
              crate::platform::utils::set_exe_cwd();
              crate::platform::logging::note_process_start();
              crate::platform::crash_report::install_early();
-@@ -575,3 +581,14 @@ fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
+@@ -116,7 +122,38 @@ fn run_bootstrap_sequence(execution_mode: &'static str) -> bool {
+     crate::platform::logging::write_bootstrap_marker(&format!(
+         "bootstrap.xuser_bridge.premain.begin execution={execution_mode} loader_lock=released"
+     ));
+-    crate::bootstrap::xuser_bridge::initialize_before_mods(&config);
++    let game_dir = crate::platform::utils::get_exe_directory();
++    let bedd_boot_id = std::env::var_os("BEDD_BOOT_ID");
++    let bedd = if let Some(id) = bedd_boot_id.as_ref() {
++        let Some(id) = id.to_str() else { return false; };
++        if execution_mode != "oep-gated-startup-thread"
++            || id.len() != 32
++            || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
++            || !config.enable_redirection
++            || config.redirection_root != "Minecraft Bedrock"
++            || config.disable_mod_loading
++            || config.enable_custom_cloud_saves
++            || !config.file_redirections.is_empty()
++        {
++            return false;
++        }
++        match std::env::var("BEDD_LOGIN").as_deref() {
++            Ok("system") => (),
++            Ok("managed") if crate::bootstrap::xuser_bridge::initialize_copper_managed() => (),
++            _ => return false,
++        }
++        if !crate::platform::file_io_policy::writes_allowed()
++            || !crate::game::file_redirection::install(&config, &game_dir)
++        {
++            return false;
++        }
++        Some(id)
++    } else {
++        // A partial BeDD launch must never fall through to the regular login path.
++        if std::env::var_os("BEDD_LOGIN").is_some() { return false; }
++        crate::bootstrap::xuser_bridge::initialize_before_mods(&config);
++        None
++    };
+     if execution_mode == "oep-gated-startup-thread" && config.enable_mc_bug_fix {
+         crate::bootstrap::unpackaged::prepare(&config);
+     }
+@@ -145,7 +182,6 @@ fn run_bootstrap_sequence(execution_mode: &'static str) -> bool {
+     // LeviLamina owns its own async logger and exception/crash hooks.
+     // Avoid process-wide OutputDebugString interception when delegating to
+     // PreLoader; standalone BLoader loading retains the compatibility hook.
+-    let game_dir = crate::platform::utils::get_exe_directory();
+     let preloader_candidate = crate::bootstrap::preloader_proxy::discover(&game_dir);
+     if preloader_candidate.is_none() {
+         unsafe {
+@@ -175,8 +211,9 @@ fn run_bootstrap_sequence(execution_mode: &'static str) -> bool {
+         }
+     };
+ 
++    if bedd.is_some() && !preloader_summary.active() { return false; }
+     if let Err(panic_payload) = panic::catch_unwind(|| unsafe {
+-        bootstrap(preloader_summary, loaded_summary, execution_mode, config)
++        bootstrap(preloader_summary, loaded_summary, execution_mode, config, bedd.is_some())
+     }) {
+         let details = panic_payload_to_string(panic_payload.as_ref());
+         report_bootstrap_panic(&details, execution_mode);
+@@ -187,6 +224,12 @@ fn run_bootstrap_sequence(execution_mode: &'static str) -> bool {
+     crate::platform::logging::write_bootstrap_marker(&format!(
+         "bootstrap.sequence.complete execution={execution_mode}"
+     ));
++    if let Some(id) = bedd {
++        let ready = game_dir.join(".bedd").join(format!("{id}.ready"));
++        let pending = ready.with_extension("pending");
++        return std::fs::write(&pending, std::process::id().to_string()).is_ok()
++            && std::fs::rename(pending, ready).is_ok();
++    }
+     true
+ }
+ 
+@@ -250,6 +293,7 @@ unsafe fn bootstrap(
+     loaded_summary: crate::loader::NativePreloadSummary,
+     execution_mode: &'static str,
+     config: config::Config,
++    redirection_installed: bool,
+ ) {
+     let start_time = Instant::now();
+     crate::platform::logging::write_bootstrap_marker(&format!(
+@@ -402,13 +446,15 @@ unsafe fn bootstrap(
+         crate::platform::i18n::current_locale()
+     ));
+ 
+-    if crate::platform::file_io_policy::writes_allowed() {
+-        crate::game::file_redirection::install(&config, &game_dir);
+-    } else {
+-        logging::scoped_info_message(
+-            "file-redirection",
+-            "Legacy UWP read-only mode: file redirection hooks are disabled to prevent target directory/file creation.",
+-        );
++    if !redirection_installed {
++        if crate::platform::file_io_policy::writes_allowed() {
++            crate::game::file_redirection::install(&config, &game_dir);
++        } else {
++            logging::scoped_info_message(
++                "file-redirection",
++                "Legacy UWP read-only mode: file redirection hooks are disabled to prevent target directory/file creation.",
++            );
++        }
+     }
+     crate::game::network_hook::install(&config);
+     // 内置披风（Cosmetics 移植）：OEP 前安装 WinHTTP 钩子，
+@@ -575,3 +621,14 @@ fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
      }
      "Unknown panic".to_string()
  }

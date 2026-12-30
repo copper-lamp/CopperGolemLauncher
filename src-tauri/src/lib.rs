@@ -699,6 +699,12 @@ pub fn run() {
             commands::home::android_native_modules_set_enabled,
             commands::home::android_native_modules_remove,
             commands::home::home_mods_list,
+            #[cfg(windows)]
+            commands::home::home_pc_mods_updates,
+            #[cfg(windows)]
+            commands::home::home_pc_mods_plan,
+            #[cfg(windows)]
+            commands::home::home_pc_mods_apply,
             commands::home::home_mods_updates,
             commands::home::home_mods_import_zip,
             commands::home::home_mods_import_dll,

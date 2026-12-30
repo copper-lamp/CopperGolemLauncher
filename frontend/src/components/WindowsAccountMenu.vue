@@ -79,14 +79,9 @@ const copied = ref<"code" | "link" | null>(null);
 const loginAccount = ref<string>();
 
 const rows = computed<Row[]>(() => {
-  const xuid = system.value?.xuid;
-  const duplicate = xuid ? saved.value.find(row => row.xuid === xuid) : undefined;
-  const seen = new Set(xuid ? [xuid] : []);
   const list: Row[] = [{ id: null, name: system.value?.gamertag || t(key("system")),
-    avatar: system.value?.avatar_url || duplicate?.avatar_url }];
+    avatar: system.value?.avatar_url }];
   for (const account of saved.value) {
-    if (account.xuid && seen.has(account.xuid)) continue;
-    if (account.xuid) seen.add(account.xuid);
     list.push({ id: account.id, name: account.gamertag, avatar: account.avatar_url,
       reauth: Boolean(account.needs_login && account.xuid) });
   }
@@ -276,6 +271,7 @@ onBeforeUnmount(() => {
                 <UserRound v-else :size="18" aria-hidden="true" />
               </span>
               <span class="win-account__name" :title="row.name">{{ row.name }}</span>
+              <small v-if="row.id === null">{{ t(key("system")) }}</small>
             </button>
             <div v-if="row.id" class="win-account__row-actions">
               <button v-if="row.reauth" type="button" class="win-account__icon" :title="t(key('reauth'))" :aria-label="t(key('reauth'))" :disabled="busy || loginOpen || storeBusy" @click="add(row.id)"><RotateCw :size="16" /></button>

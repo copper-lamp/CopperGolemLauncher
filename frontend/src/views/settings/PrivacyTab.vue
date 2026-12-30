@@ -46,6 +46,7 @@ async function changeEnabled(value: boolean) {
           @update:model-value="changeEnabled"
         />
       </SettingRow>
+      <p class="privacy__summary">{{ t("settings.privacy.analytics_summary") }}</p>
       <p v-if="saveFailed" class="privacy__error" role="alert">{{ t("settings.privacy.save_failed") }}</p>
       <div v-if="!snapshotReady" class="privacy__unavailable">
         <p class="privacy__summary" role="status">{{ t(retrying ? "common.loading" : "settings.privacy.settings_unavailable") }}</p>

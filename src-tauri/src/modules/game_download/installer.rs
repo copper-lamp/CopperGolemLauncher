@@ -41,6 +41,9 @@ use crate::services::native_install;
 use crate::services::http_client;
 use crate::services::paths::Paths;
 use crate::services::settings::SettingsService;
+use crate::services::telemetry::{
+    try_report_context_for_game, try_report_kernel_for_game, Cause, ErrorCode, Stage,
+};
 use crate::state::KernelContext;
 
 use crate::platform::uwp::package as uwp;
@@ -1578,7 +1581,14 @@ pub fn handle_status(ctx: &Ctx, payload: &Value) {
         }
         DownloadStatus::Failed => {
             if pkg.state != "failed" && pkg.state != "cancelling" {
-                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameDownloadFailed);
+                // The snapshot exposes only a display error, not a typed failure cause.
+                try_report_context_for_game(
+                    ErrorCode::GameDownloadFailed,
+                    Stage::DownloadPackage,
+                    Cause::Unknown,
+                    None,
+                    &meta_bridge::game_version_of(&pkg.version_id),
+                );
             }
             let message = payload
                 .get("error")
@@ -1806,7 +1816,12 @@ pub async fn run_batch(
                 KernelError::StoreEntitlement(StoreEntitlementError::ServiceRefused { code: 501, .. })
             );
             if !matches!(&error, KernelError::Cancelled(_)) {
-                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameInstallFailed);
+                try_report_kernel_for_game(
+                    ErrorCode::GameInstallFailed,
+                    Stage::PreparePackage,
+                    &error,
+                    &meta_bridge::game_version_of(&pkg.version_id),
+                );
             }
             publish_failed(
                 ctx,
@@ -1824,7 +1839,7 @@ pub async fn run_batch(
     // 既没装上、也没留下任何原因，而它们往往只是被同一个原因（授权 / 磁盘空间）连带
     // 影响——继续跑完，每个实例都会拿到属于它自己的结论。
     let mut first_error: Option<String> = None;
-    let mut report_failure = false;
+    let mut first_reportable_error = None;
     let mut installed = 0usize;
     for (index, target) in targets.iter().enumerate() {
         progress.set_completed(index);
@@ -1854,7 +1869,9 @@ pub async fn run_batch(
                         target.instance
                     );
                 }
-                report_failure |= !matches!(&error, KernelError::Cancelled(_));
+                if first_reportable_error.is_none() && !matches!(&error, KernelError::Cancelled(_)) {
+                    first_reportable_error = Some(error);
+                }
                 first_error.get_or_insert(message);
             }
         }
@@ -1880,8 +1897,13 @@ pub async fn run_batch(
             // 保留整包以便「重试安装」不必重新下载；失败原因落在实例记录上。
             let _ = set_package_state(ctx, &version_id, "ready", Some(message));
             progress.finish(Some(message.clone()));
-            if report_failure {
-                crate::services::telemetry::try_report_error(crate::services::telemetry::ErrorCode::GameInstallFailed);
+            if let Some(error) = first_reportable_error {
+                try_report_kernel_for_game(
+                    ErrorCode::GameInstallFailed,
+                    Stage::InstallInstance,
+                    &error,
+                    &meta_bridge::game_version_of(&pkg.version_id),
+                );
             }
             publish_failed(ctx, &version_id, message, None);
         }

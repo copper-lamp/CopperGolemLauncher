@@ -75,6 +75,22 @@ pub(super) async fn plan_install(
     sink: &super::Sink,
     replacement: Option<&ClientVariantReplacement<'_>>,
 ) -> Result<Plan, LipError> {
+    solve(client, environment, state, requests, refresh, dependencies, cancel, sink, replacement, false).await
+}
+
+pub(super) async fn plan_update(
+    client: &RemoteClient, environment: &Environment, state: &State, requests: &[PackageSource],
+    cancel: &Cancel, sink: &super::Sink,
+) -> Result<Plan, LipError> {
+    solve(client, environment, state, requests, false, true, cancel, sink, None, true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn solve(
+    client: &RemoteClient, environment: &Environment, state: &State, requests: &[PackageSource],
+    refresh: bool, dependencies: bool, cancel: &Cancel, sink: &super::Sink,
+    replacement: Option<&ClientVariantReplacement<'_>>, updating: bool,
+) -> Result<Plan, LipError> {
     let installed: HashMap<String, InstalledPackage> =
         state.packages.iter().map(|package| (identity(&package.manifest.id, &package.variant).to_ascii_lowercase(), package.clone())).collect();
 
@@ -102,7 +118,15 @@ pub(super) async fn plan_install(
         if explicit_requests.contains(&key) || replacement.is_some_and(|target| target.replaces(package)) {
             continue;
         }
-        let Ok(source) = PackageSource::parse(&package.source_ref) else { continue };
+        let source = if updating {
+            let mut source = PackageSource::parse(&key)?;
+            source.variant = package.variant.clone();
+            source.reference = Some(GitRef::Version(package.manifest.version()?));
+            source
+        } else {
+            let Ok(source) = PackageSource::parse(&package.source_ref) else { continue };
+            source
+        };
         roots.push((key, source));
     }
     if roots.is_empty() {
@@ -136,7 +160,11 @@ pub(super) async fn plan_install(
                     let (id, variant) = super::manifest::split_dependency(&key);
                     let dep_key = dependency_key(id, variant, client_alias);
                     let (_, effective_variant) = super::manifest::split_dependency(&dep_key);
-                    let source = source_for(id, effective_variant, &dep_key, &requirements, &installed)?;
+                    let mut source = source_for(id, effective_variant, &dep_key, &requirements, &installed)?;
+                    // A previous resolved release is not a constraint on an implicit dependency.
+                    if updating && !requirements.contains_key(&dep_key) {
+                        source = PackageSource::parse(&identity(id, effective_variant))?;
+                    }
                     let entry = requirements.entry(dep_key).or_insert_with(|| Requirement {
                         source: source.clone(),
                         explicit: false,
@@ -164,6 +192,9 @@ pub(super) async fn plan_install(
                 .collect::<Result<_, _>>()?;
             let source = requirement.source.clone();
             let selected = select(client, environment, &installed, &key, &source, &ranges, requirement.explicit, refresh, cancel, sink).await?;
+            if updating && (!selected.identity.eq_ignore_ascii_case(&key) || selected.variant != source.variant) {
+                return Err(LipError::Conflict(format!("unexpected update identity for {key}")));
+            }
             let signature = format!("{}@{}", selected.package.file.version, selected.package.git_ref.clone().unwrap_or_default());
             if previous.get(&key) != Some(&signature) {
                 previous.insert(key.clone(), signature);

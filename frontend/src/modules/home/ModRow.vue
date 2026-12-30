@@ -12,10 +12,20 @@ import { CircleCheck, CircleSlash, FolderOpen, Info, Trash2 } from "@lucide/vue"
 import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 
 import { useI18n } from "../../i18n";
-import type { ModView } from "../../api/home";
+import PcModCover from './PcModCover.vue';
+import { pcMessage } from './pcMods';
+import type { PcModEntry, ModView } from "../../api/home";
 
 const props = defineProps<{
   mod: ModView;
+  desktop?: boolean;
+  packageChild?: boolean;
+  canUpdate?: boolean;
+  pending?: boolean;
+  stale?: boolean;
+  fallbackStatus?: string;
+  locked?: boolean;
+  entry?: PcModEntry;
   selected: boolean;
   /** 目录里的最新版本号；有值表示该模组可更新。 */
   updateVersion?: string | null;
@@ -29,6 +39,7 @@ const emit = defineEmits<{
   folder: [];
   remove: [];
   enable: [];
+  update: [];
 }>();
 
 const { t } = useI18n();
@@ -63,24 +74,32 @@ const description = computed(() => {
     @keydown.space.prevent="emit('toggle')"
   >
     <span class="row__icon">
-      <CoContentIcon :name="mod.name" :src="mod.icon" />
+      <PcModCover v-if="desktop" :mod="mod" :market="entry?.icon" />
+      <CoContentIcon v-else :name="mod.name" :src="mod.icon" />
     </span>
 
     <span class="row__text">
       <span class="row__name">{{ mod.name }}</span>
       <span class="row__desc">{{ description }}</span>
+      <span v-if="desktop && !packageChild" class="row__desc" :title="[mod.folder, mod.lip_package?.key, mod.lip_package && pcMessage('owned'), entry?.reason && pcMessage(entry.reason)].filter(Boolean).join(' · ')">
+        {{ mod.folder }}<template v-if="mod.lip_package"> · {{ mod.lip_package.key }}</template>
+        <template v-if="!updateVersion"> · {{ pcMessage(entry?.status || (pending ? 'pending' : !mod.lip_package ? 'local' : fallbackStatus === 'ok' ? 'local' : fallbackStatus || 'pending')) }}</template>
+        <template v-if="stale && updateVersion"> · {{ pcMessage('stale') }}</template>
+        <template v-if="entry?.reason"> · {{ pcMessage(entry.reason) }}</template>
+      </span>
     </span>
 
     <span class="row__version">
       <span v-if="!mod.enabled" class="row__off">{{ t("module.home.mods.disabled") }}</span>
-      <span class="row__version-text">{{ mod.version || "—" }}</span>
+      <span class="row__version-text">{{ (desktop && !packageChild && (entry?.current_version || mod.lip_package?.version)) || mod.version || "—" }}</span>
       <span v-if="updateVersion" class="row__update" :title="updateVersion">
-        <span class="row__update-arrow">↑</span>
+        <span class="row__update-arrow">{{ desktop ? '→' : '↑' }}</span>
         {{ updateVersion }}
       </span>
     </span>
 
-    <span v-if="!hideActions" class="row__actions" @click.stop>
+    <button v-if="canUpdate" type="button" class="row__action row__action--update" :disabled="locked" @click.stop="emit('update')" @keydown.stop>{{ pcMessage('update') }}</button>
+    <span v-if="!hideActions && !locked" class="row__actions" @click.stop>
       <button
         type="button"
         class="row__action"
@@ -108,6 +127,7 @@ const description = computed(() => {
       </button>
       <button
         type="button"
+        v-if="!desktop || !mod.lip_package"
         class="row__action row__action--danger"
         :title="t('module.home.mods.remove')"
         @click="emit('remove')"
@@ -119,6 +139,7 @@ const description = computed(() => {
 </template>
 
 <style scoped>
+.row__action.row__action--update { width: auto; padding-inline: var(--copper-space-2); color: var(--copper-accent); }
 /* 行本身没有边框和底色：悬停先给一层很薄的色阶，选中再叠阴影。 */
 .row {
   display: flex;

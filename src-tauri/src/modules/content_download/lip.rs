@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::error::KernelError;
+use crate::services::{lip_engine::Environment, metadata_cache};
 use crate::state::KernelContext;
 
 use super::model::{
@@ -16,6 +17,9 @@ use super::model::{
 const INDEX_URL: &str = "https://levimc.org/api/v5/mods/index.json";
 /// 索引缓存 TTL（秒）。
 const INDEX_TTL_SECS: u64 = 3600;
+
+#[path = "lip_logo.rs"]
+mod logo;
 
 // ---------------------------------------------------------------- 索引模型
 
@@ -45,16 +49,38 @@ fn parse_valid_index(raw: &Value) -> Result<IndexData, KernelError> {
     Ok(index)
 }
 
-/// 公共目录：代理与直连错峰竞速，只有完整、可解析的目录能获胜。
-async fn fetch_json<T: Send + 'static>(url: reqwest::Url, validate: impl Fn(&Value) -> Result<T, KernelError> + Clone + Send + Sync + 'static) -> Result<Value, KernelError> {
+#[derive(Debug)]
+enum CatalogFetch {
+    Missing,
+    Unavailable(KernelError),
+}
+
+/// Only accept a direct response from the official v5 endpoint. Race the configured
+/// proxy and direct transport; a valid detail wins over a missing/error reply.
+async fn fetch_catalog_json(
+    url: reqwest::Url,
+    validate: impl Fn(&Value) -> Result<(), KernelError> + Clone + Send + Sync + 'static,
+) -> Result<Value, CatalogFetch> {
+    use std::{sync::OnceLock, time::Duration};
+    static DIRECT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = || reqwest::Client::builder().no_proxy()
+        .connect_timeout(Duration::from_secs(3)).redirect(reqwest::redirect::Policy::none());
+    let direct = DIRECT.get_or_init(|| client().build().expect("direct LeviMC HTTP client"));
+    let proxy = crate::services::http_client::resolved_proxy()
+        .and_then(|url| reqwest::Proxy::all(url).ok())
+        .and_then(|proxy| client().proxy(proxy).build().ok());
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, (_, client)) in crate::services::http_client::public_transports().into_iter().enumerate() {
+    for (index, client) in proxy.into_iter().chain(std::iter::once(direct.clone())).enumerate() {
         let url = url.clone();
         let validate = validate.clone();
         tasks.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(index as u64 * 400)).await;
-            tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                let mut response = client.get(url).send().await?.error_for_status()?;
+            tokio::time::sleep(Duration::from_millis(index as u64 * 400)).await;
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let mut response = client.get(url).send().await?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+                if !response.status().is_success() {
+                    return Err(KernelError::Module(format!("LeviMC HTTP {}", response.status())));
+                }
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await? {
                     if body.len() + chunk.len() > INDEX_MAX_BYTES {
@@ -64,25 +90,39 @@ async fn fetch_json<T: Send + 'static>(url: reqwest::Url, validate: impl Fn(&Val
                 }
                 let raw: Value = serde_json::from_slice(&body)?;
                 validate(&raw)?;
-                Ok::<_, KernelError>(raw)
+                Ok::<_, KernelError>(Some(raw))
             }).await.map_err(|_| KernelError::Config("LIP 目录请求超时".into()))?
         });
     }
+    let mut missing = false;
     let mut errors = Vec::new();
     while let Some(result) = tasks.join_next().await {
         match result {
-            Ok(Ok(raw)) => return Ok(raw),
+            Ok(Ok(Some(raw))) => return Ok(raw),
+            Ok(Ok(None)) => missing = true,
             Ok(Err(error)) => errors.push(error.to_string()),
             Err(error) => errors.push(error.to_string()),
         }
     }
-    Err(KernelError::Config(format!("LIP 目录不可达：{}", errors.join("；"))))
+    if missing { Err(CatalogFetch::Missing) } else {
+        Err(CatalogFetch::Unavailable(KernelError::Config(format!("LIP 目录不可达：{}", errors.join("；")))))
+    }
+}
+
+async fn fetch_json(
+    url: reqwest::Url,
+    validate: impl Fn(&Value) -> Result<(), KernelError> + Clone + Send + Sync + 'static,
+) -> Result<Value, KernelError> {
+    fetch_catalog_json(url, validate).await.map_err(|error| match error {
+        CatalogFetch::Missing => KernelError::Module("levimc_v5_package_not_found".into()),
+        CatalogFetch::Unavailable(error) => error,
+    })
 }
 
 async fn index(kernel: &KernelContext) -> Result<IndexData, KernelError> {
     let root = kernel.paths().cache_dir();
     let raw = crate::services::metadata_cache::load_background(
-        &root, INDEX_CACHE_KEY, INDEX_TTL_SECS, || fetch_json(INDEX_URL.parse().expect("static index URL"), parse_valid_index),
+        &root, INDEX_CACHE_KEY, INDEX_TTL_SECS, || fetch_json(INDEX_URL.parse().expect("static index URL"), |raw| parse_valid_index(raw).map(|_| ())),
     ).await?;
     parse_valid_index(&raw)
 }
@@ -139,6 +179,45 @@ fn validate_detail(json: &Value, key: &str) -> Result<(), KernelError> {
         return Err(KernelError::Module("levimc_v5_detail_invalid".into()));
     }
     Ok(())
+}
+
+fn detail_cache_key(id: &str) -> String {
+    format!("content/lip/desktop-v5-detail/{}", id.to_ascii_lowercase())
+}
+
+fn catalog_index_row<'a>(raw: &'a Value, identifier: &str) -> Option<&'a Value> {
+    let mut rows = raw.get("mods")?.as_array()?.iter()
+        .filter(|row| text(row, "id").eq_ignore_ascii_case(identifier));
+    let row = rows.next()?;
+    rows.next().is_none().then_some(row)
+}
+
+async fn refresh_catalog_index(root: &std::path::Path) -> Result<Value, KernelError> {
+    let raw = fetch_json(INDEX_URL.parse().expect("static index URL"), |raw| parse_valid_index(raw).map(|_| ())).await?;
+    if let Err(error) = metadata_cache::cache_success(root, INDEX_CACHE_KEY, &raw) {
+        log::warn!("[content-download] LIP index cache write failed: {error}");
+    }
+    Ok(raw)
+}
+
+async fn fetch_installed_detail(
+    root: &std::path::Path, url: reqwest::Url, identifier: &str,
+) -> Result<Value, CatalogFetch> {
+    let cached = metadata_cache::read_cached::<Value>(root, INDEX_CACHE_KEY);
+    let first_identifier = cached.as_ref().and_then(|raw| catalog_index_row(raw, identifier))
+        .map(|row| text(row, "id")).unwrap_or(identifier);
+    let expected = identifier.to_owned();
+    // The host is GitHub Pages: repo names there use exact spelling, unlike GitHub itself.
+    let first = fetch_catalog_json(detail_url(first_identifier).unwrap_or(url), move |raw| validate_detail(raw, &expected)).await;
+    if !matches!(first, Err(CatalogFetch::Missing)) { return first; }
+    let raw = refresh_catalog_index(root).await.map_err(CatalogFetch::Unavailable)?;
+    let Some(canonical) = catalog_index_row(&raw, identifier).map(|row| text(row, "id")) else {
+        return Err(CatalogFetch::Missing);
+    };
+    if first_identifier == canonical { return Err(CatalogFetch::Missing); }
+    let url = detail_url(canonical).ok_or(CatalogFetch::Missing)?;
+    let expected = identifier.to_owned();
+    fetch_catalog_json(url, move |raw| validate_detail(raw, &expected)).await
 }
 
 /// 从 identifier 推断作者（github owner 或 host 后段）。
@@ -230,7 +309,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
         return Err(KernelError::InvalidArgument(super::LEVILAMINA_MANAGED_ERROR.into()));
     }
     let url = detail_url(&key).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
-    let cache_key = format!("content/lip/desktop-v5-detail/{}", key.to_ascii_lowercase());
+    let cache_key = detail_cache_key(&key);
     let expected = key.clone();
     let raw = crate::services::metadata_cache::load_background(
         &_kernel.paths().cache_dir(), &cache_key, INDEX_TTL_SECS,
@@ -302,6 +381,282 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
         pack: None,
     })
 }
+
+// ---------------------------------------------------------------- 已安装桌面包查更
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledCatalogStatus {
+    UpdateAvailable,
+    UpToDate,
+    IncompatibleGame,
+    UnknownGameCompatibility,
+    PrereleaseOnly,
+    UnsupportedVariant,
+    NotInCatalog,
+    CatalogUnavailable,
+    InvalidInstalledVersion,
+    CachedOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledCatalogCandidate {
+    pub version: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledCatalogCheck {
+    pub status: InstalledCatalogStatus,
+    /// An actionable candidate is only produced from a validated network response.
+    pub candidate: Option<InstalledCatalogCandidate>,
+    /// Strictly higher compatible versions (highest precedence first).
+    pub candidates: Vec<InstalledCatalogCandidate>,
+    pub icon_url: Option<String>,
+}
+
+/// Check a verified installed package identifier, not a local directory/display name.
+/// Browsing the installed list reads cache only; an explicit check performs a network
+/// refresh, and only its response can authorize a candidate. Cached art is independent.
+#[allow(clippy::too_many_arguments)]
+pub async fn inspect_installed(
+    kernel: &KernelContext,
+    identifier: &str,
+    variant: &str,
+    installed_version: &str,
+    game_version: &str,
+    environment: &Environment,
+    fresh: bool,
+    allow_prerelease: bool,
+    installed_loader_version: Option<&str>,
+) -> InstalledCatalogCheck {
+    use InstalledCatalogStatus::*;
+    let mut result = InstalledCatalogCheck {
+        status: NotInCatalog, candidate: None, candidates: Vec::new(), icon_url: None,
+    };
+    let Some(url) = detail_url(identifier) else { return result };
+    if crate::services::loader_catalog::is_levilamina_identifier(identifier) { return result; }
+    let root = kernel.paths().cache_dir();
+    let key = detail_cache_key(identifier);
+    let cached = || metadata_cache::read_cached::<Value>(root, &key)
+        .filter(|value| validate_detail(value, identifier).is_ok());
+    let (fresh_detail, detail_for_art) = if fresh {
+        match fetch_installed_detail(root, url, identifier).await {
+            Ok(value) => {
+                if let Err(error) = metadata_cache::cache_success(root, &key, &value) {
+                    log::warn!("[content-download] LIP detail cache write failed: {error}");
+                }
+                (true, Some(value))
+            }
+            Err(CatalogFetch::Missing) => return result,
+            Err(CatalogFetch::Unavailable(error)) => {
+                log::warn!("[content-download] LIP catalog detail unavailable for {identifier}: {error}");
+                result.status = CatalogUnavailable;
+                (false, cached())
+            }
+        }
+    } else {
+        result.status = CachedOnly;
+        (false, cached())
+    };
+    if let Some(detail) = detail_for_art.as_ref() {
+        if package_row(detail).is_none() {
+            result.status = NotInCatalog;
+            return result;
+        }
+        if fresh_detail {
+            (result.status, result.candidates) = select_installed_candidates(
+                detail, variant, installed_version, game_version, environment, allow_prerelease,
+                installed_loader_version,
+            );
+            result.candidate = result.candidates.first().cloned();
+        }
+    }
+    // The index can supply an installed package logo before its detail is ever opened.
+    // Both sources are v5 catalog data matched by exact identifier, never local manifests.
+    let detail_logo = detail_for_art.as_ref().map(|detail| text(detail, "logo"));
+    let cached_index_logo = || metadata_cache::read_cached::<Value>(root, INDEX_CACHE_KEY)
+        .and_then(|raw| parse_index(&raw, &environment.platform).ok())
+        .and_then(|mut data| data.packages.remove(&identifier.to_ascii_lowercase()))
+        .and_then(|package| package.avatar_url);
+    if let Some(url) = detail_logo {
+        result.icon_url = logo::thumbnail(root, url, fresh_detail).await;
+    }
+    if result.icon_url.is_none() {
+        if let Some(url) = cached_index_logo().filter(|url| Some(url.as_str()) != detail_logo) {
+            // Index fallback is presentation only; never perform a second logo download.
+            result.icon_url = logo::thumbnail(root, &url, false).await;
+        }
+    }
+    result
+}
+
+/// Advisory only. Exact names of different repos are ambiguous and cannot suggest a source.
+/// This is batched to fetch/parse the index at most once even when many local mods are shown.
+pub async fn suggest_installed_sources(
+    kernel: &KernelContext, names: &[String], fresh: bool,
+) -> HashMap<String, String> {
+    if names.is_empty() { return HashMap::new(); }
+    let root = kernel.paths().cache_dir();
+    let raw = if fresh {
+        refresh_catalog_index(root).await.ok()
+    } else {
+        metadata_cache::read_cached::<Value>(root, INDEX_CACHE_KEY)
+    };
+    raw.as_ref().and_then(|raw| parse_valid_index(raw).ok())
+        .map(|data| unique_source_names(&data, names)).unwrap_or_default()
+}
+
+fn unique_source_names(data: &IndexData, names: &[String]) -> HashMap<String, String> {
+    let name_key = |name: &str| name.trim().to_ascii_lowercase();
+    let mut by_name = HashMap::new();
+    for package in data.packages.values() {
+        let name = name_key(&package.name);
+        if !name.is_empty() {
+            by_name.entry(name).and_modify(|candidate| *candidate = None)
+                .or_insert(Some(package.identifier.as_str()));
+        }
+    }
+    names.iter().filter_map(|name| {
+        let id = by_name.get(&name_key(name)).copied().flatten()?;
+        Some((name.clone(), id.to_owned()))
+    }).collect()
+}
+
+fn select_installed_candidates(
+    detail: &Value, variant: &str, installed_version: &str, game_version: &str,
+    environment: &Environment, allow_prerelease: bool, loader_version: Option<&str>,
+) -> (InstalledCatalogStatus, Vec<InstalledCatalogCandidate>) {
+    use InstalledCatalogStatus::*;
+    use semver::Version;
+    let Ok(installed) = Version::parse(installed_version) else { return (InvalidInstalledVersion, Vec::new()) };
+    let loader = loader_version.and_then(|version| Version::parse(version).ok());
+    let mut has_exact_variant = false;
+    let mut has_prerelease = false;
+    let mut has_incompatible = false;
+    let mut has_unknown = false;
+    let mut compatible = Vec::new();
+    let releases = detail["versions"].as_array().into_iter().flatten();
+    let mut counts = HashMap::new();
+    for version in releases.clone().filter_map(|release| Version::parse(text(release, "version")).ok()) {
+        *counts.entry(version).or_insert(0_u32) += 1;
+    }
+    for release in releases {
+        let Ok(version) = Version::parse(text(release, "version")) else { continue };
+        let Some(variants) = release.get("variants").and_then(Value::as_object) else { continue };
+        let mut entries = variants.get(variant).and_then(Value::as_array).into_iter().flatten()
+            .filter(|entry| matches_environment(entry, environment));
+        let Some(entry) = entries.next() else { continue };
+        has_exact_variant = true;
+        if version.cmp_precedence(&installed).is_le() { continue; }
+        if entries.next().is_some() || counts.get(&version).copied() != Some(1) {
+            // Multiple entries for the exact target make it unclear which is resolved.
+            has_unknown = true;
+            continue;
+        }
+        match release_compatibility(release, entry, game_version, environment, loader.as_ref()) {
+            Compatibility::Incompatible => has_incompatible = true,
+            Compatibility::Unknown => has_unknown = true,
+            Compatibility::Compatible => {
+                let prerelease = !version.pre.is_empty() || release.get("prerelease").and_then(Value::as_bool) == Some(true);
+                if prerelease && !allow_prerelease { has_prerelease = true; continue; }
+                compatible.push(version);
+            }
+        }
+    }
+    if !compatible.is_empty() {
+        compatible.sort_unstable_by(|a, b| b.cmp_precedence(a).then_with(|| b.cmp(a)));
+        return (UpdateAvailable, compatible.into_iter()
+            .map(|version| InstalledCatalogCandidate { version: version.to_string() }).collect());
+    }
+    let status = if !has_exact_variant { UnsupportedVariant }
+        else if has_prerelease { PrereleaseOnly }
+        else if has_unknown { UnknownGameCompatibility }
+        else if has_incompatible { IncompatibleGame }
+        else { UpToDate };
+    (status, Vec::new())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compatibility { Compatible, Incompatible, Unknown }
+
+fn matches_environment(entry: &Value, environment: &Environment) -> bool {
+    text(entry, "side") == environment.side && text(entry, "platform") == environment.platform
+}
+
+fn dependency<'a>(entry: &'a Value, identifier: &str) -> Option<&'a Value> {
+    entry.get("deps").and_then(Value::as_object)?.iter().find_map(|(id, range)| {
+        id.split('#').next().is_some_and(|id| id.eq_ignore_ascii_case(identifier)).then_some(range)
+    })
+}
+
+/// A Bedrock product version has three numeric components; Windows packages also
+/// carry a fourth build component (zero padding has no semantic meaning).
+fn game_components(value: &str) -> Option<Vec<u64>> {
+    let parts: Option<Vec<_>> = value.split('.').map(|part| {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+        part.parse::<u64>().ok()
+    }).collect();
+    parts.filter(|value| matches!(value.len(), 3 | 4))
+}
+
+fn release_compatibility(
+    release: &Value, entry: &Value, game: &str, environment: &Environment, loader: Option<&semver::Version>,
+) -> Compatibility {
+    use crate::services::lip_engine::range::VersionRange;
+    use Compatibility::*;
+    const MINECRAFT: &str = "github.com/LiteLDev/minecraft";
+    const LEVILAMINA: &str = "github.com/LiteLDev/LeviLamina";
+    let Some(game) = game_components(game) else { return Unknown };
+    let windows = environment.platform.starts_with("win-");
+    let loader_dep = dependency(entry, LEVILAMINA);
+    let loader_verified = match (loader_dep, loader) {
+        (Some(range), Some(loader)) => {
+            let Some(range) = range.as_str().and_then(|range| VersionRange::parse(range).ok()) else { return Unknown };
+            if !range.matches(loader) { return Incompatible; }
+            true
+        }
+        _ => false,
+    };
+    // Exact-entry Minecraft dependencies override release-wide unions, which can include
+    // other platforms and differently configured variants. The range uses product semver.
+    if let Some(range) = dependency(entry, MINECRAFT) {
+        let Some(range) = range.as_str() else { return Unknown };
+        if let Some(parts) = game_components(range).filter(|parts| parts.len() == 4) {
+            return if game.len() != 4 { Unknown } else if game == parts { Compatible } else { Incompatible };
+        }
+        let Ok(range) = VersionRange::parse(range) else { return Unknown };
+        if !windows && game.len() == 4 { return Unknown; }
+        let game = semver::Version::new(game[0], game[1], game[2]);
+        return if range.matches(&game) { Compatible } else { Incompatible };
+    }
+    let by_side = |field: &str| release.get(field).and_then(|values| values.get(&environment.side));
+    let games: Vec<_> = strings(by_side("games")).filter_map(game_components).collect();
+    let builds: Vec<_> = strings(by_side("builds")).filter_map(game_components)
+        .filter(|parts| parts.len() == 4).collect();
+    let has_game = games.iter().any(|parts| parts == &game
+        || (windows && parts.len() == 3 && game.len() == 4 && game[..3] == parts[..]));
+    let has_build = windows && builds.iter().any(|parts| parts == &game);
+    let has_exact_game = game.len() == 4 && games.iter().any(|parts| parts == &game);
+    if windows && game.len() == 3 && !builds.is_empty() { return Unknown; }
+    if windows && !builds.is_empty() && !has_build && !has_exact_game { return Incompatible; }
+    if !has_game && !has_build {
+        return if games.is_empty() { Unknown } else { Incompatible };
+    }
+    // A games/builds list belongs to the release, not to an individual variant. A
+    // different target may contribute compatibility; do not assume it also covers this
+    // entry. Windows builds narrow cross-platform unions but not same-platform variants.
+    let ambiguous = release.get("variants").and_then(Value::as_object).into_iter()
+        .flat_map(|variants| variants.values()).filter_map(Value::as_array).flatten()
+        .filter(|other| !std::ptr::eq(*other, entry) && text(other, "side") == environment.side)
+        .any(|other| {
+            if text(other, "platform") != environment.platform {
+                !has_build && !has_exact_game
+            } else {
+                dependency(other, LEVILAMINA) != loader_dep || dependency(other, MINECRAFT).is_some()
+            }
+        });
+    if ambiguous && !loader_verified { Unknown } else { Compatible }
+}
+
 
 /// 拉取 LL 模组 readme 原文（GitHub，按用户语言优先）。
 ///
@@ -608,6 +963,86 @@ fn infer_project_url(identifier: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+   #[test]
+    fn installed_candidates_check_exact_variant_environment_channel_and_version() {
+        let entry = serde_json::json!({"side":"client","platform":"win-x64"});
+        let release = |version: &str, variant: &str, game: &str| serde_json::json!({
+            "version":version,"variants":{(variant):[entry]}, "games":{"client":[game]}
+        });
+        let detail = serde_json::json!({"versions":[
+            release("2.0.0", "", "1.26.51"), release("10.0.0", "", "1.26.51"),
+            release("1.0.0+build", "", "1.26.51"), release("20.0.0-alpha.1", "", "1.26.51"),
+            release("30.0.0", "client", "1.26.51"), release("40.0.0", "", "1.26.5")
+        ]});
+        let env = Environment::new("client", "win-x64");
+        let check = |allow| select_installed_candidates(&detail, "", "1.0.0", "1.26.51.01", &env, allow, None);
+        let (status, stable) = check(false);
+        assert_eq!(status, InstalledCatalogStatus::UpdateAvailable);
+        assert_eq!(stable.iter().map(|v| v.version.as_str()).collect::<Vec<_>>(), ["10.0.0", "2.0.0"]);
+        assert_eq!(check(true).1[0].version, "20.0.0-alpha.1");
+        let other_env = Environment::new("client", "win-arm64");
+        assert_eq!(select_installed_candidates(&detail, "", "1.0.0", "1.26.51.01", &other_env, false, None).0,
+            InstalledCatalogStatus::UnsupportedVariant);
+    }
+
+    #[test]
+    fn explicit_windows_build_and_variant_loader_narrow_release_wide_games() {
+        let detail = serde_json::json!({"versions":[{
+            "version":"3.0.0",
+            "variants": {
+                "a":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina#client":"26.51.*"}}],
+                "b":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina":"26.60.*"}}],
+                "": [{"side":"client","platform":"android-arm64","deps":{"github.com/LiteLDev/minecraft":"1.26.50"}}]
+            },
+            "games":{"client":["1.26.50","1.26.51","1.26.60"]},
+            "builds":{"client":["1.26.51.01","1.26.60.05"]}
+        }]});
+        let env = Environment::new("client", "win-x64");
+        let check = |game, loader| select_installed_candidates(&detail, "a", "2.0.0", game, &env, false, loader).0;
+        use InstalledCatalogStatus::*;
+        assert_eq!(check("1.26.51.1", Some("26.51.9")), UpdateAvailable);
+        assert_eq!(check("1.26.51.02", Some("26.51.9")), IncompatibleGame);
+        assert_eq!(check("1.26.50.01", None), IncompatibleGame);
+        assert_eq!(check("1.26.60.05", Some("26.60.9")), IncompatibleGame);
+        assert_eq!(check("1.26.51.01", None), UnknownGameCompatibility);
+    }
+
+    #[test]
+    fn game_compatibility_reasons_keep_preview_and_unknown_separate() {
+        use InstalledCatalogStatus::*;
+        let env = Environment::new("client", "win-x64");
+        let check = |version, games, installed| {
+            let detail = serde_json::json!({"versions":[{
+                "version":version, "variants":{"": [{"side":"client","platform":"win-x64"}]},
+                "games":{"client":games}
+            }]});
+            select_installed_candidates(&detail, "", installed, "1.26.51.01", &env, false, None)
+        };
+        assert_eq!(check("2.0.0-rc.1", serde_json::json!(["1.26.51"]), "1.0.0"), (PrereleaseOnly, vec![]));
+        assert_eq!(check("2.0.0", serde_json::json!([]), "1.0.0"), (UnknownGameCompatibility, vec![]));
+        assert_eq!(check("2.0.0", serde_json::json!(["1.26.5"]), "1.0.0"), (IncompatibleGame, vec![]));
+        assert_eq!(check("1.0.0", serde_json::json!(["1.26.51"]), "1.0.0"), (UpToDate, vec![]));
+        assert_eq!(check("1.0.0", serde_json::json!(["1.26.51"]), "broken"), (InvalidInstalledVersion, vec![]));
+    }
+
+    #[test]
+    fn suggestions_require_exact_and_unique_desktop_name() {
+        let raw = serde_json::json!({"mods":[
+            {"id":"github.com/example/A","name":"Shared","side":["client"],"platform":["win-x64"]},
+            {"id":"github.com/example/B","name":"shared","side":["client"],"platform":["win-x64"]},
+            {"id":"github.com/example/C","name":"Other","side":["client"],"platform":["win-x64"]},
+            {"id":"github.com/example/D","name":"Other","side":["client"],"platform":["android-arm64"]}
+        ]});
+        let parsed = parse_index(&raw, "win-x64").unwrap();
+        let found = unique_source_names(&parsed, &["Shared".into(), " other ".into(), "Othe".into()]);
+        assert_eq!(found, HashMap::from([(" other ".into(), "github.com/example/C".into())]));
+        assert_eq!(
+            catalog_index_row(&raw, "github.com/EXAMPLE/c").map(|row| text(row, "id")),
+            Some("github.com/example/C"),
+        );
+    }
+
 
     #[test]
     fn readme_response_separates_missing_from_unreachable() {

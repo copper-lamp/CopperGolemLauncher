@@ -9,7 +9,7 @@
 //! 联动（经内核中介）：投递任务 `kernel.download()`、持久化 `kernel.db()`
 //! （记录已下载项）、设置 `content.curseforgeApiKey`、语言包 `kernel.i18n()`。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -205,7 +205,8 @@ impl ContentDownloadModule {
         } else {
             query
         };
-        let key = metadata_key(kernel,"list-project-class-v2",&serde_json::to_string(query)?);
+        let kind = if android_ll_source() { "list-android-variants-v1" } else { "list-project-class-v2" };
+        let key = metadata_key(kernel,kind,&serde_json::to_string(query)?);
         let desktop_lip_list = !android_ll_source() && (
             query.source.as_deref() == Some(SOURCE_LIP)
                 || ((!query.source.as_deref().is_some_and(|s| !s.is_empty()))
@@ -349,7 +350,8 @@ impl ContentDownloadModule {
             // v5 包详情有自己的缓存，不能被旧版市场详情掩盖。
             Self::detail_uncached(kernel, id).await?
         } else {
-            let kind = if id.starts_with("cf:") { "detail-project-class-v1" } else { "detail" };
+            let kind = if id.starts_with("cf:") { "detail-project-class-v1" }
+                else if ll_android::parse_mod_id(id).is_some() { "detail-android-variants-v1" } else { "detail" };
             let key = metadata_key(kernel, kind, id);
             crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?
         };
@@ -485,8 +487,17 @@ impl ContentDownloadModule {
         if android_ll_source() && !android_id_allowed(id) {
             return Err(KernelError::InvalidArgument(format!("Android content id is not supported: `{id}`")));
         }
+        if let Some(mod_id) = ll_android::parse_mod_id(id) {
+            let target = native_mod_target(kernel, mod_id, version)?;
+            ll_android::selected_release(kernel, mod_id, file_id, &target.minecraft_version).await?;
+            return Ok(Placement {
+                kind: PlacementKind::LlpMod { version: target.version },
+                dir: target.mod_dir.to_string_lossy().into_owned(),
+                install_kind: "install",
+            });
+        }
         let (item, file) = resolve_source_file(kernel, id, file_id).await?;
-        resolve_placement(kernel, id, &item, &file, version)
+        resolve_placement(kernel, &item, &file, version)
     }
 
     /// 下载投递：文件直链 → 内核下载队列，并落库一条下载记录。
@@ -524,7 +535,7 @@ impl ContentDownloadModule {
         }
 
         // 落点按文件后缀名解析；`content_type` 仅在后缀名无法判定时兜底。
-        let placement = resolve_placement(kernel, id, &item, &file, version)?;
+        let placement = resolve_placement(kernel, &item, &file, version)?;
         let dest = PathBuf::from(&placement.dir);
         announce_placement(kernel, &placement);
 
@@ -710,19 +721,10 @@ fn target_version(kernel: &KernelContext, version: Option<&str>) -> Option<Strin
 /// 解析落点：`version` 缺省回退设置 `launch.default_version`。
 fn resolve_placement(
     kernel: &KernelContext,
-    id: &str,
     item: &ContentItem,
     file: &ContentFile,
     version: Option<&str>,
 ) -> Result<Placement, KernelError> {
-    if let Some(mod_id) = ll_android::parse_mod_id(id) {
-        let target = native_mod_target(kernel, mod_id, file, version)?;
-        return Ok(Placement {
-            kind: PlacementKind::LlpMod { version: target.version },
-            dir: target.mod_dir.to_string_lossy().into_owned(),
-            install_kind: "install",
-        });
-    }
     let version = target_version(kernel, version);
     // 内容类型必须一起传：光影包的落点不在游戏内容目录，而在 Arke 的光影目录，
     // 只按后缀名判断会把 zip 当普通归档解包。
@@ -768,15 +770,10 @@ async fn enqueue_ll_android(
     file_id: &str,
     version: Option<&str>,
 ) -> Result<u64, KernelError> {
-    let detail = ContentDownloadModule::detail(kernel, id).await?;
     let mod_id = ll_android::parse_mod_id(id)
-        .ok_or_else(|| KernelError::InvalidArgument(format!("无效内容 id `{id}`")))?
-        .to_string();
-
-    let Some(file) = detail.files.iter().find(|f| f.id == file_id).cloned() else {
-        return Err(KernelError::InvalidArgument(format!("找不到文件 `{file_id}`")));
-    };
-    let target = native_mod_target(kernel, &mod_id, &file, version)?;
+        .ok_or_else(|| KernelError::InvalidArgument(format!("无效内容 id `{id}`")))?;
+    let target = native_mod_target(kernel, mod_id, version)?;
+    let (item, file, minecraft_range) = ll_android::selected_release(kernel, mod_id, file_id, &target.minecraft_version).await?;
     let staging = native_mod_staging_path(kernel, &file.filename);
     let api_url = ll_android::github_asset_api(&file, kernel.github_proxy()).await;
     let mut opts = DownloadOptions {
@@ -795,12 +792,12 @@ async fn enqueue_ll_android(
     // 避免用户中途改默认版本导致落错实例）。
     record_ll_android_download(
         kernel,
-        &detail.item,
+        &item,
         &file.version,
         &target,
         staging.to_string_lossy().as_ref(),
         file.size,
-        file.game_versions.clone(),
+        minecraft_range,
         receipt_input(&file, true),
         task_id,
     )?;
@@ -831,18 +828,12 @@ fn native_mod_staging_path(kernel: &KernelContext, filename: &str) -> PathBuf {
 fn native_mod_target(
     kernel: &KernelContext,
     mod_id: &str,
-    file: &ContentFile,
     version: Option<&str>,
 ) -> Result<ll_android::InstallTarget, KernelError> {
-    if file.download_url.trim().is_empty() {
-        return Err(KernelError::InvalidArgument(
-            "该版本未提供安卓直链，请前往项目发布页手动下载".into(),
-        ));
-    }
     let version = target_version(kernel, version).ok_or_else(|| {
         KernelError::InvalidArgument("请先在开始页选择要安装的版本，再安装安卓模组".into())
     })?;
-    ll_android::resolve_install_target(kernel, &version, mod_id, &file.game_versions)
+    ll_android::resolve_install_target(kernel, &version, mod_id, &[])
         .map_err(|(code, message)| {
             log::warn!("[content-download] 安卓模组落点不可用({code}): {message}");
             KernelError::InvalidArgument(message)
@@ -1281,8 +1272,11 @@ struct AndroidModPending {
     author: String,
     /// 发布版本号。
     release_version: String,
-    /// 该发布声明的 MC 版本（写回规范化 manifest）。
+    /// 兼容旧任务：保留原先排队时的版本门槛，但不替换下载包内声明。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     game_versions: Vec<String>,
+    #[serde(default)]
+    minecraft_range: Option<String>,
     #[serde(default)]
     remote: Option<ReceiptInput>,
 }
@@ -1433,7 +1427,7 @@ fn record_ll_android_download(
     target: &ll_android::InstallTarget,
     archive: &str,
     size_bytes: u64,
-    game_versions: Vec<String>,
+    minecraft_range: Option<String>,
     remote: Option<ReceiptInput>,
     task_id: u64,
 ) -> Result<(), KernelError> {
@@ -1446,7 +1440,8 @@ fn record_ll_android_download(
         name: item.name.clone(),
         author: item.author.clone().unwrap_or_default(),
         release_version: release_version.to_string(),
-        game_versions,
+        game_versions: Vec::new(),
+        minecraft_range,
         remote,
     };
     let target = serde_json::to_string(&PendingInstall::Llp(pending))?;
@@ -2115,7 +2110,14 @@ fn install_ll_android_mod(
         minecraft_versions: pending.game_versions.clone(),
     };
 
-    match ll_android::install_archive_with_evidence(&archive, &mod_dir, &display, pending.remote.as_ref(), ll_android::ManifestTypePolicy::Normalize) {
+    let result = mod_dir.parent().and_then(Path::parent).ok_or((
+        ll_android::ERR_LLA_TARGET_NOT_FOUND, "模组目录缺少目标实例".into(),
+    )).and_then(|instance_dir| ll_android::android_instance_version(instance_dir, &pending.version))
+      .and_then(|version| ll_android::install_archive_with_evidence(
+          &archive, &mod_dir, &display, pending.remote.as_ref(), ll_android::ManifestTypePolicy::Preserve,
+          Some(ll_android::MarketInstallCheck { version: &version, range: pending.minecraft_range.as_deref() }),
+      ));
+    match result {
         Ok(evidence) => {
             if let (Some(input), Some((tree, sha256))) = (pending.remote.as_ref(), evidence) {
                 write_source_receipt(&mod_dir, &tree, &RemoteSource { url: input.url.clone(), sha256 });

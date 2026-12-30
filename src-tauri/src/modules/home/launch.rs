@@ -148,6 +148,14 @@ pub(crate) fn launch_game_request(
 ) -> Result<LaunchOutcome, KernelError> {
     validate_extra_args(&extra_args)?;
     let dir = resolve_launch_dir(&ctx.paths, &ctx.settings, name)?;
+    // A managed lip update and game process creation must not overlap. External
+    // launches cannot participate in this lock; the update also checks the real process.
+    #[cfg(windows)]
+    let _lip_lock = if dir.join(".lip").is_dir() && !crate::services::instance_metadata::is_bound(&dir) {
+        use crate::services::lip_engine as lip;
+        lip::workspace::recover_pending(&dir).map_err(crate::services::loader_recovery::map_lip)?;
+        Some(lip::acquire_workspace_lock(&dir).map_err(crate::services::loader_recovery::map_lip)?)
+    } else { None };
     let meta = VersionMeta::read(&dir)
         .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 元数据缺失")))?;
     platform_launch::current().launch(LaunchRequest {

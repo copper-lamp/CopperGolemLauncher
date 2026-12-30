@@ -181,9 +181,27 @@ pub struct Applier<'a> {
 impl<'a> Applier<'a> {
     /// 应用计划并返回新的状态。调用方负责在此之前读取 state。
     pub async fn apply(&self, plan: Plan, state: &State) -> Result<State, LipError> {
+        self.apply_guarded(plan, state, None, || Ok(())).await
+    }
+
+    pub(super) async fn apply_guarded(&self, plan: Plan, state: &State, disabled: Option<Vec<String>>, guard: impl FnOnce() -> Result<(), LipError>) -> Result<State, LipError> {
         let _lock = super::acquire_workspace_lock(self.workspace)?;
         Journal::recover(self.workspace)?;
+        guard()?;
+        if super::read_state(self.workspace)? != *state
+            || disabled.as_ref().is_some_and(|expected| super::update::disabled_folders(self.workspace, &plan) != *expected)
+        {
+            return Err(LipError::Conflict("lip_update_stale".into()));
+        }
+        self.cancel.check()?;
+        let result = self.apply_locked(plan, state, disabled.is_some()).await;
+        if result.is_err() {
+            Journal::recover(self.workspace)?;
+        }
+        result
+    }
 
+    async fn apply_locked(&self, plan: Plan, state: &State, updating: bool) -> Result<State, LipError> {
         // 计划整体落一条日志：出问题时能直接从 kernel.log 看清「这次到底装了什么、卸了什么」，
         // 不必从 UI 阶段文案反推。
         log::info!(
@@ -194,6 +212,17 @@ impl<'a> Applier<'a> {
             plan.kept.len(),
         );
         let mut journal = Journal::begin(self.workspace)?;
+        if updating {
+            journal.update = Some(UpdateOwnership::new(state));
+        }
+        for package in &plan.removals {
+            let owner = identity(&package.manifest.id, &package.variant).to_ascii_lowercase();
+            for path in &package.files {
+                if is_mod_manifest(path) && self.workspace.join(format!("{path}.close")).is_file() {
+                    journal.disabled.insert(path.to_ascii_lowercase(), owner.clone());
+                }
+            }
+        }
         let mut owned = ownership(state);
         for package in &plan.removals {
             for path in &package.files {
@@ -280,6 +309,9 @@ impl<'a> Applier<'a> {
         let preserve = entry.map(|entry| entry.preserve.clone()).unwrap_or_default();
         let key = identity(&package.manifest.id, &package.variant).to_ascii_lowercase();
         for path in &package.files {
+            if let Some(update) = &journal.update {
+                update.check(self.workspace, path, &key, false)?;
+            }
             if matches_any(&preserve, path) {
                 continue;
             }
@@ -287,10 +319,19 @@ impl<'a> Applier<'a> {
                 continue;
             }
             journal.delete_file(self.workspace, path)?;
+            if journal.disabled.contains_key(&path.to_ascii_lowercase()) {
+                journal.delete_file(self.workspace, &format!("{path}.close"))?;
+            }
         }
         if let Some(entry) = &entry {
             for pattern in &entry.purge {
+                if journal.update.is_some() {
+                    check_update_path(self.workspace, pattern)?;
+                }
                 for path in purge_targets(self.workspace, pattern)? {
+                    if let Some(update) = &journal.update {
+                        update.check(self.workspace, &path, &key, false)?;
+                    }
                     if owned.get(&path.to_ascii_lowercase()).is_some() {
                         continue;
                     }
@@ -439,14 +480,25 @@ impl<'a> Applier<'a> {
                     }
                 }
                 let bytes = source.read(&origin)?;
-                if self.workspace.join(&dest).exists() && matches_any(preserve, &dest) {
+                // State tracks logical paths; the journal must record the real disabled file.
+                let physical = journal.destination(self.workspace, &dest, owner)?;
+                if let Some(update) = &mut journal.update {
+                    update.check(self.workspace, &dest, owner, true)?;
+                    if physical != dest {
+                        check_update_path(self.workspace, &physical)?;
+                    }
+                }
+                if self.workspace.join(&physical).exists() && matches_any(preserve, &dest) {
                     owned.insert(dest.to_ascii_lowercase(), owner.to_string());
                     if !written.contains(&dest) {
                         written.push(dest);
                     }
                     continue;
                 }
-                journal.write_file(self.workspace, &dest, &bytes)?;
+                journal.write_file(self.workspace, &physical, &bytes)?;
+                if let Some(update) = &mut journal.update {
+                    update.claim(&dest, owner);
+                }
                 owned.insert(dest.to_ascii_lowercase(), owner.to_string());
                 written.push(dest);
                 processed += 1;
@@ -671,7 +723,105 @@ enum Record {
     Commit,
 }
 
+pub(super) fn is_mod_manifest(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next().is_some_and(|p| p.eq_ignore_ascii_case("mods"))
+        && parts.next().is_some()
+        && parts.next().is_some_and(|p| p.eq_ignore_ascii_case("manifest.json"))
+        && parts.next().is_none()
+}
+
+// Reject aliases before following a purge prefix or opening an archive destination.
+fn check_update_path(workspace: &Path, path: &str) -> Result<(), LipError> {
+    let mut current = workspace.to_path_buf();
+    for segment in path.trim_end_matches('/').split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." || segment.contains([':', '\\'])
+            || segment.ends_with(['.', ' ']) || segment.eq_ignore_ascii_case(".lip")
+        {
+            return Err(LipError::Conflict(format!("unsafe update path: {path}")));
+        }
+        current.push(segment);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(windows)]
+        let link = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        };
+        #[cfg(not(windows))]
+        let link = metadata.is_symlink();
+        if link {
+            return Err(LipError::Conflict(format!("update path crosses a link: {path}")));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct UpdateOwnership {
+    files: HashMap<String, String>,
+    folders: HashMap<String, String>,
+}
+
+impl UpdateOwnership {
+    fn new(state: &State) -> Self {
+        let mut policy = Self::default();
+        for package in &state.packages {
+            let owner = identity(&package.manifest.id, &package.variant).to_ascii_lowercase();
+            for path in &package.files {
+                policy.claim(path, &owner);
+            }
+        }
+        policy
+    }
+
+    fn claim(&mut self, path: &str, owner: &str) {
+        let key = path.to_ascii_lowercase();
+        self.files.insert(key.clone(), owner.into());
+        // A new asset can place its binary before its manifest; subsequent writes
+        // must still see the folder created in this transaction as its own.
+        let mut parts = key.split('/');
+        if let (Some("mods"), Some(child), Some(_)) = (parts.next(), parts.next(), parts.next()) {
+            self.folders.entry(format!("mods/{child}")).and_modify(|old| {
+                if old != owner { old.clear(); } // Shared directory: fail closed.
+            }).or_insert_with(|| owner.into());
+        }
+    }
+
+    fn check(&self, workspace: &Path, path: &str, owner: &str, writing: bool) -> Result<(), LipError> {
+        check_update_path(workspace, path)?;
+        let key = path.to_ascii_lowercase();
+        let mut parts = path.split('/');
+        let Some(root) = parts.next().filter(|p| p.eq_ignore_ascii_case("mods")) else { return Ok(()) };
+        let conflict = || LipError::Conflict(format!("lip_update_unowned: {path}"));
+        let child = parts.next().ok_or_else(conflict)?;
+        let folder = format!("{root}/{child}");
+        let known = self.files.get(&key).is_some_and(|old| old == owner);
+        if self.files.contains_key(&key) && !known {
+            return Err(conflict());
+        }
+        let target = workspace.join(path);
+        // Never schedule a directory deletion: commit would remove local data and new files.
+        if target.is_dir() || (!known && (!writing || target.try_exists()?)) {
+            return Err(conflict());
+        }
+        if parts.next().is_some() {
+            let prior = self.folders.get(&folder.to_ascii_lowercase());
+            if prior.is_some_and(|old| old != owner) || (prior.is_none() && workspace.join(&folder).try_exists()?) {
+                return Err(conflict());
+            }
+        }
+        Ok(())
+    }
+}
+
+
 struct Journal {
+    update: Option<UpdateOwnership>,
+    disabled: HashMap<String, String>,
     file: File,
     records: Vec<Record>,
     backup_seq: u64,
@@ -684,9 +834,22 @@ impl Journal {
             fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(&path)?;
-        let mut journal = Self { file, records: Vec::new(), backup_seq: 0 };
+        let mut journal = Self { file, records: Vec::new(), backup_seq: 0, disabled: HashMap::new(), update: None };
         journal.push(&Record::Begin)?;
         Ok(journal)
+    }
+
+    fn destination(&self, workspace: &Path, path: &str, owner: &str) -> Result<String, LipError> {
+        if is_mod_manifest(path) {
+            let closed = format!("{path}.close");
+            if self.disabled.get(&path.to_ascii_lowercase()).is_some_and(|old| old == owner) {
+                return Ok(closed);
+            }
+            if workspace.join(&closed).exists() {
+                return Err(LipError::Conflict(format!("disabled manifest already exists: {closed}")));
+            }
+        }
+        Ok(path.to_string())
     }
 
     fn push(&mut self, record: &Record) -> Result<(), LipError> {
@@ -875,6 +1038,53 @@ pub fn installed_files(state: &State) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_update_never_adopts_manual_mod_or_purges_local_data() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut update = UpdateOwnership::default();
+        for name in ["manual", "owned"] {
+            fs::create_dir_all(ws.join("mods").join(name)).unwrap();
+            fs::write(ws.join(format!("mods/{name}/manifest.json")), b"old").unwrap();
+            fs::write(ws.join(format!("mods/{name}/local.ini")), b"user").unwrap();
+        }
+        update.claim("mods/owned/manifest.json", "pkg");
+        assert!(update.check(ws, "mods/owned/manifest.json", "pkg", true).is_ok());
+        assert!(update.check(ws, "mods/owned/new.dll", "pkg", true).is_ok());
+        assert!(update.check(ws, "mods/new/new.dll", "pkg", true).is_ok());
+        update.claim("mods/new/new.dll", "pkg");
+        fs::create_dir_all(ws.join("mods/new")).unwrap();
+        assert!(update.check(ws, "mods/new/manifest.json", "pkg", true).is_ok());
+        for path in ["mods/manual/manifest.json", "mods/manual/new.dll", "mods/owned/local.ini", "mods/owned", "mods"] {
+            assert!(update.check(ws, path, "pkg", true).is_err(), "{path}");
+            assert!(update.check(ws, path, "pkg", false).is_err(), "{path}");
+        }
+        assert!(update.check(ws, "mods/owned/new.dll", "other", true).is_err());
+        assert!(update.check(ws, "data/../mods/manual", "pkg", false).is_err());
+    }
+
+    #[test]
+    fn disabled_manifest_journal_restores_original_on_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let logical = "mods/child/manifest.json";
+        let closed = format!("{logical}.close");
+        fs::create_dir_all(ws.join("mods/child")).unwrap();
+        fs::write(ws.join(&closed), b"old").unwrap();
+        let mut journal = Journal::begin(ws).unwrap();
+        journal.disabled.insert(logical.into(), "child".into());
+        let physical = journal.destination(ws, logical, "child").unwrap();
+        assert_eq!(physical, closed);
+        journal.delete_file(ws, &physical).unwrap();
+        journal.write_file(ws, &physical, b"new").unwrap();
+        assert_eq!(fs::read(ws.join(&closed)).unwrap(), b"new");
+        assert!(!ws.join(logical).exists());
+        drop(journal);
+        assert!(recover_pending(ws).unwrap());
+        assert_eq!(fs::read(ws.join(&closed)).unwrap(), b"old");
+        assert!(!ws.join(logical).exists());
+    }
 
     /// Lamium-0.4.0-client-windows-x64.zip 的真实布局：所有条目都在 `Lamium/` 下，根目录没有文件。
     const LAMIUM: &[&str] = &[

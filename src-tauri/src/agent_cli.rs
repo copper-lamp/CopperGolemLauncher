@@ -12,6 +12,8 @@ const MAX_REQUEST: u64 = 64 * 1024;
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     HostStatus,
+    #[cfg(all(windows, target_arch="x86_64"))]
+    BeddConnect { operation: String },
     LogsTail { lines: usize },
     InstanceList,
     ModuleList,
@@ -55,6 +57,9 @@ fn handle(kernel: &KernelContext, profile: &Path, id: uuid::Uuid) -> io::Result<
     fs::remove_file(request)?;
     let result = if bytes.len() as u64 <= MAX_REQUEST {
         match serde_json::from_slice::<Request>(&bytes) {
+            #[cfg(all(windows, target_arch="x86_64"))]
+            Ok(Request::BeddConnect { operation }) if operation == id.to_string() =>
+                crate::platform::launch::bedd::connect(kernel, &root, id),
             Ok(request) => execute(kernel, request),
             Err(_) => Err(("invalid_request", "Invalid command or parameters")),
         }
@@ -84,7 +89,9 @@ fn execute(kernel: &KernelContext, request: Request) -> Result<Value, (&'static 
         instance_source::managed_instance_name(kernel, id).map_err(|_| ("instance_unavailable", "Managed instance is unavailable"))
     };
     match request {
-        Request::HostStatus => Ok(json!({"ready":true,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"logsDir":kernel.paths().logs_dir()})),
+        #[cfg(all(windows, target_arch="x86_64"))]
+        Request::BeddConnect { .. } => Err(("invalid_request", "Invalid operation ID")),
+        Request::HostStatus => Ok(json!({"ready":true, "hostPid":std::process::id(), "beddV2":cfg!(all(windows,target_arch="x86_64")),"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"logsDir":kernel.paths().logs_dir()})),
         Request::LogsTail { lines } => {
             use std::io::{Seek, SeekFrom};
             if !(1..=500).contains(&lines) { return Err(("invalid_request", "Lines must be 1–500")); }

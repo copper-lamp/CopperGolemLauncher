@@ -302,6 +302,38 @@ export interface ModView {
   icon: string | null;
   /** 来源内容 id：从内容目录安装的模组才有，手动导入为 null（详情页跳转用）。 */
   source_id: string | null;
+  lip_package?: { key: string; id: string; variant: string; version: string; explicit: boolean } | null;
+}
+
+export interface PcModEntry {
+  key: string;
+  status: 'available' | 'current' | 'incompatible' | 'pending' | 'failed' | 'local' | 'unavailable';
+  current_version: string;
+  source_id?: string | null;
+  target_version?: string | null;
+  reason?: string | null;
+  icon?: string | null;
+  folders?: string[];
+}
+
+export interface PcModPlan {
+  token: string;
+  changes: { key: string; from?: string | null; to?: string | null; kind?: string }[];
+  notes: string[];
+}
+
+export function pcModsUpdates(name: string, force: boolean, allowPrerelease: boolean) {
+  return call<{ checked_at: number; entries: PcModEntry[]; reason?: string | null; status: 'ok' | 'partial' | 'unavailable' | 'blocked' }>(
+    'home_pc_mods_updates', { name, force, allowPrerelease }, { timeoutMs: 180_000, silent: true },
+  );
+}
+
+export function pcModsPlan(name: string, expected: Record<string, string>, allowPrerelease: boolean) {
+  return call<PcModPlan>('home_pc_mods_plan', { name, keys: Object.keys(expected), expected, allowPrerelease }, { timeoutMs: 180_000 });
+}
+
+export function pcModsApply(name: string, token: string) {
+  return call<void>('home_pc_mods_apply', { name, token }, { timeoutMs: 3_600_000 });
 }
 
 /** 模组清单结果（`skipped` 为缺少清单被跳过的目录数）。 */

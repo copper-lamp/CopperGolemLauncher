@@ -15,6 +15,7 @@ use crate::modules::home::mods;
 use crate::modules::home::{OpenDirKind, VersionMetaUpdate, VersionView};
 use crate::services::instance_metadata as meta;
 use crate::services::playtime::{CompanionInfo, PlaySession};
+use crate::services::telemetry::{try_report_kernel, ErrorCode, Stage};
 use crate::state::KernelContext;
 
 use super::mod_market;
@@ -91,13 +92,15 @@ pub fn home_version_delete(kernel: State<'_, KernelContext>, name: String) -> Co
 pub async fn home_launch(kernel: State<'_, KernelContext>, name: String, login: Option<LaunchLogin>) -> CommandResult<LaunchOutcome> {
     #[cfg(windows)]
     if crate::modules::home::compat_directory::is_id(&name) && matches!(&login, Some(LaunchLogin::Managed { .. })) {
-        return Err(launch_failure(KernelError::InvalidArgument("managed_session_disabled_or_unsupported".into())));
+        return Err(into_command_error(KernelError::InvalidArgument("managed_session_disabled_or_unsupported".into())));
     }
     #[cfg(windows)]
-    if let Some(start) = crate::modules::home::HomeModule::prepare_direct_launch(kernel.inner(), &name, Vec::new()).map_err(launch_failure)? {
+    if let Some(start) = crate::modules::home::HomeModule::prepare_direct_launch(kernel.inner(), &name, Vec::new())
+        .map_err(|error| launch_failure_at(Stage::DirectLaunch, error))?
+    {
         return tauri::async_runtime::spawn_blocking(start).await
             .map_err(|e| into_command_error(KernelError::Module(e.to_string())))?
-            .map_err(launch_failure);
+            .map_err(|error| launch_failure_at(Stage::DirectLaunch, error));
     }
     let ctx=crate::modules::home::launch::LaunchCtx::from_kernel(kernel.inner());
     #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -117,13 +120,19 @@ pub type LaunchLogin = crate::modules::home::game_sessions::Login;
 pub enum LaunchLogin { System {}, Managed { account_id: String } }
 
 fn launch_failure(error: KernelError) -> crate::error::CommandError {
-    use crate::services::telemetry::{try_report_error, ErrorCode};
-    match &error {
-        KernelError::Cancelled(_) | KernelError::InvalidArgument(_) | KernelError::Conflict(_) => {},
-        KernelError::Io(_) => try_report_error(ErrorCode::GameLaunchIo),
-        KernelError::Http(_) => try_report_error(ErrorCode::GameLaunchNetwork),
-        _ => try_report_error(ErrorCode::GameLaunchFailed),
-    }
+    launch_failure_at(Stage::GameLaunch, error)
+}
+
+fn launch_failure_at(stage: Stage, error: KernelError) -> crate::error::CommandError {
+    let code = match &error {
+        KernelError::Cancelled(_) | KernelError::InvalidArgument(_) | KernelError::Conflict(_) => {
+            return into_command_error(error);
+        }
+        KernelError::Io(_) => ErrorCode::GameLaunchIo,
+        KernelError::Http(_) => ErrorCode::GameLaunchNetwork,
+        _ => ErrorCode::GameLaunchFailed,
+    };
+    try_report_kernel(code, stage, &error);
     into_command_error(error)
 }
 
@@ -532,6 +541,27 @@ pub async fn home_mods_updates(
     mod_market::check_updates(kernel.inner(), &name)
         .await
         .map_err(into_command_error)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn home_pc_mods_updates(kernel: State<'_, KernelContext>, name: String, force: bool, allow_prerelease: Option<bool>)
+    -> CommandResult<super::pc_mod_updates::CheckResult> {
+    super::pc_mod_updates::check(kernel.inner(), &name, force, allow_prerelease.unwrap_or(false)).await.map_err(into_command_error)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn home_pc_mods_plan(kernel: State<'_, KernelContext>, name: String, keys: Vec<String>,
+    expected: std::collections::BTreeMap<String, String>, allow_prerelease: Option<bool>)
+    -> CommandResult<super::pc_mod_updates::Preview> {
+    super::pc_mod_updates::plan(kernel.inner(), &name, keys, expected, allow_prerelease.unwrap_or(false)).await.map_err(into_command_error)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn home_pc_mods_apply(kernel: State<'_, KernelContext>, name: String, token: String) -> CommandResult<()> {
+    super::pc_mod_updates::apply(kernel.inner(), &name, &token).await.map_err(into_command_error)
 }
 
 // ---------------------------------------------------------------- 模组管理

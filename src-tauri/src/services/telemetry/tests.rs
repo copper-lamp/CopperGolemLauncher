@@ -10,7 +10,14 @@ fn runtime(at: i64, duration_ms: i64) -> Record {
 }
 
 fn error(at: i64, code: ErrorCode, count: u64) -> Record {
-    record(at, Kind::Error { code, count })
+    record(
+        at,
+        Kind::Error {
+            code,
+            count,
+            context: None,
+        },
+    )
 }
 
 fn wire(delivery: &posthog::Delivery) -> Value {
@@ -204,4 +211,61 @@ fn accepts_only_project_token_shape() {
     ] {
         assert!(posthog::project_authorization(invalid).is_none());
     }
+}
+
+#[test]
+fn diagnostic_errors_merge_only_when_context_matches_and_never_send_messages() {
+    let mut db = Outbox::open(std::path::Path::new(":memory:")).unwrap();
+    let mut context = Context::new(
+        Stage::InstallInstance,
+        Cause::PermissionDenied,
+        Some(999),
+        Some("1.26.51.1"),
+    );
+    context.os_version = diagnostics::Version::parse("10.0.22631");
+    let entry = |context| {
+        record(
+            NOW - HOUR_MS,
+            Kind::Error {
+                code: ErrorCode::GameInstallFailed,
+                count: 1,
+                context: Some(context),
+            },
+        )
+    };
+    let other = Context::new(
+        Stage::PreparePackage,
+        Cause::HttpStatus,
+        Some(503),
+        Some("C:/private/account"),
+    );
+    db.push_batch(
+        "epoch",
+        [entry(context), entry(other), entry(context)].into_iter(),
+    )
+    .unwrap();
+    let payload = wire(&db.take_batch("epoch", NOW).unwrap().unwrap());
+    let events = payload["batch"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    let props = &events[0]["properties"];
+    assert_eq!(props["count"], 2);
+    assert_eq!(props["diagnostic_schema"], 1);
+    assert_eq!(props["failure_stage"], "install_instance");
+    assert_eq!(props["failure_cause"], "permission_denied");
+    assert_eq!(props["game_version"], "1.26.51.1");
+    assert_eq!(props["os_version"], "10.0.22631");
+    assert!(props.get("http_status").is_none());
+    assert_eq!(events[1]["properties"]["http_status"], 503);
+    assert!(events[1]["properties"].get("game_version").is_none());
+    assert!(!payload.to_string().contains("private"));
+    let legacy = serde_json::json!({"id":"old","platform":"windows","app_version":"0.1.3","timestamp_ms": NOW-HOUR_MS,"kind":"error","code":"GAME_INSTALL_FAILED","count":3});
+    let legacy: Record = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        legacy.kind,
+        Kind::Error {
+            count: 3,
+            context: None,
+            ..
+        }
+    ));
 }

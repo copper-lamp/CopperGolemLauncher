@@ -14,6 +14,8 @@ Commands:
   game launch --instance ID [--arg=VALUE ...]
   game status --instance ID
   request get UUID
+  bedd authorize BEDD_EXE HOME INSTANCES | bedd revoke
+  bedd connect --operation UUID
 
 On Windows, instance list includes configured LeviLauncher and BedrockBoot instances.
 Use the listed ID to launch or query status. Compatibility launch uses game login only.
@@ -37,6 +39,7 @@ fn run() -> Result<(u8, Value), Failure> {
     let mut executable = None;
     let mut timeout = 30u64;
     let mut instance = None;
+    let mut operation = None;
     let mut lines: Option<usize> = None;
     let mut extra_args = Vec::new();
     let mut args = env::args().skip(1);
@@ -50,6 +53,7 @@ fn run() -> Result<(u8, Value), Failure> {
             "--json" | "--non-interactive" if !arg.contains('=') => {},
             "--profile" => profile = Some(PathBuf::from(value(&mut args)?)),
             "--launcher" => executable = Some(PathBuf::from(value(&mut args)?)),
+            "--operation" => operation = Some(uuid::Uuid::parse_str(&value(&mut args)?).map_err(|_| fail(2,"usage","Expected operation UUID"))?),
             "--instance" => instance = Some(value(&mut args)?),
             "--timeout" => timeout = value(&mut args)?.parse().ok().filter(|n| (1..=600).contains(n))
                 .ok_or_else(|| fail(2, "usage", "Timeout must be 1–600 seconds"))?,
@@ -62,9 +66,10 @@ fn run() -> Result<(u8, Value), Failure> {
     }
     let words: Vec<_> = positional.iter().map(String::as_str).collect();
     if lines.is_some() && words != ["logs", "tail"] { return Err(fail(2, "usage", "--lines is only valid with logs tail")); }
+    if operation.is_some() && words != ["bedd", "connect"] { return Err(fail(2, "usage", "--operation requires bedd connect")); }
     if words == ["schema"] && instance.is_none() && extra_args.is_empty() {
         return Ok((0, json!({"schemaVersion":1,"requestId":null,"data":{
-            "name":"cglctl","commands":["schema","doctor","host status","logs tail","module list","module deploy","instance list","game launch","game status","request get"],
+            "name":"cglctl","commands":["schema","doctor","host status","logs tail","module list","module deploy","instance list","game launch","game status","request get","bedd connect","bedd authorize","bedd revoke"],
             "help":HELP,"exitCodes":{"success":0,"usage":2,"unavailable":3,"permission":4,"failed":5,"timeout":6}
         }})));
     }
@@ -74,6 +79,8 @@ fn run() -> Result<(u8, Value), Failure> {
         _ => None,
     };
     let request = match words.as_slice() {
+        ["bedd", "connect"] if operation.is_some() && instance.is_none() && extra_args.is_empty() => json!({"command":"bedd_connect","operation":operation.unwrap().to_string()}),
+        ["bedd", "authorize", _, _, _] | ["bedd","revoke"] => Value::Null,
         ["logs", "tail"] if instance.is_none() && extra_args.is_empty() => json!({"command":"logs_tail","lines":lines.unwrap_or(50)}),
         ["doctor"] | ["host", "status"] if instance.is_none() && extra_args.is_empty() => json!({"command":"host_status"}),
         ["module", "list"] if instance.is_none() && extra_args.is_empty() => json!({"command":"module_list"}),
@@ -88,8 +95,26 @@ fn run() -> Result<(u8, Value), Failure> {
     let default_root = || env::var_os("APPDATA").map(PathBuf::from).map(|p| p.join("com.copperlamp.coppergolem"));
     let root = profile.clone().or_else(default_root).filter(|path| path.is_absolute())
         .ok_or_else(|| fail(2, "usage", "Supply an absolute --profile directory"))?;
+    if words.starts_with(&["bedd"]) && request.is_null() {
+        let grant = root.join("bedd-access-v2.json");
+        if words[1] == "authorize" {
+            let exe = PathBuf::from(words[2]).canonicalize().map_err(io_failure)?;
+            if !exe.is_file() || !exe.ends_with("BeDD.exe") { return Err(fail(2,"usage","Expected BeDD.exe")); }
+            let directory = |s: &str| {
+                let path = PathBuf::from(s);
+                fs::create_dir_all(&path).map_err(io_failure)?;
+                path.canonicalize().map_err(io_failure)
+            };
+            let data = json!({"exe":exe, "home":directory(words[3])?, "instances":directory(words[4])?});
+            fs::create_dir_all(&root).map_err(io_failure)?;
+            let mut staged = tempfile::NamedTempFile::new_in(&root).map_err(io_failure)?;
+            staged.write_all(data.to_string().as_bytes()).map_err(io_failure)?;
+            staged.persist(grant).map_err(|e| io_failure(e.error))?;
+        } else if grant.exists() { fs::remove_file(grant).map_err(io_failure)?; }
+        return Ok((0,json!({"schemaVersion":1,"requestId":null,"data":{"authorized":words[1]=="authorize"}})));
+    }
     let queue = root.join("agent-cli");
-    let id = requested.unwrap_or_else(uuid::Uuid::new_v4);
+    let id = requested.or(operation).unwrap_or_else(uuid::Uuid::new_v4);
     let response = queue.join(format!("{id}.response.json"));
     if requested.is_none() {
         let exe = executable.or_else(|| env::var_os("COPPER_LAUNCHER").map(PathBuf::from))

@@ -87,6 +87,17 @@ pub struct ModView {
     pub icon: Option<String>,
     /// 该模组对应的内容下载记录 id（手动导入的模组为 None，「详情」入口据此启用）。
     pub source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_package: Option<LipPackageView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LipPackageView {
+    pub key: String,
+    pub id: String,
+    pub variant: String,
+    pub version: String,
+    pub explicit: bool,
 }
 
 /// 模组清单结果。
@@ -152,6 +163,18 @@ pub fn list_mods(kernel: &KernelContext, name: &str) -> Result<ModListResult, Ke
     // 加载器本体由实例加载器管理：列表里隐藏，避免用户把它当普通模组删除。
     result.mods.retain(|view| !is_levilamina_view(view));
     Ok(result)
+}
+
+/// Keep UI file changes (especially manifest toggles) outside a lip transaction.
+#[cfg(windows)]
+fn lock_mod_write(root: &Path) -> Result<Option<crate::services::lip_engine::WorkspaceLock>, KernelError> {
+    use crate::services::{lip_engine as lip, loader_recovery};
+    let Some(workspace) = root.parent().filter(|parent| parent.join(".lip").is_dir()) else { return Ok(None) };
+    let lock = lip::acquire_workspace_lock(workspace).map_err(loader_recovery::map_lip)?;
+    if lip::workspace::has_pending(workspace) {
+        return Err(KernelError::Conflict("recovery_required".into()).with_code("pc_mod_updates", "recovery_required"));
+    }
+    Ok(Some(lock))
 }
 
 /// List only installed Android preload-native modules with a safe shared-library entry.
@@ -230,6 +253,8 @@ pub fn set_mods_enabled(
     enabled: bool,
 ) -> Result<usize, KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     let mut changed = 0usize;
     for folder in folders {
         ensure_mod_manageable(&root, folder)?;
@@ -249,7 +274,11 @@ pub fn remove_mods(
     folders: &[String],
 ) -> Result<usize, KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     let mut removed = 0usize;
+    #[cfg(windows)]
+    for folder in folders { crate::commands::pc_mod_updates::ensure_unowned(&root, folder)?; }
     for folder in folders {
         ensure_mod_manageable(&root, folder)?;
         remove_mod_at(&root, folder)?;
@@ -269,6 +298,8 @@ pub fn import_zip(
     overwrite: bool,
 ) -> Result<ModView, KernelError> {
     let root = mods_dir(kernel, name, true)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     let view = import_zip_at(&root, Path::new(source), overwrite)?;
     publish_changed(kernel, name);
     Ok(view)
@@ -285,6 +316,8 @@ pub fn import_dll(
     overwrite: bool,
 ) -> Result<ModView, KernelError> {
     let root = mods_dir(kernel, name, true)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     let view = import_dll_at(
         &root,
         Path::new(source),
@@ -305,6 +338,8 @@ pub fn set_mod_enabled(
     enabled: bool,
 ) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     ensure_mod_manageable(&root, folder)?;
     set_enabled_at(&root, folder, enabled)?;
     publish_changed(kernel, name);
@@ -314,6 +349,10 @@ pub fn set_mod_enabled(
 /// 删除模组（移除整个模组文件夹）。
 pub fn remove_mod(kernel: &KernelContext, name: &str, folder: &str) -> Result<(), KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
+    #[cfg(windows)]
+    crate::commands::pc_mod_updates::ensure_unowned(&root, folder)?;
     ensure_mod_manageable(&root, folder)?;
     remove_mod_at(&root, folder)?;
     publish_changed(kernel, name);
@@ -333,6 +372,8 @@ pub fn save_mod_manifest(
     author: &str,
 ) -> Result<ModView, KernelError> {
     let root = mods_dir(kernel, name, false)?;
+    #[cfg(windows)]
+    let _guard = lock_mod_write(&root)?;
     ensure_mod_manageable(&root, folder)?;
     let view = save_manifest_at(&root, folder, mod_name, entry, version, mod_type, author)?;
     publish_changed(kernel, name);
@@ -373,6 +414,26 @@ pub(crate) fn list_mods_at(root: &Path) -> Result<ModListResult, KernelError> {
     }
     mods.sort_by_key(|m| m.folder.to_lowercase());
     Ok(ModListResult { mods, skipped })
+}
+
+/// Scan only manifest metadata for background market work (never read local images here).
+#[cfg(windows)]
+pub(crate) fn local_manifest_summaries(root: &Path) -> Result<Vec<(String, String, String)>, KernelError> {
+    let mut result = Vec::new();
+    if !root.is_dir() { return Ok(result); }
+    let canonical = root.canonicalize()?;
+    for entry in std::fs::read_dir(root)?.flatten() {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if folder.starts_with('.') || !path.is_dir() || !path.canonicalize().is_ok_and(|p| p == canonical.join(&folder)) { continue; }
+        if let Some((manifest, _)) = load_manifest(&path) {
+            if !is_levilamina_mod(&folder, &manifest) {
+                result.push((folder, manifest.name, manifest.version));
+            }
+        }
+    }
+    result.sort();
+    Ok(result)
 }
 
 /// 启用 / 停用：清单文件改名（幂等，状态已一致时直接返回）。
@@ -474,6 +535,8 @@ fn import_zip_at(root: &Path, source: &Path, overwrite: bool) -> Result<ModView,
         .map_err(|e| KernelError::InvalidArgument(format!("压缩包解析失败: {e}")))?;
 
     let layout = inspect_archive(&mut archive)?;
+    #[cfg(windows)]
+    crate::commands::pc_mod_updates::ensure_unowned(root, &layout.folder)?;
     let target = root.join(&layout.folder);
     if target.exists() && !overwrite {
         return Err(KernelError::Conflict(format!(
@@ -528,6 +591,8 @@ fn import_dll_at(
         return Err(KernelError::InvalidArgument("DLL 文件过大".into()));
     }
 
+    #[cfg(windows)]
+    crate::commands::pc_mod_updates::ensure_unowned(root, &folder)?;
     let target = root.join(&folder);
     if target.exists() && !overwrite {
         return Err(KernelError::Conflict(format!("模组文件夹 `{folder}` 已存在")));
@@ -1044,6 +1109,7 @@ fn to_view(dir: &Path, folder: String, manifest: ModManifest, enabled: bool) -> 
         description: manifest.description,
         icon,
         source_id: None,
+        lip_package: None,
     }
 }
 

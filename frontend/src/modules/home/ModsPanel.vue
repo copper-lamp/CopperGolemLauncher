@@ -26,6 +26,8 @@ const props = defineProps<{
   updatableCount: number;
   importing: boolean;
   updating: boolean;
+  checking?: boolean;
+  managed?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -116,7 +118,7 @@ onUnmounted(() => {
     <div class="panel__actions">
       <CoButton
         variant="secondary"
-        :disabled="busy || updatableCount === 0"
+        :disabled="busy || checking || updatableCount === 0"
         @click="emit('updateAll')"
       >
         <RefreshCw :size="15" :class="{ 'panel__spin': updating }" />
@@ -155,7 +157,7 @@ onUnmounted(() => {
         <CoButton
           variant="secondary"
           size="sm"
-          :disabled="busy || selectedUpdatable === 0"
+          :disabled="busy || checking || selectedUpdatable === 0"
           @click="emit('updateSelected')"
         >
           <RefreshCw :size="14" />
@@ -167,7 +169,7 @@ onUnmounted(() => {
         <CoButton variant="secondary" size="sm" :disabled="busy" @click="emit('disable')">
           {{ t("module.home.mods.disable") }}
         </CoButton>
-        <CoButton variant="danger" size="sm" :disabled="busy" @click="emit('remove')">
+        <CoButton v-if="!managed" variant="danger" size="sm" :disabled="busy" @click="emit('remove')">
           {{ t("module.home.mods.remove") }}
         </CoButton>
       </div>

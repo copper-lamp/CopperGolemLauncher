@@ -83,7 +83,7 @@ fn embed_app_manifest() {
     }
     // 资源 ID 1 / 类型 24（RT_MANIFEST）。
     let content = format!(
-        "1 24 \"{}\"\n",
+        "#pragma code_page(65001)\n1 24 \"{}\"\n",
         manifest_file.display().to_string().replace('\\', "\\\\")
     );
     if let Err(error) = std::fs::write(&resource_file, content) {

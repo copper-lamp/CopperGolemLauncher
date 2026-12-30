@@ -181,6 +181,7 @@
     },
     "privacy": {
       "analytics": "Participate in the user improvement program",
+      "analytics_summary": "When enabled, the launcher sends anonymous usage statistics and structured failure diagnostics, such as the failed step, cause category, OS version, and process architecture. It does not send raw logs, stack traces, paths, or account data. Turning it off stops collection and clears pending uploads.",
       "agreements": "Agreements",
       "eula": "End User License Agreement (EULA)",
       "open_source_license": "Open-source license",

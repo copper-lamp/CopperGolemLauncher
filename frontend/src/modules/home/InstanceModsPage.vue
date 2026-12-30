@@ -13,13 +13,16 @@
 
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Package, Upload } from "@lucide/vue";
+import { ChevronRight, Package, Upload } from "@lucide/vue";
+import PcModCover from "./PcModCover.vue";
 
 import { useI18n } from "../../i18n";
 import { usePlatform } from "../../composables/usePlatform";
 import { showToast } from "../../composables/useToast";
 import { isKernelApiError } from "../../api/core";
 import ModEditDialog from "./ModEditDialog.vue";
+import { usePcMods, checkPcMods, pcMessage } from './pcMods';
+import PcModPreview from './PcModPreview.vue';
 import ModRow from "./ModRow.vue";
 import ModsPanel from "./ModsPanel.vue";
 import InstanceSearchBox from "./InstanceSearchBox.vue";
@@ -40,7 +43,7 @@ import {
   homeModsUpdates,
   type ModView,
 } from "../../api/home";
-import { onModsChanged } from "../../events";
+import { onContentInstallFinished, onModsChanged } from "../../events";
 import { useVersionInstance } from "./useVersionInstance";
 import { useCompatibilityText } from '../../services/compatibility-messages';
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -49,10 +52,14 @@ type ModFilter = "all" | "enabled" | "disabled" | "updatable";
 
 const { t } = useI18n();
 const router = useRouter();
-const { isAndroid } = usePlatform();
+const { isAndroid, isWindows } = usePlatform();
 const { currentName, current } = useVersionInstance();
 const compatText = useCompatibilityText();
 
+const unsupported = computed(() => !isAndroid.value && !!current.value?.compatibility);
+const managedDesktop = computed(() => isWindows.value && !isAndroid.value && !!current.value && !unsupported.value
+  && !current.value.is_android && !!current.value.loader && current.value.mode !== 'uwp');
+const updateEnvironment = () => JSON.stringify([current.value?.loader, current.value?.game_version]);
 const mods = ref<ModView[]>([]);
 /** 安卓模组页与原生模块页分视图：这里不重复展示 `preload-native`。 */
 const baseMods = computed(() => isAndroid.value ? mods.value.filter((mod) => mod.mod_type !== "preload-native") : mods.value);
@@ -62,7 +69,14 @@ const errorText = ref("");
 const search = ref("");
 const filter = ref<ModFilter>("all");
 const selectedFolders = ref<string[]>([]);
-const updates = ref<Record<string, string>>({});
+const androidUpdates = ref<Record<string, string>>({});
+const { state: pc, status, count, busy, plan, byFolder, targets, preview, apply } = usePcMods(
+  () => managedDesktop.value ? currentName.value : '', () => baseMods.value, updateEnvironment,
+);
+const updates = computed<Record<string, string>>(() => isAndroid.value ? androidUpdates.value : Object.fromEntries(
+  [...byFolder.value].flatMap(([folder, entry]) => entry.status === 'available' && entry.target_version && !entry.key.startsWith('local:')
+    ? [[folder, entry.target_version]] : []),
+));
 const importing = ref(false);
 const updating = ref(false);
 const editOpen = ref(false);
@@ -72,7 +86,7 @@ const editTarget = computed(
   () => mods.value.find((mod) => mod.folder === selectedFolders.value[0]) ?? null,
 );
 
-const updateCount = computed(() => Object.keys(updates.value).length);
+const updateCount = computed(() => isAndroid.value ? Object.keys(updates.value).length : count.value);
 
 const counts = computed(() => ({
   all: baseMods.value.length,
@@ -109,6 +123,7 @@ const filtered = computed(() => {
     if (!query) return true;
     return (
       mod.name.toLowerCase().includes(query) ||
+      mod.lip_package?.key.toLowerCase().includes(query) ||
       mod.folder.toLowerCase().includes(query) ||
       mod.mod_type.toLowerCase().includes(query) ||
       mod.author.toLowerCase().includes(query) ||
@@ -116,6 +131,35 @@ const filtered = computed(() => {
     );
   });
 });
+
+const expandedPackages = ref(new Set<string>());
+const packageSizes = computed(() => {
+  const sizes = new Map<string, number>();
+  for (const mod of baseMods.value) {
+    const key = mod.lip_package?.key;
+    if (key) sizes.set(key, (sizes.get(key) ?? 0) + 1);
+  }
+  return sizes;
+});
+const visibleGroups = computed(() => {
+  const groups = new Map<string, ModView[]>();
+  for (const mod of filtered.value) {
+    const key = !isAndroid.value && mod.lip_package ? `lip:${mod.lip_package.key}` : `folder:${mod.folder}`;
+    const rows = groups.get(key);
+    if (rows) rows.push(mod);
+    else groups.set(key, [mod]);
+  }
+  return [...groups].map(([key, rows]) => ({
+    key, rows, first: rows[0],
+    grouped: key.startsWith("lip:") && (packageSizes.value.get(rows[0].lip_package?.key ?? "") ?? 0) > 1,
+  }));
+});
+function toggleGroup(key: string) {
+  const next = new Set(expandedPackages.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedPackages.value = next;
+}
 
 const selectedMods = computed(() =>
   baseMods.value.filter((mod) => selectedFolders.value.includes(mod.folder)),
@@ -126,8 +170,9 @@ const selectedMod = computed(
   () => baseMods.value.find((mod) => mod.folder === selectedFolders.value[0]) ?? null,
 );
 
+const managedSelection = computed(() => !isAndroid.value && selectedMods.value.some(mod => mod.lip_package));
 const selectedUpdatable = computed(
-  () => selectedMods.value.filter((mod) => updates.value[mod.folder]).length,
+  () => isAndroid.value ? selectedMods.value.filter((mod) => updates.value[mod.folder]).length : targets(selectedMods.value).size,
 );
 
 const emptyText = computed(() => {
@@ -137,8 +182,10 @@ const emptyText = computed(() => {
   return t("module.home.mods.empty");
 });
 
-async function refresh() {
-  if (!isAndroid.value && current.value?.compatibility && !current.value.compatibility.capabilities.loader) { mods.value = []; selectedFolders.value = []; loading.value = false; return; }
+let generation = 0;
+async function refresh(force = false) {
+  const request = ++generation;
+  if (unsupported.value) { mods.value = []; selectedFolders.value = []; loading.value = false; return; }
   // 实例名还没解析出来（刚进页面 / 刚切实例）：空名字会被后端拒绝成「版本名不能为空」，
   // 那个错误还会晚于随后成功的请求落到 UI，把已经读到的列表盖成一条报错。
   const name = currentName.value;
@@ -150,12 +197,12 @@ async function refresh() {
     loading.value = false;
     return;
   }
-  loading.value = true;
+  loading.value = isAndroid.value || !mods.value.length;
   errorText.value = "";
   try {
     const result = await homeModsList(name);
     // 请求期间实例已切换：丢弃过期结果，别让旧实例的列表盖掉新实例。
-    if (name !== currentName.value) return;
+    if (name !== currentName.value || request !== generation) return;
     mods.value = result.mods;
     skipped.value = result.skipped;
     // 选中项可能已被删除或改名。
@@ -163,49 +210,73 @@ async function refresh() {
       result.mods.some((mod) => mod.folder === folder),
     );
   } catch (e) {
-    if (name !== currentName.value) return;
+    if (name !== currentName.value || request !== generation) return;
     errorText.value = String(e);
     mods.value = [];
     skipped.value = 0;
     selectedFolders.value = [];
   } finally {
-    if (name === currentName.value) loading.value = false;
+    if (name === currentName.value && request === generation) loading.value = false;
   }
-  if (name !== currentName.value) return;
-  await refreshUpdates(name);
+  if (name !== currentName.value || request !== generation) return;
+  if (errorText.value) return;
+  if (!isAndroid.value) {
+    if (managedDesktop.value) void checkPcMods(name, mods.value, force, updateEnvironment());
+    return;
+  }
+  await refreshUpdates(name, request);
 }
 
 /** 更新检查是网络请求：列表先渲染，徽标后补，不阻塞首屏。 */
-async function refreshUpdates(name: string) {
+async function refreshUpdates(name: string, request: number) {
   try {
     const list = await homeModsUpdates(name);
-    if (name !== currentName.value) return;
+    if (name !== currentName.value || request !== generation) return;
     const map: Record<string, string> = {};
     for (const update of list) map[update.folder] = update.latest_version;
-    updates.value = map;
+    androidUpdates.value = map;
   } catch {
-    updates.value = {};
+    if (name === currentName.value && request === generation) androidUpdates.value = {};
   }
 }
 
+let disposed = false;
+let offInstall: (() => void) | undefined;
 let dispose: (() => void) | null = null;
 
 onMounted(() => {
   void refresh();
   dispose = null;
+  if (!isAndroid.value) void onContentInstallFinished(() => {
+    if (managedDesktop.value && !disposed) void refresh();
+  }).then(off => {
+    if (disposed) off();
+    else offInstall = off;
+  });
   void onModsChanged((name) => {
     if (name === currentName.value) void refresh();
   }).then((off) => {
-    dispose = off;
+    if (disposed) off();
+    else dispose = off;
   });
 });
 
 onUnmounted(() => {
+  disposed = true;
+  generation++;
+  offInstall?.();
   dispose?.();
   dispose = null;
 });
 
-watch(currentName, () => {
+watch([currentName, () => current.value?.loader, () => current.value?.game_version], ([name], [previous]) => {
+  if (managedDesktop.value && name === previous) void refresh(true);
+});
+watch([currentName, managedDesktop, unsupported], () => {
+  mods.value = [];
+  expandedPackages.value = new Set();
+  editOpen.value = false;
+  androidUpdates.value = {};
   selectedFolders.value = [];
   void refresh();
 });
@@ -302,6 +373,7 @@ async function setEnabled(mod: ModView, enabled: boolean) {
 }
 
 async function remove(mod: ModView) {
+  if (!isAndroid.value && mod.lip_package) return;
   if (!window.confirm(t("module.home.mods.remove_confirm", { name: mod.name }))) return;
   try {
     await homeModsRemove(currentName.value, mod.folder);
@@ -325,11 +397,22 @@ async function applyUpdates(folders: string[]) {
   }
 }
 
+async function commit() {
+  const name = currentName.value;
+  await apply();
+  if (!disposed && name === currentName.value && pc.value.phase === 'success') {
+    clearSelection();
+    void refresh();
+  }
+}
+
 function updateAll() {
+  if (!isAndroid.value) return void preview(baseMods.value);
   void applyUpdates(Object.keys(updates.value));
 }
 
 function updateSelected() {
+  if (!isAndroid.value) return void preview(selectedMods.value);
   void applyUpdates(
     selectedMods.value.filter((mod) => updates.value[mod.folder]).map((mod) => mod.folder),
   );
@@ -353,6 +436,7 @@ async function setEnabledMany(enabled: boolean) {
 }
 
 async function removeMany() {
+  if (managedSelection.value) return;
   const folders = selectedFolders.value;
   if (folders.length === 0) return;
   if (!window.confirm(t("module.home.mods.remove_many_confirm", { count: folders.length }))) return;
@@ -367,11 +451,12 @@ async function removeMany() {
 
 /** 详情跳转到内容下载的详情页；手动导入的模组没有来源，给出说明而不是空跳。 */
 function openDetail(mod: ModView) {
-  if (!mod.source_id) {
+  const source = mod.source_id || byFolder.value.get(mod.folder)?.source_id;
+  if (!source) {
     showToast(t("module.home.mods.detail_unavailable"), "info");
     return;
   }
-  void router.push(`/content/${mod.source_id}`);
+  void router.push(`/content/${source}`);
 }
 
 function editMod(mod: ModView) {
@@ -381,7 +466,7 @@ function editMod(mod: ModView) {
 </script>
 
 <template>
-  <p v-if="!isAndroid && current?.compatibility && !current.compatibility.capabilities.loader" class="mods__unsupported" role="status">{{ compatText('unsupported') }}</p>
+  <p v-if="unsupported" class="mods__unsupported" role="status">{{ compatText('unsupported') }}</p>
   <InstanceResourceLayout v-else :expanded="!isAndroid" :class="{ 'mods-management--desktop': !isAndroid }">
     <div class="mods__filters" role="tablist">
       <button
@@ -394,10 +479,16 @@ function editMod(mod: ModView) {
         @click="filter = item.value"
       >
         <span>{{ item.label }}</span>
-        <span class="chip__count">{{ item.count }}</span>
+        <span v-if="item.value !== 'updatable' || isAndroid || item.count || (pc.status === 'ok' && !pc.checking && !pc.expired && !loading)" class="chip__count">{{ item.count }}</span>
       </button>
     </div>
 
+    <p v-if="!isAndroid && !managedDesktop" role="status">{{ pcMessage('missing_loader') }}</p>
+    <div v-if="managedDesktop" class="pc-status">
+      <span role="status">{{ status }}</span>
+      <label><input v-model="pc.allowPrerelease" type="checkbox" :disabled="pc.checking || busy || loading" @change="refresh(true)" /> {{ pcMessage('prerelease') }}</label>
+      <button class="chip" type="button" :disabled="pc.checking || busy || loading" @click="refresh(true)">{{ pcMessage('retry') }}</button>
+    </div>
     <div class="mods__body">
       <div v-if="loading" class="mods__state">{{ t("common.loading") }}</div>
       <div v-else-if="errorText" class="mods__state">{{ errorText }}</div>
@@ -406,19 +497,40 @@ function editMod(mod: ModView) {
         <span>{{ emptyText }}</span>
       </div>
       <div v-else class="mods__list" role="listbox" :aria-multiselectable="!isAndroid">
+        <template v-for="group in visibleGroups" :key="group.key">
+          <div v-if="group.grouped" class="pc-package">
+            <button class="pc-package__toggle" type="button" :aria-expanded="expandedPackages.has(group.key)" @click="toggleGroup(group.key)">
+              <ChevronRight :size="16" :class="{ 'pc-package__chevron--open': expandedPackages.has(group.key) }" />
+              <span class="pc-package__cover"><PcModCover :mod="{ ...group.first, icon: null }" :market="byFolder.get(group.first.folder)?.icon" /></span>
+              <span class="pc-package__name">{{ group.first.lip_package?.id.split('/').pop() }}<small>{{ group.first.lip_package?.key }}</small></span>
+              <span class="pc-package__version">{{ group.first.lip_package?.version }}<template v-if="updates[group.first.folder]"> → {{ updates[group.first.folder] }}</template><small v-if="byFolder.get(group.first.folder)?.reason">{{ pcMessage(byFolder.get(group.first.folder)!.reason!) }}</small></span>
+            </button>
+            <button v-if="targets(group.rows).size" class="chip" type="button" :disabled="busy || pc.checking" @click="preview(group.rows)">{{ pcMessage('update') }}</button>
+          </div>
         <ModRow
-          v-for="mod in filtered"
+          v-for="mod in (!group.grouped || expandedPackages.has(group.key) ? group.rows : [])"
           :key="mod.folder"
+          :class="{ 'pc-child': group.grouped }"
           :mod="mod"
+          :desktop="!isAndroid"
+          :package-child="group.grouped"
+          :can-update="!isAndroid && !group.grouped && targets([mod]).size > 0 && !pc.checking"
+          :entry="byFolder.get(mod.folder)"
+          :pending="pc.checking"
+          :fallback-status="managedDesktop ? pc.status : 'blocked'"
+          :locked="busy"
+          :stale="pc.expired || pc.staleKeys.has(mod.lip_package?.key || '')"
           :selected="isSelected(mod.folder)"
           :hide-actions="isAndroid"
-          :update-version="updates[mod.folder] ?? null"
+          :update-version="group.grouped ? null : updates[mod.folder] ?? null"
           @toggle="toggle(mod.folder)"
           @detail="openDetail(mod)"
           @folder="openFolder"
           @enable="setEnabled(mod, !mod.enabled)"
           @remove="remove(mod)"
+          @update="preview([mod])"
         />
+        </template>
       </div>
     </div>
 
@@ -456,10 +568,12 @@ function editMod(mod: ModView) {
         v-else
         :selected-count="selectedFolders.length"
         :can-edit="selectedFolders.length === 1"
+        :managed="managedSelection"
         :selected-updatable="selectedUpdatable"
         :updatable-count="updateCount"
         :importing="importing"
-        :updating="updating"
+        :updating="updating || busy"
+        :checking="pc.checking || pc.expired || loading"
         @open-folder="openFolder"
         @import-zip="importZipPath"
         @import-zip-dialog="importZipDialog"
@@ -477,11 +591,29 @@ function editMod(mod: ModView) {
     </template>
   </InstanceResourceLayout>
 
+  <PcModPreview v-if="plan" :plan="plan" @cancel="plan = null" @apply="commit" />
   <ModEditDialog v-model:open="editOpen" :version-name="currentName" :mod="editTarget" />
 </template>
 
 <style scoped>
 /* 左：筛选按钮 + 整列模组。不套卡片，靠行底色区分层次。 */
+.pc-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--copper-space-2);
+  color: var(--copper-text-secondary);
+  font-size: var(--copper-font-size-xs);
+}
+.pc-package { display: flex; align-items: center; gap: var(--copper-space-2); background: var(--copper-surface-2); border-radius: var(--copper-radius-md); }
+.pc-package__toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--copper-space-2); padding: var(--copper-space-2); color: inherit; background: transparent; border: 0; text-align: start; cursor: pointer; }
+.pc-package__chevron--open { transform: rotate(90deg); }
+.pc-package__cover { flex: none; width: 34px; height: 34px; border-radius: var(--copper-radius-sm); }
+.pc-package__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.pc-package__name small, .pc-package__version small { display: block; color: var(--copper-text-secondary); overflow: hidden; text-overflow: ellipsis; }
+.pc-package__version { flex: none; font-size: var(--copper-font-size-xs); }
+.pc-child { padding-inline-start: var(--copper-space-5); }
 .mods__filters {
   flex-shrink: 0;
   display: flex;

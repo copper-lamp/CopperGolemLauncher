@@ -161,6 +161,7 @@ pub enum LoginErrorCode {
 struct LoginFailure {
     code: LoginErrorCode,
     detail: String,
+    http_status: Option<u16>,
 }
 
 impl LoginFailure {
@@ -168,7 +169,15 @@ impl LoginFailure {
         Self {
             code,
             detail: detail.into(),
+            http_status: None,
         }
+    }
+
+    fn with_http_status(mut self, status: reqwest::StatusCode) -> Self {
+        if !status.is_success() {
+            self.http_status = Some(status.as_u16());
+        }
+        self
     }
 
     /// 瞬时传输错误值得重试；OAuth 业务错误不重试。
@@ -453,7 +462,7 @@ impl AccountService {
             let failure = LoginFailure::new(
                 LoginErrorCode::Server,
                 format!("Microsoft 设备码请求失败（HTTP {}）：{}", status.as_u16(), detail.trim()),
-            );
+            ).with_http_status(status);
             log::warn!("[account] {}", failure.detail);
             fail_start(&handles, failure);
             return Err(KernelError::Account("微软登录服务暂时不可用，请稍后重试".into()));
@@ -507,8 +516,12 @@ impl AccountService {
         let key = LoginKey::Device(device_code);
         let interval = resp.get("interval").and_then(Value::as_u64).unwrap_or(5);
         let expires = info.expires_in_sec;
+        #[cfg(windows)]
+        let reauth_id = account_id.map(str::to_owned);
         self.runtime.spawn(async move {
-            poll_login_completion(handles, key, interval, expires, expected_xuid).await;
+            poll_login_completion(handles, key, interval, expires, expected_xuid,
+                #[cfg(windows)] reauth_id,
+            ).await;
         });
 
         Ok(info)
@@ -937,7 +950,7 @@ impl AccountService {
         reason: Option<&str>,
         code: Option<LoginErrorCode>,
     ) {
-        publish_login_state_event(&self.events, state, reason, code);
+        publish_login_state_event(&self.events, state, reason, code, None);
     }
 
     fn store_auth(&self, account_id: &str, auth: &BedrockAuth) -> Result<(), KernelError> {
@@ -1186,6 +1199,7 @@ async fn poll_login_completion(
     interval_sec: u64,
     expires_in_sec: u64,
     expected_xuid: Option<String>,
+    #[cfg(windows)] reauth_id: Option<String>,
 ) {
     let deadline = Instant::now() + Duration::from_secs(expires_in_sec.max(60));
     let mut interval = Duration::from_secs(interval_sec.max(1));
@@ -1242,6 +1256,7 @@ async fn poll_login_completion(
             return;
         }
 
+        let status = response.status();
         let body: Value = match response.json().await {
             Ok(body) => body,
             Err(error) => {
@@ -1251,7 +1266,7 @@ async fn poll_login_completion(
                     LoginFailure::new(
                         LoginErrorCode::Network,
                         format!("令牌响应解析失败: {error}"),
-                    ),
+                    ).with_http_status(status),
                 );
                 return;
             }
@@ -1292,7 +1307,7 @@ async fn poll_login_completion(
                     classify_oauth(
                         other,
                         body.get("error_description").and_then(Value::as_str),
-                    ),
+                    ).with_http_status(status),
                 );
                 return;
             }
@@ -1318,7 +1333,7 @@ async fn poll_login_completion(
         user_id: oid.clone().unwrap_or_default(),
     };
     #[cfg(windows)]
-    complete_windows_login(&handles, &key, msa, expected_xuid.as_deref()).await;
+    complete_windows_login(&handles, &key, msa, expected_xuid.as_deref(), reauth_id.as_deref()).await;
     #[cfg(not(windows))]
     complete_login(&handles, &key, msa, oid, expected_xuid.as_deref()).await;
 }
@@ -1327,12 +1342,12 @@ async fn poll_login_completion(
 ///
 /// 设备码轮询和内置授权码回调共用这一段；`key` 保证旧流程不会覆盖新流程。
 #[cfg(windows)]
-async fn complete_windows_login(handles: &LoginHandles, key: &LoginKey, msa: MsaCredentials, expected_xuid: Option<&str>) {
+async fn complete_windows_login(handles: &LoginHandles, key: &LoginKey, msa: MsaCredentials, expected_xuid: Option<&str>, reauth_id: Option<&str>) {
     use zeroize::Zeroizing;
     let access = Zeroizing::new(msa.access_token);
     let refresh = Zeroizing::new(msa.refresh_token);
     if !login_is_current(&handles.pending, key) { return; }
-    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None, None);
     let _refresh_guard = handles.refresh_lock.lock().await;
     if !login_is_current(&handles.pending, key) { return; }
     let (profile, prepared) = match managed::prepare_login(&handles.secret, &access, expected_xuid).await {
@@ -1344,15 +1359,22 @@ async fn complete_windows_login(handles: &LoginHandles, key: &LoginKey, msa: Msa
     }
     if !login_is_current(&handles.pending,key) { return; }
     let result = handles.db.with_conn(|conn| {
-        let established = conn.query_row("SELECT id FROM core_account WHERE xuid=?1 ORDER BY updated_at DESC LIMIT 1", [&profile.xuid], |r|r.get::<_,String>(0));
-        let id = match established { Ok(id)=>id, Err(rusqlite::Error::QueryReturnedNoRows) => {
-            if expected_xuid.is_some() { return Err(KernelError::Account("原账户已删除，请重新添加".into())); }
-            Uuid::new_v4().to_string()
-        }, Err(error)=>return Err(error.into()) };
-        managed::save_refresh(&handles.secret,&id,&refresh)?;
+        let tx = conn.transaction()?;
+        let id = reauth_id.map(str::to_owned).unwrap_or_else(|| Uuid::new_v4().to_string());
         let now=bedrock_auth::now_ms();
-        let saved=conn.execute("INSERT INTO core_account (id,gamertag,xuid,avatar_url,msa_user_id,active,created_at,updated_at,needs_login) VALUES (?1,?2,?3,?4,?5,0,?6,?6,0) ON CONFLICT(id) DO UPDATE SET gamertag=excluded.gamertag,avatar_url=COALESCE(excluded.avatar_url,core_account.avatar_url),msa_user_id=excluded.msa_user_id,updated_at=excluded.updated_at,needs_login=0",rusqlite::params![id,profile.gamertag,profile.xuid,profile.avatar,msa.user_id,now]);
-        if let Err(error)=saved { let _=managed::remove_refresh(&handles.secret,&id); return Err(error.into()); }
+        if reauth_id.is_some() {
+            let updated = tx.execute("UPDATE core_account SET gamertag=?2, avatar_url=COALESCE(?4,avatar_url), msa_user_id=?5, updated_at=?6, needs_login=0 WHERE id=?1 AND xuid=?3",
+                rusqlite::params![id,profile.gamertag,profile.xuid,profile.avatar,msa.user_id,now])?;
+            if updated != 1 { return Err(KernelError::Account("原账户已删除或身份已改变，请重新添加".into())); }
+        } else {
+            tx.execute("INSERT INTO core_account (id,gamertag,xuid,avatar_url,msa_user_id,active,created_at,updated_at,needs_login) VALUES (?1,?2,?3,?4,?5,0,?6,?6,0)",
+                rusqlite::params![id,profile.gamertag,profile.xuid,profile.avatar,msa.user_id,now])?;
+        }
+        managed::save_refresh(&handles.secret,&id,&refresh)?;
+        if let Err(error) = tx.commit() {
+            if reauth_id.is_none() { let _ = managed::remove_refresh(&handles.secret, &id); }
+            return Err(error.into());
+        }
         Ok(id)
     });
     let id=match result { Ok(id)=>id, Err(error)=>{ fail_login(handles,key,LoginFailure::new(LoginErrorCode::Unknown,error.to_string())); return; } };
@@ -1377,7 +1399,7 @@ async fn complete_login(
         return;
     }
     // 浏览器已确认授权：先让界面从「等待授权」切换到「正在完成登录」。
-    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None, None);
 
     // 认证链：XBL → 三个 XSTS。登录阶段不做 Minecraft 购买校验。
     let auth = match bedrock_auth::complete(&handles.client, msa, oid.clone()).await {
@@ -1537,7 +1559,7 @@ async fn complete_login(
         );
         return;
     }
-    finish_login(handles, key, LoginState::Done, None, None);
+    finish_login(handles, key, LoginState::Done, None, None, None);
     let active = if cfg!(windows) {
         handles.db.with_conn(|conn| {
             conn.query_row("SELECT id,gamertag,xuid,avatar_url FROM core_account WHERE active=1 LIMIT 1", [], |r| {
@@ -1649,6 +1671,7 @@ async fn watch_web_result(
                             &key,
                             LoginState::Cancelled,
                             Some("已取消登录"),
+                            None,
                             None,
                         );
                     }
@@ -1770,7 +1793,7 @@ async fn complete_web_login(
         ));
     };
 
-    publish_login_state_event(&handles.events, LoginState::Authorized, None, None);
+    publish_login_state_event(&handles.events, LoginState::Authorized, None, None, None);
     let form = [
         ("client_id", MS_CLIENT_ID),
         ("grant_type", "authorization_code"),
@@ -1788,6 +1811,7 @@ async fn complete_web_login(
     if !login_is_current(&handles.pending, key) {
         return Ok(());
     }
+    let status = response.status();
     let body: Value = match response.json().await {
         Ok(body) => body,
         Err(error) => {
@@ -1797,7 +1821,7 @@ async fn complete_web_login(
                 LoginFailure::new(
                     LoginErrorCode::Network,
                     format!("令牌响应解析失败: {error}"),
-                ),
+                ).with_http_status(status),
             );
             return Ok(());
         }
@@ -1805,7 +1829,7 @@ async fn complete_web_login(
     let msa = match msa_from_body(&body) {
         Ok(msa) => msa,
         Err(failure) => {
-            fail_login(handles, key, failure);
+            fail_login(handles, key, failure.with_http_status(status));
             return Ok(());
         }
     };
@@ -1819,19 +1843,35 @@ fn publish_login_state_event(
     state: LoginState,
     reason: Option<&str>,
     code: Option<LoginErrorCode>,
+    http_status: Option<u16>,
 ) {
     if matches!(state, LoginState::Failed) {
-        use crate::services::telemetry::{try_report_error, ErrorCode};
-        match code {
-            Some(LoginErrorCode::Declined | LoginErrorCode::Expired | LoginErrorCode::InvalidCode) => {},
-            Some(LoginErrorCode::Network | LoginErrorCode::Timeout | LoginErrorCode::Proxy | LoginErrorCode::WebNetwork | LoginErrorCode::WebSsl) => try_report_error(ErrorCode::AccountLoginNetwork),
-            _ => try_report_error(ErrorCode::AccountLoginFailed),
-        }
+        report_login_failure(code, http_status);
     }
     events.publish(
         "account.login.state",
         json!({ "state": state, "reason": reason, "code": code }),
     );
+}
+
+fn report_login_failure(code: Option<LoginErrorCode>, http_status: Option<u16>) {
+    use crate::services::telemetry::{try_report_context, Cause, ErrorCode, Stage};
+
+    let (error_code, cause) = match code {
+        Some(LoginErrorCode::Declined | LoginErrorCode::Expired | LoginErrorCode::InvalidCode) => return,
+        Some(LoginErrorCode::Network) => (ErrorCode::AccountLoginNetwork, Cause::Network),
+        Some(LoginErrorCode::Timeout) => (ErrorCode::AccountLoginNetwork, Cause::Timeout),
+        Some(LoginErrorCode::Proxy) => (ErrorCode::AccountLoginNetwork, Cause::Proxy),
+        Some(LoginErrorCode::WebNetwork) => (ErrorCode::AccountLoginNetwork, Cause::WebNetwork),
+        Some(LoginErrorCode::WebSsl) => (ErrorCode::AccountLoginNetwork, Cause::Tls),
+        Some(LoginErrorCode::Server) => (ErrorCode::AccountLoginFailed, Cause::Server),
+        Some(LoginErrorCode::AccountMismatch) => (ErrorCode::AccountLoginFailed, Cause::AccountMismatch),
+        Some(LoginErrorCode::Config) => (ErrorCode::AccountLoginFailed, Cause::Configuration),
+        Some(LoginErrorCode::WebBlocked) => (ErrorCode::AccountLoginFailed, Cause::WebBlocked),
+        Some(LoginErrorCode::WebPasskey) => (ErrorCode::AccountLoginFailed, Cause::WebPasskey),
+        Some(LoginErrorCode::Unknown) | None => (ErrorCode::AccountLoginFailed, Cause::Unknown),
+    };
+    try_report_context(error_code, Stage::AccountLogin, cause, http_status);
 }
 
 /// 只有仍是当前流程时才清空 pending 并广播最终状态。
@@ -1841,12 +1881,13 @@ fn finish_login(
     state: LoginState,
     reason: Option<&str>,
     code: Option<LoginErrorCode>,
+    http_status: Option<u16>,
 ) {
     if !login_is_current(&handles.pending, key) {
         return;
     }
     *handles.pending.lock() = None;
-    publish_login_state_event(&handles.events, state, reason, code);
+    publish_login_state_event(&handles.events, state, reason, code, http_status);
 }
 
 fn fail_login(handles: &LoginHandles, key: &LoginKey, failure: LoginFailure) {
@@ -1861,6 +1902,7 @@ fn fail_login(handles: &LoginHandles, key: &LoginKey, failure: LoginFailure) {
         LoginState::Failed,
         Some(&failure.detail),
         Some(failure.code),
+        failure.http_status,
     );
 }
 
@@ -1876,6 +1918,7 @@ fn fail_start(handles: &LoginHandles, failure: LoginFailure) {
         LoginState::Failed,
         Some(&failure.detail),
         Some(failure.code),
+        failure.http_status,
     );
 }
 

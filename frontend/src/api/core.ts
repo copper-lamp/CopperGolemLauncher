@@ -114,6 +114,8 @@ const BRIDGE_WAIT_MS = 2000;
 export interface CallOptions {
   /** 覆盖无响应上限（毫秒）。 */
   timeoutMs?: number;
+  /** Background probes present failures inline, without a global notification. */
+  silent?: boolean;
 }
 
 /** 该命令的无响应上限。 */
@@ -170,7 +172,7 @@ export async function call<T>(
       : typeof e === 'object' && e !== null && 'kind' in e && 'message' in e
         ? new KernelApiError(e as unknown as CommandErrorPayload)
         : new KernelApiError({ kind: 'invoke', message: typeof e === 'string' ? e : String(e) });
-    reportError(error, { operation: cmd });
+    if (!options?.silent) reportError(error, { operation: cmd });
     throw error;
   } finally {
     // 命令成功返回后必须清掉定时器：否则它会在后台把进程多留 30 秒，

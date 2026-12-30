@@ -1,5 +1,9 @@
 //! Internal launcher telemetry. Producers never perform disk or network I/O.
+mod diagnostics;
 mod outbox;
+
+use diagnostics::Context;
+pub(crate) use diagnostics::{Cause, Stage};
 mod posthog;
 
 use outbox::Outbox;
@@ -23,6 +27,7 @@ const FIRST_UPLOAD: Duration = Duration::from_secs(120);
 const NEXT_UPLOAD: Duration = Duration::from_secs(6 * 3600);
 const HOUR_MS: i64 = 3_600_000;
 const ERROR_BUFFER: usize = 128;
+type ErrorBuckets = BTreeMap<(i64, ErrorCode, Option<Context>), u64>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
@@ -62,6 +67,8 @@ enum Kind {
         code: ErrorCode,
         #[serde(default = "one")]
         count: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Context>,
     },
 }
 
@@ -77,12 +84,17 @@ impl Kind {
                 true
             }
             (
-                Self::Error { code, count },
+                Self::Error {
+                    code,
+                    count,
+                    context,
+                },
                 Self::Error {
                     code: next,
                     count: extra,
+                    context: next_context,
                 },
-            ) if *code == next => {
+            ) if *code == next && *context == next_context => {
                 *count = count.saturating_add(extra);
                 true
             }
@@ -93,7 +105,7 @@ impl Kind {
 
 struct Input {
     enabled: AtomicBool,
-    errors: mpsc::Sender<(Instant, ErrorCode)>,
+    errors: mpsc::Sender<(Instant, ErrorCode, Context)>,
     policy: watch::Sender<Policy>,
     exit: watch::Sender<Option<Instant>>,
 }
@@ -118,10 +130,45 @@ pub(crate) fn update_policy(policy: Policy) {
     }
 }
 
-pub(crate) fn try_report_error(code: ErrorCode) {
+pub(crate) fn try_report_context(code: ErrorCode, stage: Stage, cause: Cause, status: Option<u16>) {
+    report(code, stage, cause, status, None);
+}
+
+pub(crate) fn try_report_context_for_game(
+    code: ErrorCode,
+    stage: Stage,
+    cause: Cause,
+    status: Option<u16>,
+    version: &str,
+) {
+    report(code, stage, cause, status, Some(version));
+}
+
+pub(crate) fn try_report_kernel(code: ErrorCode, stage: Stage, error: &crate::error::KernelError) {
+    if let Some((cause, status)) = diagnostics::classify(error) {
+        report(code, stage, cause, status, None);
+    }
+}
+
+pub(crate) fn try_report_kernel_for_game(
+    code: ErrorCode,
+    stage: Stage,
+    error: &crate::error::KernelError,
+    version: &str,
+) {
+    if let Some((cause, status)) = diagnostics::classify(error) {
+        report(code, stage, cause, status, Some(version));
+    }
+}
+
+fn report(code: ErrorCode, stage: Stage, cause: Cause, status: Option<u16>, version: Option<&str>) {
     if let Some(input) = INPUT.get() {
         if input.enabled.load(Ordering::Acquire) {
-            let _ = input.errors.try_send((Instant::now(), code));
+            let _ = input.errors.try_send((
+                Instant::now(),
+                code,
+                Context::new(stage, cause, status, version),
+            ));
         }
     }
 }
@@ -231,7 +278,7 @@ impl Worker {
         epoch: &str,
         from: Instant,
         until: Instant,
-        errors: &mut BTreeMap<(i64, ErrorCode), u64>,
+        errors: &mut ErrorBuckets,
     ) {
         let (start, end) = (self.stamp(from), self.stamp(until));
         let epoch = epoch.to_owned();
@@ -242,11 +289,19 @@ impl Worker {
                     &epoch,
                     split_runtime(start, end)
                         .map(|(at, duration_ms)| record(at, Kind::Runtime { duration_ms }))
-                        .chain(
-                            errors
-                                .into_iter()
-                                .map(|((at, code), count)| record(at, Kind::Error { code, count })),
-                        ),
+                        .chain(errors.into_iter().map(|((at, code, mut context), count)| {
+                            if let Some(context) = &mut context {
+                                context.os_version = diagnostics::os_version();
+                            }
+                            record(
+                                at,
+                                Kind::Error {
+                                    code,
+                                    count,
+                                    context,
+                                },
+                            )
+                        })),
                 )
             })
             .await;
@@ -254,14 +309,21 @@ impl Worker {
 
     fn accumulate_error(
         &self,
-        captured: &mut BTreeMap<(i64, ErrorCode), u64>,
+        captured: &mut ErrorBuckets,
         changed_at: Instant,
         at: Instant,
         code: ErrorCode,
+        context: Context,
     ) {
         if at >= changed_at {
             let hour = self.stamp(at).div_euclid(HOUR_MS) * HOUR_MS;
-            let count = captured.entry((hour, code)).or_default();
+            let key = (hour, code, Some(context));
+            let key = if captured.len() < ERROR_BUFFER || captured.contains_key(&key) {
+                key
+            } else {
+                (hour, code, None)
+            };
+            let count = captured.entry(key).or_default();
             *count = count.saturating_add(1);
         }
     }
@@ -270,7 +332,7 @@ impl Worker {
         mut self,
         mut policy: watch::Receiver<Policy>,
         mut exit: watch::Receiver<Option<Instant>>,
-        mut errors: mpsc::Receiver<(Instant, ErrorCode)>,
+        mut errors: mpsc::Receiver<(Instant, ErrorCode, Context)>,
     ) {
         let mut next_upload = tokio::time::Instant::now() + FIRST_UPLOAD;
         loop {
@@ -312,15 +374,15 @@ impl Worker {
                         next_upload = tokio::time::Instant::now() + NEXT_UPLOAD;
                         let at = Instant::now();
                         for _ in 0..ERROR_BUFFER {
-                            let Ok((reported_at, code)) = errors.try_recv() else { break };
-                            self.accumulate_error(&mut captured, current.changed_at, reported_at, code);
+                            let Ok((reported_at, code, context)) = errors.try_recv() else { break };
+                            self.accumulate_error(&mut captured, current.changed_at, reported_at, code, context);
                         }
                         self.checkpoint(&epoch, from, at, &mut captured).await;
                         from = at;
                         self.upload(&epoch, &mut policy, &mut exit).await;
                     }
-                    Some((at, code)) = errors.recv() => {
-                        self.accumulate_error(&mut captured, current.changed_at, at, code);
+                    Some((at, code, context)) = errors.recv() => {
+                        self.accumulate_error(&mut captured, current.changed_at, at, code, context);
                     }
                 }
                 // Upload may have received a changes notification while the request was in-flight.

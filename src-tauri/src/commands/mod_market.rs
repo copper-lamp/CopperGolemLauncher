@@ -12,8 +12,15 @@ use crate::state::KernelContext;
 /// 为实例模组填入内容市场的来源记录；本地模组文件管理不依赖市场。
 pub(super) fn list_mods(kernel: &KernelContext, name: &str) -> Result<ModListResult, KernelError> {
     let mut result = mods::list_mods(kernel, name)?;
+    #[cfg(windows)]
+    if let Some(workspace) = mods::mods_dir(kernel, name, false)?.parent() {
+        super::pc_mod_updates::annotate(workspace, &mut result.mods);
+    }
     let records = records(kernel).unwrap_or_default();
     for view in &mut result.mods {
+        if view.lip_package.is_some() {
+            continue;
+        }
         let mod_path = Path::new(&view.path);
         view.source_id = records
             .iter()
@@ -48,6 +55,9 @@ pub async fn check_updates(
     kernel: &KernelContext,
     name: &str,
 ) -> Result<Vec<ModUpdateView>, KernelError> {
+    if cfg!(windows) {
+        return Err(KernelError::InvalidArgument("pc_mod_updates_use_lip".into()));
+    }
     let mods = mods::list_mods(kernel, name)?.mods;
     if mods.is_empty() {
         return Ok(Vec::new());

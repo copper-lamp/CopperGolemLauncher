@@ -13,6 +13,8 @@ import { ChevronRight, Puzzle, RefreshCw, Syringe } from "@lucide/vue";
 import { useI18n } from "../../../i18n";
 import { usePlatform } from "../../../composables/usePlatform";
 import CoSkeleton from "../../../components/ui/CoSkeleton.vue";
+import { usePcMods, pcMessage } from '../pcMods';
+import PcModCover from '../PcModCover.vue';
 import McText from "../McText.vue";
 import {
   homeModsList,
@@ -21,7 +23,7 @@ import {
   type ModView,
   type VersionView,
 } from "../../../api/home";
-import { onModsChanged } from "../../../events";
+import { onContentInstallFinished, onModsChanged } from "../../../events";
 
 const props = defineProps<{
   selectedName: string;
@@ -32,7 +34,16 @@ const { t } = useI18n();
 const { isAndroid } = usePlatform();
 
 const mods = ref<ModView[]>([]);
-const updates = ref<Record<string, string>>({});
+const androidUpdates = ref<Record<string, string>>({});
+const { byFolder, status, state: pc } = usePcMods(
+  () => isAndroid.value || !props.version?.loader ? '' : props.selectedName,
+  () => mods.value,
+  () => JSON.stringify([props.version?.loader, props.version?.game_version]),
+);
+const updates = computed(() => isAndroid.value ? androidUpdates.value : Object.fromEntries(
+  [...byFolder.value].flatMap(([folder, entry]) => entry.status === 'available' && entry.target_version
+    ? [[folder, entry.target_version]] : []),
+));
 const loading = ref(false);
 const failed = ref(false);
 
@@ -49,11 +60,13 @@ const enterKey = computed(() =>
 
 let disposed = false;
 
+let generation = 0;
 async function load(): Promise<void> {
+  const request = ++generation;
   const name = props.selectedName;
-  if (!name) {
+  if (!name || (!isAndroid.value && (!props.version || props.version.name !== name || props.version.compatibility))) {
     mods.value = [];
-    updates.value = {};
+    androidUpdates.value = {};
     failed.value = false;
     loading.value = false;
     return;
@@ -63,34 +76,36 @@ async function load(): Promise<void> {
   try {
     if (showsNativeModules.value) {
       const list = await androidNativeModulesList(name);
-      if (disposed || name !== props.selectedName) return;
+      if (disposed || request !== generation || name !== props.selectedName) return;
       mods.value = list;
-      updates.value = {};
+      androidUpdates.value = {};
       return;
     }
     const result = await homeModsList(name);
-    if (disposed || name !== props.selectedName) return;
+    if (disposed || request !== generation || name !== props.selectedName) return;
     // 与模组页同一口径：安卓上 `preload-native` 属于原生模块，不出现在模组卡里。
     mods.value = isAndroid.value
       ? result.mods.filter((mod) => mod.mod_type !== "preload-native")
       : result.mods;
   } catch {
-    if (disposed || name !== props.selectedName) return;
+    if (disposed || request !== generation || name !== props.selectedName) return;
     failed.value = true;
     return;
   } finally {
-    if (!disposed && name === props.selectedName) loading.value = false;
+    if (!disposed && request === generation && name === props.selectedName) loading.value = false;
   }
   if (name !== props.selectedName) return;
+  if (!isAndroid.value) return;
   // 更新检查要联网，单独跑：先出列表，徽标随后亮。
   try {
     const list = await homeModsUpdates(name);
-    if (disposed || name !== props.selectedName) return;
+    if (disposed || request !== generation || name !== props.selectedName) return;
     const map: Record<string, string> = {};
     for (const item of list) map[item.folder] = item.latest_version;
-    updates.value = map;
+    androidUpdates.value = map;
   } catch {
-    updates.value = {};
+    if (disposed || request !== generation || name !== props.selectedName) return;
+    androidUpdates.value = {};
   }
 }
 
@@ -100,15 +115,27 @@ const modsTarget = computed(() => ({
 }));
 
 watch(
-  () => [props.selectedName, showsNativeModules.value] as const,
-  () => void load(),
+  () => [props.selectedName, showsNativeModules.value, props.version?.name, !!props.version?.compatibility] as const,
+  () => {
+    mods.value = [];
+    androidUpdates.value = {};
+    void load();
+  },
+  { flush: 'sync' },
 );
 
+let offInstall: (() => void) | undefined;
 let offModsChanged: (() => void) | undefined;
 
 onMounted(() => {
   void load();
-  void onModsChanged(() => void load()).then((off) => {
+  if (!isAndroid.value) void onContentInstallFinished(() => {
+    if (!disposed) void load();
+  }).then(off => {
+    if (disposed) off();
+    else offInstall = off;
+  });
+  void onModsChanged(name => { if (name === props.selectedName) void load(); }).then((off) => {
     if (disposed) off();
     else offModsChanged = off;
   });
@@ -116,6 +143,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  offInstall?.();
   offModsChanged?.();
 });
 </script>
@@ -129,6 +157,7 @@ onBeforeUnmount(() => {
         <ChevronRight :size="14" aria-hidden="true" />
       </RouterLink>
     </header>
+    <span v-if="!isAndroid && version?.loader && mods.length && !failed" class="home-widget__row-meta" role="status">{{ status }}</span>
 
     <CoSkeleton v-if="loading && mods.length === 0" variant="list" :rows="2" :label="t('common.loading')" />
     <div v-else-if="failed" class="home-widget__state home-widget__state--error" role="alert">
@@ -145,18 +174,19 @@ onBeforeUnmount(() => {
     <ul v-else class="home-widget__list-plain">
       <li v-for="mod in mods" :key="mod.folder" class="home-widget__row">
         <span class="home-widget__row-icon">
-          <component :is="showsNativeModules ? Syringe : Puzzle" :size="15" />
+          <PcModCover v-if="!isAndroid" :mod="mod" :market="byFolder.get(mod.folder)?.icon" />
+          <component v-else :is="showsNativeModules ? Syringe : Puzzle" :size="15" />
         </span>
         <span class="home-widget__row-main">
           <span class="home-widget__row-name"><McText :text="mod.name" /></span>
-          <span class="home-widget__row-meta">{{ mod.version }}</span>
+          <span class="home-widget__row-meta">{{ (!isAndroid && (byFolder.get(mod.folder)?.current_version || mod.lip_package?.version)) || mod.version }}<template v-if="!isAndroid && updates[mod.folder]"> → {{ updates[mod.folder] }}</template></span>
         </span>
         <span
           v-if="updates[mod.folder]"
           class="mod-badge"
           :title="t('module.home.widget.mods.update_hint', { version: updates[mod.folder] })"
         >
-          {{ t("module.home.widget.mods.update") }}
+          {{ !isAndroid && (pc.expired || pc.staleKeys.has(mod.lip_package?.key || '')) ? pcMessage('stale') : t("module.home.widget.mods.update") }}
         </span>
       </li>
     </ul>

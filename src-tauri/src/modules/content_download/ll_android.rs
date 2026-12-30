@@ -70,6 +70,7 @@ const DETAIL_BASE: &str = "https://levimc.org/api/v5/mods/";
 /// 安卓 64 位 RID（lip 的 .NET RID 命名，lip::Environment::default_platform 同值）。
 const ANDROID_PLATFORM: &str = "android-arm64";
 const CLIENT_SIDE: &str = "client";
+const MINECRAFT_DEP: &str = "github.com/LiteLDev/minecraft";
 /// 目录 / 详情 / 资产解析的缓存刷新间隔（秒）。失败时由 metadata_cache 回退旧值。
 const CATALOG_TTL_SECS: u64 = 1800;
 /// 单个候选地址的请求上限。
@@ -148,8 +149,8 @@ struct DetailVersion {
     release_url: Option<String>,
     /// 4 = lip.toml，缺省 / 更早 = tooth.json。
     format: Option<u64>,
-    /// 该版本 games.client 声明的 MCBE 版本。
-    game_versions: Vec<String>,
+    /// 目录中选定安卓变体明确声明的 Minecraft 依赖。
+    minecraft_range: Option<String>,
     /// 选中的变体名（折叠后，供清单内查找）。
     variant: String,
     dependencies: Vec<ContentDependency>,
@@ -178,7 +179,6 @@ struct VersionDoc {
     manifest_url: Option<String>,
     release_url: Option<String>,
     format: Option<u64>,
-    game_versions: Vec<String>,
     /// 变体名 → 该变体中 client + android-arm64 的条目。
     variants: BTreeMap<String, Vec<ClientEntry>>,
 }
@@ -188,6 +188,8 @@ struct VersionDoc {
 struct ResolvedAsset {
     filename: String,
     url: String,
+    variant: String,
+    minecraft_range: Option<String>,
     /// mcmod / zip，仅用于日志与诊断。
     kind: String,
 }
@@ -205,7 +207,7 @@ fn detail_cache_key(id: &str) -> String {
 /// 版本资产缓存键：变体也进 key，避免解析口径变化后读到旧结果。
 fn asset_cache_key(id: &str, version: &str, variant: &str) -> String {
     format!(
-        "content/levimc/android-v5-asset-v1/{}/{}/{}",
+        "content/levimc/android-v5-asset-v2/{}/{}/{}",
         id.to_ascii_lowercase(),
         version,
         variant
@@ -383,7 +385,11 @@ fn parse_detail(json: &Value, expected: &str) -> Result<CatalogDetail, KernelErr
         .into_iter()
         .map(|doc| {
             let variant = choose_variant(preferred.as_deref(), &doc.variants);
-            let dependencies = merged_dependencies(doc.variants.get(&variant));
+            let entries = doc.variants.get(&variant);
+            let dependencies = merged_dependencies(entries);
+            // Only use catalog fallback when the selected Android variant is unambiguous.
+            let minecraft_range = entries.filter(|entries| entries.len() == 1)
+                .and_then(|entries| minecraft_dependency(&entries[0].deps));
             DetailVersion {
                 version: doc.version,
                 released: doc.released,
@@ -391,7 +397,7 @@ fn parse_detail(json: &Value, expected: &str) -> Result<CatalogDetail, KernelErr
                 manifest_url: doc.manifest_url,
                 release_url: doc.release_url,
                 format: doc.format,
-                game_versions: doc.game_versions,
+                minecraft_range,
                 variant,
                 dependencies,
             }
@@ -433,7 +439,6 @@ fn parse_version_doc(raw: &Value) -> Option<VersionDoc> {
         manifest_url: https_field(raw, "manifestUrl"),
         release_url: https_field(raw, "releaseUrl"),
         format,
-        game_versions: string_array(raw.pointer("/games/client")),
         variants,
     })
 }
@@ -584,6 +589,13 @@ fn choose_variant(preferred: Option<&str>, variants: &BTreeMap<String, Vec<Clien
         }
     }
     best_variant(variants).unwrap_or_default()
+}
+
+fn minecraft_dependency(deps: &BTreeMap<String, String>) -> Option<String> {
+    deps.iter().find_map(|(key, range)| {
+        let id = key.split('#').next().unwrap_or("");
+        id.eq_ignore_ascii_case(MINECRAFT_DEP).then(|| range.trim().to_string())
+    })
 }
 
 /// 合并同一变体多个条目的依赖（键序，首个获胜，对齐 Catalog.Index.mergedDeps）。
@@ -780,7 +792,9 @@ fn select_asset(
             entry.side == environment.side && entry.platform == environment.platform
         }) {
             for asset in &entry.assets {
-                if let Some(resolved) = resolved_asset(asset) {
+                if let Some(mut resolved) = resolved_asset(asset) {
+                    resolved.variant = name.clone();
+                    resolved.minecraft_range = minecraft_dependency(&entry.deps);
                     return Some(resolved);
                 }
             }
@@ -806,6 +820,8 @@ fn resolved_asset(asset: &manifest::Asset) -> Option<ResolvedAsset> {
     Some(ResolvedAsset {
         filename,
         url: url.to_string(),
+        variant: String::new(),
+        minecraft_range: None,
         kind: kind.to_string(),
     })
 }
@@ -1252,6 +1268,76 @@ fn match_from(pattern: &[char], pi: usize, version: &[char], vi: usize) -> bool 
 
 // ---------------------------------------------------------------- 落点解析
 
+/// LIP uses SemVer for dependency ranges. Android APKs may append a fourth
+/// numeric build segment: a nonzero build sorts after the three-part release.
+fn dependency_version(version: &str) -> Option<semver::Version> {
+    if let Ok(version) = semver::Version::parse(version) {
+        return Some(version);
+    }
+    let (prefix, build) = version.rsplit_once('.')?;
+    let build = build.parse::<u64>().ok()?;
+    let mut version = semver::Version::parse(prefix).ok()?;
+    if !version.pre.is_empty() || !version.build.is_empty() { return None; }
+    if build != 0 { version.build = semver::BuildMetadata::new(&build.to_string()).ok()?; }
+    Some(version)
+}
+
+fn require_android_range(range: Option<&str>, version: &str) -> Result<(), (&'static str, String)> {
+    use crate::services::lip_engine::range::VersionRange;
+    let Some(range) = range else { return Ok(()); };
+    let parsed = VersionRange::parse(range).map_err(|_| (
+        ERR_LLA_INCOMPATIBLE, format!("安卓构包声明了无法识别的 Minecraft 版本范围：{range}"),
+    ))?;
+    if dependency_version(version).is_some_and(|version| parsed.matches(&version)) {
+        Ok(())
+    } else {
+        Err((ERR_LLA_INCOMPATIBLE, format!("当前实例的 Minecraft 版本 {version} 不兼容。安卓构包要求：{range}")))
+    }
+}
+
+fn market_package_supports(patterns: &[&str], version: &str) -> bool {
+    let terms = patterns.iter().flat_map(|pattern| pattern.split([',', ';'])).map(str::trim)
+        .filter(|pattern| !pattern.is_empty()).collect::<Vec<_>>();
+    terms.is_empty() || terms.into_iter().any(|pattern| {
+        pattern.split_whitespace().all(|term| {
+            let (op, raw) = [">=", "<=", "==", ">", "<", "="].into_iter()
+                .find_map(|op| term.strip_prefix(op).map(|raw| (op, raw))).unwrap_or(("=", term));
+            if raw.len() > 128 || version.len() > 128 || raw.is_empty() { return false; }
+            if raw.contains(['*', 'x', 'X']) {
+                return market_package_wildcard(raw.as_bytes(), version.as_bytes());
+            }
+            let core = |s: &str| s.split(['-', '+']).next().unwrap_or("").to_owned();
+            compare_minecraft_versions(&core(version), &core(raw)).is_some_and(|order| match op {
+                ">=" => order >= 0, "<=" => order <= 0, ">" => order > 0, "<" => order < 0, _ => order == 0,
+            })
+        })
+    })
+}
+
+fn market_package_wildcard(pattern: &[u8], version: &[u8]) -> bool {
+    if !version.split(|&b| b == b'.').all(|part| !part.is_empty() && part.iter().all(u8::is_ascii_digit)) {
+        return false;
+    }
+    let mut reachable = vec![false; version.len() + 1];
+    reachable[0] = true;
+    for (pi, &ch) in pattern.iter().enumerate() {
+        let mut next = vec![false; reachable.len()];
+        let whole_x = (pi == 0 || pattern[pi - 1] == b'.')
+            && (pi + 1 == pattern.len() || pattern[pi + 1] == b'.');
+        next[0] = ch == b'*' && reachable[0];
+        for i in 1..next.len() {
+            next[i] = match ch {
+                b'*' => reachable[i] || next[i - 1],
+                b'x' | b'X' => version[i - 1].is_ascii_digit() && (reachable[i - 1] || (whole_x && next[i - 1])),
+                _ => version[i - 1] == ch && reachable[i - 1],
+            };
+        }
+        reachable = next;
+    }
+    reachable[version.len()] || (matches!(pattern.rsplit(|&b| b == b'.').next(), Some(b"x" | b"X"))
+        && version.iter().enumerate().any(|(i, &b)| b == b'.' && reachable[i]))
+}
+
 /// 解析后的安卓安装目标（供 mod.rs 落盘与前端提示复用）。
 #[derive(Debug, Clone)]
 pub struct InstallTarget {
@@ -1259,6 +1345,20 @@ pub struct InstallTarget {
     pub mod_dir: PathBuf,
     /// 目标实例名（写入下载记录，用于完成后定位落点）。
     pub version: String,
+    pub minecraft_version: String,
+}
+
+pub(super) fn android_instance_version(dir: &Path, version: &str) -> Result<String, (&'static str, String)> {
+    let meta = crate::services::instance_metadata::VersionMeta::read(dir).ok_or((
+        ERR_LLA_TARGET_NOT_FOUND, format!("版本 {version} 元数据缺失"),
+    ))?;
+    let android = meta.android.as_ref().ok_or_else(|| (
+        ERR_LLA_TARGET_NOT_ANDROID, format!("版本 {version} 不是安卓实例，无法安装安卓原生模组"),
+    ))?;
+    let version = [android.version_name.as_str(), meta.game_version.as_str()]
+        .into_iter().map(str::trim).find(|value| !value.is_empty() && *value != "0")
+        .unwrap_or_default().to_owned();
+    Ok(version)
 }
 
 /// 解析安卓 LL 模组落点：<versions>/<name>/mods/<modDir>。
@@ -1275,24 +1375,11 @@ pub fn resolve_install_target(
         .ok_or((ERR_LLA_BAD_ARCHIVE, format!("非法的模组 id {mod_id}")))?;
     let dir = crate::services::instance_metadata::resolve_version_dir(&kernel.versions_root(), version)
         .map_err(|e| (ERR_LLA_TARGET_NOT_FOUND, e.payload()))?;
-    let meta = crate::services::instance_metadata::VersionMeta::read(&dir).ok_or((
-        ERR_LLA_TARGET_NOT_FOUND,
-        format!("版本 {version} 元数据缺失"),
-    ))?;
-    let android = meta.android.as_ref().ok_or_else(|| {
-        (
-            ERR_LLA_TARGET_NOT_ANDROID,
-            format!("版本 {version} 不是安卓实例，无法安装安卓原生模组"),
-        )
-    })?;
-    let instance_version = [android.version_name.as_str(), meta.game_version.as_str()]
-        .into_iter()
-        .map(str::trim)
-        .find(|value| !value.is_empty() && *value != "0");
-    if let (false, Some(instance_version)) = (game_versions.is_empty(), instance_version) {
+    let instance_version = android_instance_version(&dir, version)?;
+    if !game_versions.is_empty() && !instance_version.is_empty() {
         if !game_versions
             .iter()
-            .any(|pattern| matches_minecraft_version(pattern, instance_version))
+            .any(|pattern| matches_minecraft_version(pattern, &instance_version))
         {
             return Err((
                 ERR_LLA_INCOMPATIBLE,
@@ -1306,6 +1393,7 @@ pub fn resolve_install_target(
     Ok(InstallTarget {
         mod_dir: dir.join("mods").join(mod_dir),
         version: version.to_string(),
+        minecraft_version: instance_version,
     })
 }
 
@@ -1331,11 +1419,6 @@ pub async fn list(
 ) -> Result<ContentListPage, KernelError> {
     let data = catalog(kernel).await?;
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
-    let game_version = query
-        .game_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
     let tag = query
         .tag
         .as_deref()
@@ -1352,17 +1435,8 @@ pub async fn list(
                 || m.id.to_lowercase().contains(&search)
                 || m.description.to_lowercase().contains(&search)
         })
-        // 空 gameVersions 是「未声明」，按兼容处理（与旧目录 release_supports 一致），
-        // 不因为元数据缺失把安卓模组整体筛掉。
-        .filter(|m| match game_version {
-            Some(version) => {
-                m.game_versions.is_empty()
-                    || m.game_versions
-                        .iter()
-                        .any(|pattern| matches_minecraft_version(pattern, version))
-            }
-            None => true,
-        })
+        // The index aggregates desktop and Android versions. Do not hide Android results
+        // or fetch each project here; the selected release and archive are checked on install.
         .filter(|m| match tag.as_deref() {
             Some(want) => m.tags.iter().any(|value| value.to_lowercase() == want),
             None => true,
@@ -1412,6 +1486,26 @@ pub async fn list(
 /// 版本直接消失。详情里的资产解析失败时保留该版本但直链为空，由投递入口给出
 /// 「未提供安卓直链」的明确错误，不伪造 URL。
 pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, KernelError> {
+    let detail = catalog_detail(kernel, id).await?;
+    let mut files: Vec<ContentFile> = Vec::new();
+    for version in &detail.versions {
+        let asset = resolve_asset(kernel, &detail.id, version).await;
+        files.push(content_file(&detail.id, &detail.name, version, asset));
+    }
+    files.sort_by(|left, right| compare_versions_desc(&left.version, &right.version));
+    let latest = files.first().map(|file| file.version.clone()).unwrap_or_default();
+    Ok(ContentDetail {
+        item: detail_item(&detail, latest),
+        project_url: detail.project_url,
+        repo_url: detail.repo_url,
+        authors: (!detail.author.is_empty()).then_some(detail.author).into_iter().collect(),
+        files,
+        game_versions: Vec::new(),
+        pack: None,
+    })
+}
+
+async fn catalog_detail(kernel: &KernelContext, id: &str) -> Result<CatalogDetail, KernelError> {
     let mod_id = id.trim();
     if mod_id.is_empty() {
         return Err(KernelError::InvalidArgument("模组 id 不能为空".into()));
@@ -1432,42 +1526,25 @@ pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, K
         || fetch_detail_json(kernel, url, mod_id.to_string()),
     )
     .await?;
-    let detail = parse_detail(&raw, mod_id)?;
+    parse_detail(&raw, mod_id)
+}
 
-    let mut files: Vec<ContentFile> = Vec::new();
-    for version in &detail.versions {
-        let asset = resolve_asset(kernel, &detail.id, version).await;
-        files.push(content_file(&detail.id, &detail.name, version, asset));
-    }
-    // v5 的 versions 已按时间倒序；这里再按版本号倒序，避免上游顺序变化影响 UI。
-    files.sort_by(|left, right| compare_versions_desc(&left.version, &right.version));
-    let latest_version = files.first().map(|file| file.version.clone()).unwrap_or_default();
-
-    let mut game_versions: Vec<String> = files
-        .iter()
-        .flat_map(|file| file.game_versions.iter().cloned())
-        .collect();
-    game_versions.sort_by(|left, right| match compare_minecraft_versions(left, right) {
-        Some(1) => std::cmp::Ordering::Less,
-        Some(-1) => std::cmp::Ordering::Greater,
-        // 含非数字段（如 1.26.5X.X）时不可比，退回字典序而非伪造顺序。
-        _ => right.cmp(left),
+pub(super) async fn selected_release(
+    kernel: &KernelContext, id: &str, file_id: &str, instance_version: &str,
+) -> Result<(ContentItem, ContentFile, Option<String>), KernelError> {
+    let detail = catalog_detail(kernel, id).await?;
+    let version = detail.versions.iter().find(|version| file_id == format!("lla-f:{}:{}", detail.id, version.version))
+        .ok_or_else(|| KernelError::InvalidArgument(format!("找不到文件 `{file_id}`")))?;
+    let asset = resolve_asset(kernel, &detail.id, version).await
+        .ok_or_else(|| KernelError::InvalidArgument("该版本未提供安卓直链，请前往项目发布页手动下载".into()))?;
+    let range = asset.minecraft_range.clone().or_else(|| {
+        (asset.variant == version.variant).then(|| version.minecraft_range.clone()).flatten()
     });
-    game_versions.dedup();
-
-    Ok(ContentDetail {
-        item: detail_item(&detail, latest_version),
-        project_url: detail.project_url.clone(),
-        repo_url: detail.repo_url.clone(),
-        authors: if detail.author.is_empty() {
-            Vec::new()
-        } else {
-            vec![detail.author.clone()]
-        },
-        files,
-        game_versions,
-        pack: None,
-    })
+    require_android_range(range.as_deref(), instance_version)
+        .map_err(|(_, message)| KernelError::InvalidArgument(message))?;
+    let item = detail_item(&detail, version.version.clone());
+    let file = content_file(&detail.id, &detail.name, version, Some(asset));
+    Ok((item, file, range))
 }
 
 fn detail_url(id: &str) -> Option<String> {
@@ -1504,7 +1581,9 @@ fn content_file(
         // v5 不提供资产大小与摘要；下载引擎会在完成后记录真实大小。
         size: 0,
         sha256: None,
-        game_versions: version.game_versions.clone(),
+        // UI treats this field as finite exact versions. Android ranges and unknown
+        // archive restrictions must not masquerade as the shared desktop list.
+        game_versions: Vec::new(),
         dependencies: version.dependencies.clone(),
         release_type: release_type_for(&version.version, version.prerelease),
         // 安卓链路不使用 lip variant 字段。
@@ -1699,7 +1778,7 @@ pub fn install_archive(
     target_dir: &Path,
     display: &ModDisplay,
 ) -> Result<(), (&'static str, String)> {
-    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Normalize).map(|_| ())
+    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Normalize, None).map(|_| ())
 }
 
 /// 安装 `.mcmod`：结构校验与安全标准与 `.levipack` 完全一致，
@@ -1709,7 +1788,7 @@ pub fn install_archive_keep_type(
     target_dir: &Path,
     display: &ModDisplay,
 ) -> Result<(), (&'static str, String)> {
-    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Preserve).map(|_| ())
+    install_archive_with_evidence(archive, target_dir, display, None, ManifestTypePolicy::Preserve, None).map(|_| ())
 }
 
 /// manifest.type 的写入策略。
@@ -1722,7 +1801,8 @@ pub enum ManifestTypePolicy {
 }
 
 pub(super) fn install_archive_with_evidence(
-    archive: &Path, target_dir: &Path, display: &ModDisplay, receipt: Option<&super::ReceiptInput>, policy: ManifestTypePolicy,
+    archive: &Path, target_dir: &Path, display: &ModDisplay, receipt: Option<&super::ReceiptInput>,
+    policy: ManifestTypePolicy, market: Option<MarketInstallCheck<'_>>,
 ) -> Result<Option<(String, String)>, (&'static str, String)> {
     let parent = target_dir
         .parent()
@@ -1748,7 +1828,7 @@ pub(super) fn install_archive_with_evidence(
         extract_archive(file, &staging)?;
     }
     let root = resolve_mod_root(&staging)?;
-    finalize_mod_root(&root, display, policy)?;
+    finalize_mod_root(&root, display, policy, market)?;
 
     // 只串行化目录交换，同一模组的并发下载各自解包、校验。
     static COMMIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
@@ -1869,7 +1949,14 @@ fn sanitize_relative(rel: &str) -> Option<String> {
 ///
 /// `staging` 本身是根时原地处理；否则要求其下**有且仅有一个**含
 /// `manifest.json` 的候选目录（对齐 `FileHandler.findImportedModRoot`）。
-fn finalize_mod_root(root: &Path, display: &ModDisplay, policy: ManifestTypePolicy) -> Result<(), (&'static str, String)> {
+pub(super) struct MarketInstallCheck<'a> {
+    pub version: &'a str,
+    pub range: Option<&'a str>,
+}
+
+fn finalize_mod_root(
+    root: &Path, display: &ModDisplay, policy: ManifestTypePolicy, market: Option<MarketInstallCheck<'_>>,
+) -> Result<(), (&'static str, String)> {
     let manifest_path = root.join(MANIFEST_FILE);
     let raw = std::fs::read(&manifest_path)
         .map_err(|e| (ERR_LLA_BAD_ARCHIVE, format!("模组缺少 manifest.json：{e}")))?;
@@ -1894,6 +1981,38 @@ fn finalize_mod_root(root: &Path, display: &ModDisplay, policy: ManifestTypePoli
             ERR_LLA_BAD_ARCHIVE,
             "manifest.json 必须是 JSON 对象".into(),
         ))?;
+        if let Some(check) = market {
+            require_android_range(check.range, check.version)?;
+            let bad_versions = || (ERR_LLA_BAD_ARCHIVE, "模组 minecraft_versions 格式不正确".into());
+            let patterns = match map.get("minecraft_versions") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::String(pattern)) => vec![pattern.as_str()],
+                Some(Value::Array(patterns)) => patterns.iter().map(|pattern| pattern.as_str().ok_or_else(bad_versions))
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => return Err(bad_versions()),
+            };
+            if !market_package_supports(&patterns, check.version)
+                || (!display.minecraft_versions.is_empty() && !display.minecraft_versions.iter().any(|pattern| matches_minecraft_version(pattern, check.version)))
+            {
+                return Err((ERR_LLA_INCOMPATIBLE, format!("当前实例的 Minecraft 版本 {} 不符合模组支持的版本", check.version)));
+            }
+            // Only a native manifest can work in this market. Do not silently turn
+            // a different, explicitly declared package type into an executable mod.
+            match map.get("type") {
+                Some(Value::String(kind)) if kind == MOD_TYPE => {},
+                None | Some(Value::Null) => { map.insert("type".into(), Value::from(MOD_TYPE)); },
+                Some(Value::String(kind)) if kind.trim().is_empty() => { map.insert("type".into(), Value::from(MOD_TYPE)); },
+                _ => return Err((ERR_LLA_BAD_ARCHIVE, "安卓市场模组类型必须是 preload-native".into())),
+            }
+            for (key, fallback) in [("name", &display.name), ("author", &display.author), ("version", &display.version)] {
+                if !map.get(key).and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty()) {
+                    map.insert(key.into(), Value::from(fallback.clone()));
+                }
+            }
+            if map.get("minecraft_versions").is_none_or(Value::is_null) && !display.minecraft_versions.is_empty() {
+                map.insert("minecraft_versions".into(), Value::from(display.minecraft_versions.clone()));
+            }
+        } else {
         let preserved_type = policy == ManifestTypePolicy::Preserve
             && map
                 .get("type")
@@ -1905,11 +2024,12 @@ fn finalize_mod_root(root: &Path, display: &ModDisplay, policy: ManifestTypePoli
         map.insert("name".into(), Value::from(display.name.clone()));
         map.insert("author".into(), Value::from(display.author.clone()));
         map.insert("version".into(), Value::from(display.version.clone()));
-        map.insert("entry".into(), Value::from(entry.clone()));
         map.insert(
             "minecraft_versions".into(),
             Value::from(display.minecraft_versions.clone()),
         );
+        }
+        map.insert("entry".into(), Value::from(entry.clone()));
     }
     let normalized = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| (ERR_LLA_INSTALL_FAILED, format!("序列化 manifest 失败：{e}")))?;
@@ -2233,7 +2353,7 @@ mod tests {
         assert!(modern.dependencies.is_empty());
         let legacy = &detail.versions[1];
         assert_eq!(legacy.variant, "", "旧 client 变体应折叠进默认变体");
-        assert_eq!(legacy.game_versions, vec!["1.21.0".to_string()]);
+        assert_eq!(legacy.minecraft_range, None);
         assert_eq!(legacy.dependencies.len(), 1);
         assert_eq!(
             legacy.dependencies[0].ref_id,
@@ -2254,6 +2374,80 @@ mod tests {
             }]
         });
         assert!(parse_detail(&win_only, "github.com/LiteLDev/LegacyScriptEngine").is_err());
+    }
+
+    #[test]
+    fn android_market_uses_android_range_not_shared_release_versions() {
+        let raw = serde_json::json!({
+            "version": "26.70.4", "format": 4, "games": {"client": ["1.26.60", "1.26.70"]},
+            "variants": {"": [
+                {"side": "client", "platform": "win-x64", "deps": {(MINECRAFT_DEP): "1.26.60"}},
+                {"side": "client", "platform": "android-arm64", "deps": {(MINECRAFT_DEP): ">=1.26.70 <1.26.80"}}
+            ]}
+        });
+        let doc = parse_version_doc(&raw).unwrap();
+        let range = minecraft_dependency(&doc.variants[""][0].deps);
+        assert_eq!(range.as_deref(), Some(">=1.26.70 <1.26.80"));
+        assert!(require_android_range(range.as_deref(), "1.26.71.1").is_ok());
+        assert!(require_android_range(range.as_deref(), "1.26.60").is_err());
+        assert!(require_android_range(range.as_deref(), "1.26.80.1").is_err());
+        assert!(require_android_range(Some("<=1.26.70"), "1.26.70.1").is_err());
+        assert!(require_android_range(Some("nonsense"), "1.26.71.1").is_err());
+    }
+
+    #[test]
+    fn android_market_preserves_real_package_contracts() {
+        for (name, version, patterns, mc) in [
+            ("bedrock_sodium", "1.0.7", serde_json::json!(["1.26.7*"]), "1.26.71.1"),
+            ("Freecam", "4.3.0", serde_json::json!(["1.26.70*"]), "1.26.70.3"),
+            ("MoreInfo", "1.1.0", serde_json::json!(["1.26.70.3", "1.26.71.1"]), "1.26.71.1"),
+            ("LeviBoost", "0.2.1", serde_json::json!(["1.26.*"]), "1.26.71.1"),
+            ("LHolo", "26.70.4", serde_json::json!(["1.26.7*", "26.7*"]), "1.26.71.1"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let manifest = serde_json::json!({
+                "type": MOD_TYPE, "name": name, "version": version, "entry": "mod.so",
+                "author": "publisher", "minecraft_versions": patterns, "custom": true
+            });
+            let archive = write_levipack(root.path(), &manifest.to_string(), &[("mod.so", b"ELF")]);
+            let target = root.path().join("installed");
+            let mut display = display();
+            display.minecraft_versions.clear();
+            install_archive_with_evidence(&archive, &target, &display, None, ManifestTypePolicy::Preserve,
+                Some(MarketInstallCheck { version: mc, range: None })).unwrap();
+            let actual: Value = serde_json::from_slice(&std::fs::read(target.join(MANIFEST_FILE)).unwrap()).unwrap();
+            assert_eq!(actual, manifest);
+        }
+    }
+
+    #[test]
+    fn android_market_rejects_bad_update_before_replacing_disabled_install() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("installed");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("manifest.json.close"), b"previous").unwrap();
+        for (kind, versions, code) in [
+            (MOD_TYPE, serde_json::json!(["1.26.70*"]), ERR_LLA_INCOMPATIBLE),
+            (MOD_TYPE, serde_json::json!([true]), ERR_LLA_BAD_ARCHIVE),
+            ("other-type", serde_json::json!(["1.26.71.1"]), ERR_LLA_BAD_ARCHIVE),
+        ] {
+            let manifest = serde_json::json!({"type": kind, "minecraft_versions": versions});
+            let archive = write_levipack(root.path(), &manifest.to_string(), &[("mod.so", b"ELF")]);
+            let mut display = display();
+            display.minecraft_versions.clear();
+            let err = install_archive_with_evidence(&archive, &target, &display, None, ManifestTypePolicy::Preserve,
+                Some(MarketInstallCheck { version: "1.26.71.1", range: None })).unwrap_err();
+            assert_eq!(err.0, code);
+            assert_eq!(std::fs::read(target.join("manifest.json.close")).unwrap(), b"previous");
+        }
+    }
+
+    #[test]
+    fn android_market_archive_patterns_match_loader_syntax() {
+        assert!(market_package_supports(&["1.26.x"], "1.26.71.1"));
+        assert!(market_package_supports(&[">=1.26.70 <1.26.80;1.27.0"], "1.27.0"));
+        assert!(!market_package_supports(&["1.26.x0"], "1.26.0"));
+        assert!(!market_package_supports(&["1.26.70.3"], "1.26.70.4"));
     }
 
     /// 构造一个最小可安装的 `.levipack`（zip）：`manifest.json` + 唯一 `.so`。
@@ -2626,7 +2820,7 @@ place = [{ src = "mods/", dest = "mods/" }]
                 "https://github.com/LiteLDev/Arke/releases/tag/v0.2.0".to_string(),
             ),
             format: Some(4),
-            game_versions: Vec::new(),
+            minecraft_range: None,
             variant: String::new(),
             dependencies: Vec::new(),
         };
