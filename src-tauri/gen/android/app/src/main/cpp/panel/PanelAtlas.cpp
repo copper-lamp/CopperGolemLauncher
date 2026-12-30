@@ -272,6 +272,13 @@ void ImageStore::Destroy() {
 
 void ImageStore::Invalidate() { mImages.clear(); }
 
+void ImageStore::Remove(const std::string &key) {
+    const auto found = mImages.find(key);
+    if (found == mImages.end()) return;
+    if (found->second.texture != 0) glDeleteTextures(1, &found->second.texture);
+    mImages.erase(found);
+}
+
 GLuint ImageStore::Create(int width, int height, const std::uint8_t *rgba) {
     if (width <= 0 || height <= 0 || rgba == nullptr) {
         return 0;

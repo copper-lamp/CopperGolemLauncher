@@ -1,7 +1,7 @@
 // Panel preferences.
 //
-// Values are stored as a flat JSON document inside the instance files directory
-// (`<files dir>/copper_panel/preferences.json`) so the panel never has to guess
+// Values are stored as a flat JSON document under the instance directory
+// (`<instance>/copper_panel/preferences.json`) so the panel never has to guess
 // a path from the game process. Writes are debounced on a worker thread: the
 // render thread only marks the document dirty.
 
@@ -20,16 +20,11 @@
 namespace copper::panel {
 
 struct PanelPrefs {
-    /** Master switch. When false the panel renders nothing at all. */
-    bool enabled = true;
+    // Session-only; version metadata determines whether the launcher button is visible.
+    bool showFloatingEntry = true;
+    std::string appliedResetId;
 
     // Appearance
-    // 玻璃外观：不再有明暗模式切换。文字黑白由背景亮度自动决定，
-    // 下面三项是用户唯一可调的外观参数。
-    int glassBlur = 60;       // 背景模糊强度，0..100
-    int glassBrightness = 100;// 背景亮度：100 保持原样，越小越压深
-    // 不透明度：0 时不做背景采样，直接显示深灰底板，用来省性能。
-    int glassOpacity = 100;   // 0..100
     int accentSource = 0;     // 0 palette accent, 1 custom accent
     std::uint32_t customAccent = 0xFF737380u;
     int palette = 0;          // 0..8
@@ -72,11 +67,6 @@ struct PanelPrefs {
     [[nodiscard]] bool IsFavorite(const std::string &moduleId) const;
     void ToggleFavorite(const std::string &moduleId);
 
-    /** Restores every appearance value to its default. */
-    void ResetAppearance();
-    /** Restores panel size and position. */
-    void ResetLayout();
-
     void ClampValues();
 };
 
@@ -86,7 +76,7 @@ public:
     PrefsStore() = default;
     ~PrefsStore();
 
-    void Start(const std::string &path);
+    void Start(const std::string &path, const std::string &legacyPath, const std::string &resetId);
     void Stop();
 
     /** Returns a copy; the panel keeps its own working copy in the shell. */
@@ -103,9 +93,11 @@ private:
     std::condition_variable mWake;
     PanelPrefs mPrefs;
     std::string mPath;
+    std::string mResetId;
     bool mRunning = false;
     bool mDirty = false;
     bool mFlushing = false;
+    bool mWriting = false;
     unsigned long long mGeneration = 0;
     std::thread mThread;
 };

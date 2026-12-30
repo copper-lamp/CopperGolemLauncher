@@ -108,11 +108,7 @@ class CopperGameActivity : MainActivity() {
         CopperPlayGames.initialize(this)
         // 兼容层与模组启用**只对装了原生模组的实例**执行。
         //
-        // [CopperPreloaderBridge.enableLoadedMods] 除了启用模组，还会让 preloader 给
-        // 游戏引擎装运行时钩子（`pl::runtime::InitGameHooks`）。没有模组的纯原版实例
-        // （例如 1.26.70）根本不需要这些钩子，此前无条件调用会把 preloader 强行拉进
-        // :game 进程、在 `super.onCreate` 之前改写引擎，导致原版能启动的版本经本启动器
-        // 启动时崩溃。这里以「准备阶段是否真的装入过模组」为准，空实例直接跳过。
+        // Preloader 游戏钩子已在加载模组前准备；这里绑定 Activity 后再启用模组。
         val hasNativeMods = CopperPreloaderBridge.hasLoadedMods()
         if (hasNativeMods) {
             // 部分模组反射查找 LL 的 InbuiltOverlayManager 来创建 HUD UI；
@@ -123,9 +119,9 @@ class CopperGameActivity : MainActivity() {
             } catch (error: Throwable) {
                 CopperGameLifecycleLog.record(this, "overlay-compat-failed", error.javaClass.simpleName)
             }
-            // 与 LL 一致：在父类 onCreate 之前启用已加载模组并初始化游戏钩子。
-            // 放在准备阶段会因原生运行时未就绪而挂不上钩子，按键注册不出来。
+            // 在游戏父类 onCreate 之前启用已加载模组。
             try {
+                CopperPanelBridge.attachActivity(this)
                 CopperPreloaderBridge.enableLoadedMods()
                 CopperGameLifecycleLog.record(this, "native-mods-enabled")
             } catch (error: Throwable) {
@@ -231,7 +227,7 @@ class CopperGameActivity : MainActivity() {
      * 失败时游戏照常运行，只是没有面板。
      */
     private fun initializePanel() {
-        if (!CopperPanelBridge.initialize(this)) {
+        if (!CopperPanelBridge.initialize(this, runtime.instance)) {
             CopperGameLifecycleLog.record(this, "panel-unavailable")
             return
         }
@@ -534,13 +530,14 @@ class CopperGameActivity : MainActivity() {
     }
 
     override fun onDestroy() {
+        InbuiltOverlayManager.detach(this)
         CopperGameVoiceBridge.detach(this)
         // 撤掉回前台钩子：本次 Activity 结束，但会话可能还要被重建的实例继续使用。
         GameRedirectBridge.unregister(redirectHandler)
         if (panelAvailable) {
             CopperPanelBridge.clearDocumentRequest()
-            CopperPanelBridge.detachActivity()
         }
+        CopperPanelBridge.detachActivity()
         val finishing = isFinishing && !isChangingConfigurations
         CopperGameSession.activityDestroyed()
         CopperGameLifecycleLog.record(

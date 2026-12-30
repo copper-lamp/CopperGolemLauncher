@@ -5,8 +5,7 @@
 // overlay host only decides *when* to draw; the shell decides *what* is drawn
 // and publishes the interactive regions the main thread uses for hit testing.
 //
-// Layout: a light glass window floating over the game, a compact 44dp title
-// bar, a narrow icon + label sidebar and a dark glass content area. The HUD
+// Layout: a translucent window with fixed top navigation and scrolling body. The HUD
 // editor replaces the window with a full-screen overlay.
 
 #pragma once
@@ -16,7 +15,6 @@
 
 #include "PanelAtlas.h"
 #include "PanelBatch.h"
-#include "PanelGlass.h"
 #include "PanelHudLayer.h"
 #include "PanelInput.h"
 #include "PanelPrefs.h"
@@ -38,12 +36,12 @@ public:
     PanelShell &operator=(const PanelShell &) = delete;
 
     /** Loads preferences and wires the store. Call once the files dir is known. */
-    void Initialize(const std::string &filesDirectory);
+    void Initialize(const std::string &panelDirectory, const std::string &legacyPrefsPath,
+                    const std::string &resetId, bool showFloatingEntry);
     void Shutdown();
 
     void SetSystemDark(bool dark);
     /** Applies the latest captured backdrop luminance before the current frame is drawn. */
-    void SetBackdropLuma(float luma);
 
     // ---- frame --------------------------------------------------------
     /** Consumes queued input, syncs the registry and ticks animations. */
@@ -67,20 +65,19 @@ public:
     [[nodiscard]] bool IsEditorActive() const { return mEditorActive; }
     /** True when anything (floating button, notifications, panel) is on screen. */
     [[nodiscard]] bool HasVisibleContent() const;
-    /** True when glass is drawn this frame and the backdrop must be captured. */
-    [[nodiscard]] bool NeedsBackdrop() const;
 
     [[nodiscard]] Ui &GetUi() { return mUi; }
     [[nodiscard]] Registry &GetRegistry() { return mRegistry; }
     [[nodiscard]] HudLayer &GetHud() { return mHud; }
     [[nodiscard]] PanelPrefs &GetPrefs() { return mPrefs; }
     [[nodiscard]] InputRouter &GetInput() { return mInput; }
+    void NotifyLayoutChanged();
 
 private:
     enum class Section { Modules = 0, HudEditor = 1, Settings = 2 };
 
     void DrawShell(const Rect &shell);
-    void DrawSidebar(const Rect &rect, const Metrics &metrics);
+    void DrawNavigation(const Rect &rect, const Metrics &metrics);
     void DrawEditor(const Metrics &metrics);
     void HandleShellDrag(const Rect &shell, const Metrics &metrics);
     void HandleShellResize(const Rect &shell, const Metrics &metrics);
@@ -91,7 +88,6 @@ private:
 
     void EnterEditor();
     void ExitEditor();
-    void NotifyLayoutChanged();
 
     InputRouter &mInput;
 
@@ -110,7 +106,6 @@ private:
     bool mEditorActive = false;
     bool mMenuRequest = false;
     bool mSystemDark = true;
-    float mBackdropLuma = -1.0f;
     Section mSection = Section::Modules;
 
     bool mShellDragging = false;
@@ -125,8 +120,6 @@ private:
     Spring mVisibility{springs::kPanel};
     Spring mPageReveal{springs::kSection, 1.0f};
     float mDelta = 0.0f;
-    /** Snapshot of `prefs.enabled`: the switch takes effect on the next launch. */
-    bool mEnabledForSession = true;
 
     Metrics mUiMetrics;
 };

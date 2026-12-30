@@ -66,6 +66,8 @@ pub fn finalize_import(
             abi: imported.abi.clone(),
             package_dir: name.clone(),
             lib_cache_dir: format!("runtime_libs/{name}"),
+            show_mod_panel: None,
+            mod_panel_reset_id: None,
         }),
         ..Default::default()
     };

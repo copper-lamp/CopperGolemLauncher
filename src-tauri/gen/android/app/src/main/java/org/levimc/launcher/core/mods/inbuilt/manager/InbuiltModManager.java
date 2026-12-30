@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.KeyEvent;
 
+import com.copperlamp.coppergolem.game.CopperPanelBridge;
+
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -169,11 +171,32 @@ public final class InbuiltModManager {
     }
 
     public boolean resolveExternalModuleEnabled(String moduleId, boolean defaultEnabled) {
-        return prefs.getBoolean(KEY_EXTERNAL_MODULE_ENABLED_PREFIX + moduleId, defaultEnabled);
+        boolean fallback = prefs.getBoolean(KEY_EXTERNAL_MODULE_ENABLED_PREFIX + moduleId, defaultEnabled);
+        return CopperPanelBridge.INSTANCE.compatModuleEnabled(moduleId, fallback);
     }
 
     public void setExternalModuleEnabled(String moduleId, boolean enabled) {
         prefs.edit().putBoolean(KEY_EXTERNAL_MODULE_ENABLED_PREFIX + moduleId, enabled).apply();
+        CopperPanelBridge.INSTANCE.compatButtonCommand(moduleId, 5, enabled ? 1 : 0, 0, 0);
+    }
+
+    public int getOverlayPositionX(String key, int fallback) {
+        int[] position = CopperPanelBridge.INSTANCE.compatPosition(buttonId(key));
+        return position == null ? fallback : position[0];
+    }
+
+    public int getOverlayPositionY(String key, int fallback) {
+        int[] position = CopperPanelBridge.INSTANCE.compatPosition(buttonId(key));
+        return position == null ? fallback : position[1];
+    }
+
+    public void setOverlayPosition(String key, int x, int y) {
+        CopperPanelBridge.INSTANCE.compatButtonCommand(buttonId(key), 1, x, y, 0);
+    }
+
+    private static String buttonId(String key) {
+        String prefix = "external_button:";
+        return key.startsWith(prefix) ? key.substring(prefix.length()) : key;
     }
 
     public int getFpsUnlockerTarget() {

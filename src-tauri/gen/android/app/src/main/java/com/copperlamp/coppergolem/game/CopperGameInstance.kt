@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 /**
  * 一个已导入的 MCBE 实例。所有启动链路（准备、加载、退出）都只通过
@@ -33,6 +34,15 @@ data class CopperGameInstance(
 ) {
     fun gameFilesDir(): File = CopperGameLayout.gameFilesDir(root)
 
+    fun panelOptions(): Pair<Boolean, String> {
+        // These presentation settings are optional; a malformed value cannot stop launch.
+        val android = runCatching {
+            JSONObject(File(root, CopperGameLayout.VERSION_JSON).readText()).optJSONObject("android")
+        }.getOrNull()
+        return (android?.optBoolean("showModPanel", true) ?: true) to
+            android?.optString("modPanelResetId").orEmpty()
+    }
+
     fun gameDataDir(): File = CopperGameLayout.gameDataDir(root)
 
     fun gameCacheDir(): File = CopperGameLayout.gameCacheDir(root)
@@ -41,16 +51,21 @@ data class CopperGameInstance(
      * Load enabled Android preload-native modules from this trusted instance.
      *
      * Order: load the preloader shared object, configure signature rules, copy
-     * every module shared object into an immutable instance cache, load each
-     * one, then let the preloader enable the modules. When [enabled] is false or
+     * every module shared object into the app-private code cache, then load each
+     * one for the preloader to enable later. When [enabled] is false or
      * the instance has no native modules this is a no-op, so the launcher can
      * still start a game without the preloader inside the APK.
      */
     fun loadEnabledNativeModules(
+        context: Context,
         listener: CopperGameRuntimePreparer.ProgressListener,
         enabled: Boolean,
         signatureRules: (String) -> String
     ) {
+        if (!enabled) {
+            Log.i("CopperNativeMods", "scan version=$versionCode enabled=false")
+            return
+        }
         val modsDir = File(root, "mods")
         if (!modsDir.exists()) {
             Log.i("CopperNativeMods", "scan version=$versionCode missingModsDirectory")
@@ -61,13 +76,17 @@ data class CopperGameInstance(
         val modules = modsDir.listFiles() ?: throw IOException("无法读取实例 mods 目录")
         val nativeModules = modules
             .sortedBy { it.name }
-            .mapNotNull { moduleDir -> readNativeModule(moduleDir) }
+            .mapNotNull { moduleDir ->
+                try {
+                    readNativeModule(moduleDir)
+                } catch (error: Exception) {
+                    Log.w("CopperNativeMods", "scan module=${moduleDir.name}", error)
+                    listener.onLog("模组 ${moduleDir.name} 清单或目录无效，已跳过: ${error.message}")
+                    null
+                }
+            }
         Log.i("CopperNativeMods", "scan version=$versionCode enabled=$enabled entries=${modules.size} candidates=${nativeModules.size}")
         if (nativeModules.isEmpty()) return
-        if (!enabled) {
-            listener.onLog("原生模组加载已关闭，跳过 ${nativeModules.size} 个模组")
-            return
-        }
 
         // A module may target a specific Minecraft build range. Incompatible
         // entries are skipped (never loaded) and reported in the prepare log so
@@ -102,19 +121,29 @@ data class CopperGameInstance(
         CopperPreloaderBridge.configureSignatureRules(rulesPath, versionCode)
         listener.onLog("Preloader 已就绪，开始加载 ${compatible.size} 个原生模组")
 
-        val cacheRoot = File(root, "cache/native-mods")
+        // Instances may live on shared storage outside the linker namespace.
+        // Use the canonical path, not the instance name, to isolate executable copies.
+        val instanceKey = MessageDigest.getInstance("SHA-256")
+            .digest(root.canonicalPath.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val libraryCache = File(context.applicationContext.codeCacheDir, "native-mods/$instanceKey")
+        val resourceCache = File(root, "cache/native-mods")
+        var runtimePrepared = false
         var loaded = 0
         for ((index, module) in compatible.withIndex()) {
-            val cachedLibrary = stageModuleLibrary(module, cacheRoot)
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
             try {
+                val cachedLibrary = stageModuleLibrary(module, libraryCache)
+                if (!runtimePrepared) {
+                    CopperPreloaderBridge.prepareRuntime()
+                    runtimePrepared = true
+                }
                 System.load(cachedLibrary.absolutePath)
-                // preloader 用目录名当模组 ID，与模组注册的 mod_id 比对；
-                // 清单 name 与注册 ID 可能差空格或大小写，逐个候选重试，
-                // 全部失败才算这个模组加载不了。
+                // Preloader 在 load 阶段绑定目录名作为所有者；enable 之后才知道
+                // 模块是否注册成功，不能用已接受的 dlopen 路径重试其回调。
                 var accepted = false
                 for (candidate in moduleRootCandidates(module)) {
-                    val modRoot = moduleRootForPreloader(module, candidate, cacheRoot)
+                    val modRoot = moduleRootForPreloader(module, candidate, resourceCache)
                     if (CopperPreloaderBridge.loadMod(cachedLibrary.absolutePath, modRoot.absolutePath)) {
                         accepted = true
                         Log.i("CopperNativeMods", "loaded ${module.dir.name} as $candidate")
@@ -128,15 +157,17 @@ data class CopperGameInstance(
                     listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
                 }
             } catch (error: Throwable) {
-                Log.w("CopperNativeMods", "load index=$index error=${error.javaClass.simpleName}")
+                Log.w("CopperNativeMods", "load index=$index module=${module.dir.name}", error)
                 listener.onLog("模组 ${module.dir.name} 加载异常，已跳过: ${error.message}")
             }
         }
-        // 只加载、不在这里启用：InitGameHooks 需要游戏原生运行时已就绪，
-        // 在准备阶段调用会让钩子挂不上，模组注册的按键一个都显示不出来。
-        // 启用改到 CopperGameActivity 的 super.onCreate 之前（与 LL 一致）。
+        // 模组启用留到 CopperGameActivity，届时桥接层已绑定游戏 Activity。
         Log.i("CopperNativeMods", "handoff version=$versionCode accepted=$loaded candidates=${compatible.size}")
-        listener.onLog("原生模组已加载，进入游戏后启用")
+        if (loaded > 0) {
+            listener.onLog("已加载 $loaded/${compatible.size} 个原生模组，进入游戏后启用")
+        } else {
+            listener.onLog("没有原生模组加载成功")
+        }
     }
 
     private data class NativeModule(
@@ -158,6 +189,7 @@ data class CopperGameInstance(
         if (!moduleDir.isDirectory) return null
         val manifestFile = File(moduleDir, "manifest.json")
         if (!manifestFile.exists()) return null
+        requireNotSymlink(manifestFile, "模组 manifest.json")
         require(manifestFile.isFile) { "模组 ${moduleDir.name} 的 manifest.json 不是文件" }
         val manifest = try {
             JSONObject(manifestFile.readText())
@@ -165,14 +197,15 @@ data class CopperGameInstance(
             throw IllegalStateException("模组 ${moduleDir.name} 的 manifest.json 无效: ${error.message}", error)
         }
         if (manifest.optString("type") != "preload-native") return null
-        val entry = manifest.optString("entry").trim()
+        val entry = manifest.optString("entry").trim().replace('\\', '/')
         require(entry.isNotEmpty() && entry.endsWith(".so", ignoreCase = true)) {
             "模组 ${moduleDir.name} 的 entry 必须是 .so 文件"
         }
         val minecraftVersions = readMinecraftVersions(manifest)
         val canonicalModule = moduleDir.canonicalFile
         var cursor = canonicalModule
-        for (part in entry.replace('\\', '/').split('/')) {
+        for (part in entry.split('/')) {
+            require(part.isNotEmpty() && part != "." && part != "..") { "模组 entry 路径包含非法段" }
             cursor = File(cursor, part)
             requireNotSymlink(cursor, "模组 entry")
         }
@@ -203,15 +236,15 @@ data class CopperGameInstance(
     }
 
     /**
-     * Copy the module shared objects into `<instance>/cache/native-mods` before
+     * Copy the module shared objects into the internal code cache before
      * loading. Loading from the user-writable mod directory would let anything
      * that can write there swap the library under a running process; the cache
      * copy is made read-only and rebuilt for every launch.
      */
     private fun stageModuleLibrary(module: NativeModule, cacheRoot: File): File {
         val targetDir = File(cacheRoot, module.dir.name)
-        if (targetDir.exists()) {
-            targetDir.deleteRecursively()
+        check(!targetDir.exists() || targetDir.deleteRecursively()) {
+            "无法清理原生模组缓存目录: ${targetDir.absolutePath}"
         }
         check(targetDir.mkdirs()) { "无法创建原生模组缓存目录: ${targetDir.absolutePath}" }
         copySharedObjects(module.dir, module.dir, targetDir)
@@ -224,13 +257,14 @@ data class CopperGameInstance(
     }
 
     /**
-     * preloader 把目录名当模组 ID，而模组注册的 ID 可能是清单 name 的多种写法。
-     * 按「原样 / 去空格 / 去空格并小写」生成候选，逐个尝试。
+     * 市场目录是安装标识，包内 name 是与 Levi 安装目录一致的首选。
+     * 无有效包名或首选在加载阶段被拒绝时，回退到安装目录名。
      */
     private fun moduleRootCandidates(module: NativeModule): List<String> {
         val raw = module.manifestName.ifEmpty { module.dir.name }
-        val compact = raw.filterNot { it.isWhitespace() }
-        return listOf(module.dir.name, raw, compact, compact.lowercase()).distinct().filter { it.isNotEmpty() }
+        return listOf(raw.trim(), module.dir.name).distinct().filter {
+            it.isNotEmpty() && it != "." && it != ".." && it.none { ch -> ch == '/' || ch == '\\' || ch.isISOControl() }
+        }
     }
     /**
      * 给 preloader 用的模组根目录：目录名必须是模组自报的 `name`。
@@ -241,9 +275,18 @@ data class CopperGameInstance(
      */
     private fun moduleRootForPreloader(module: NativeModule, wanted: String, cacheRoot: File): File {
         if (wanted == module.dir.name) return module.dir
-        val root = File(cacheRoot, "roots/$wanted")
-        if (root.exists()) root.deleteRecursively()
-        check(root.mkdirs()) { "无法创建原生模组根目录: ${root.absolutePath}" }
+        val root = listOf(cacheRoot.parentFile!!, cacheRoot, File(cacheRoot, "roots"),
+            File(cacheRoot, "roots/${module.dir.name}"), File(cacheRoot, "roots/${module.dir.name}/$wanted"))
+            .onEach { directory ->
+                check(directory.isDirectory || directory.mkdir()) { "无法创建原生模组目录: ${directory.absolutePath}" }
+                requireNotSymlink(directory, "模组别名目录")
+            }.last()
+        for (child in root.listFiles() ?: throw IOException("无法读取模组别名目录")) {
+            requireNotSymlink(child, "模组别名文件")
+            if (child.name != "config" && child.name != "data") {
+                check(child.deleteRecursively()) { "无法刷新模组别名文件: ${child.name}" }
+            }
+        }
         copyModuleTree(module.dir, module.dir, root)
         return root
     }
@@ -261,7 +304,7 @@ data class CopperGameInstance(
             val target = File(targetDir, relative.path)
             target.parentFile?.mkdirs()
             child.copyTo(target, overwrite = true)
-            target.setReadOnly()
+            check(target.setReadOnly()) { "无法将原生模组缓存设为只读: ${target.absolutePath}" }
         }
     }
 
@@ -271,12 +314,16 @@ data class CopperGameInstance(
         for (child in children) {
             requireNotSymlink(child, "模组文件 ${child.name}")
             val relative = child.relativeTo(moduleDir)
+            val target = File(targetDir, relative.path)
+            if (target.exists()) requireNotSymlink(target, "模组别名目标")
             if (child.isDirectory) {
                 copyModuleTree(moduleDir, child, targetDir)
                 continue
             }
             if (!child.isFile) continue
-            val target = File(targetDir, relative.path)
+            if (target.exists()) {
+                if (relative.path.substringBefore(File.separator).let { it == "config" || it == "data" }) continue
+            }
             target.parentFile?.mkdirs()
             child.copyTo(target, overwrite = true)
         }

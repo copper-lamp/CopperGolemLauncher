@@ -22,9 +22,6 @@ enum class SettingKind {
 };
 
 enum class SettingKey {
-    GlassBlur,
-    GlassBrightness,
-    GlassOpacity,
     Palette,
     AccentSource,
     CustomAccent,
@@ -36,7 +33,6 @@ enum class SettingKey {
     Width,
     Height,
     Dim,
-    ResetLayout,
     ButtonSize,
     ButtonShape,
     FloatingOpacity,
@@ -48,14 +44,12 @@ enum class SettingKey {
     NotificationCompact,
     NotificationProgress,
     NotificationPreview,
-    PanelEnabled,
     MenuKeybind,
-    ResetAppearance,
 };
 
 struct SettingRow {
     SettingKind kind = SettingKind::Toggle;
-    SettingKey key = SettingKey::PanelEnabled;
+    SettingKey key = SettingKey::Palette;
     const char *label = "";
     std::vector<std::string> options;
     int selected = 0;
@@ -71,13 +65,6 @@ struct SettingRow {
 void ApplyInt(ViewContext &context, SettingKey key, int value) {
     PanelPrefs &prefs = context.prefs;
     switch (key) {
-    case SettingKey::GlassBlur:
-    case SettingKey::GlassBrightness:
-    case SettingKey::GlassOpacity:
-        if (key == SettingKey::GlassBlur) prefs.glassBlur = ClampInt(value, 0, 100);
-        if (key == SettingKey::GlassBrightness) prefs.glassBrightness = ClampInt(value, 0, 100);
-        if (key == SettingKey::GlassOpacity) prefs.glassOpacity = ClampInt(value, 0, 100);
-        break;
     case SettingKey::Palette:
         prefs.palette = ClampInt(value, 0, Theme::PaletteCount() - 1);
         break;
@@ -99,16 +86,6 @@ void ApplyInt(ViewContext &context, SettingKey key, int value) {
 void ApplyFloat(ViewContext &context, SettingKey key, float value) {
     PanelPrefs &prefs = context.prefs;
     switch (key) {
-    // 三个玻璃外观项走滑块，写入必须在这里；否则拖动值被丢弃，界面重建回旧值（回弹）。
-    case SettingKey::GlassBlur:
-        prefs.glassBlur = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
-        break;
-    case SettingKey::GlassBrightness:
-        prefs.glassBrightness = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
-        break;
-    case SettingKey::GlassOpacity:
-        prefs.glassOpacity = ClampInt(static_cast<int>(std::lround(value)), 0, 100);
-        break;
     case SettingKey::TextScale:
         prefs.textScale = ClampInt(static_cast<int>(std::lround(value)), 85, 135);
         break;
@@ -165,9 +142,6 @@ void ApplyBool(ViewContext &context, SettingKey key, bool value) {
         break;
     case SettingKey::NotificationProgress:
         prefs.notificationProgress = value;
-        break;
-    case SettingKey::PanelEnabled:
-        prefs.enabled = value;
         break;
     default:
         break;
@@ -246,8 +220,8 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
         widths.push_back(width);
         totalWidth += width;
     }
-    totalWidth += gap * static_cast<float>(pages.size() - 1);
-    const float scale = totalWidth > inner.w ? inner.w / totalWidth : 1.0f;
+    const float gaps = gap * static_cast<float>(pages.size() - 1);
+    const float scale = std::min(1.0f, std::max(0.0f, inner.w - gaps) / totalWidth);
     float chipX = inner.x;
     for (std::size_t index = 0; index < pages.size(); ++index) {
         const Rect chipRect{chipX, inner.y, widths[index] * scale, chipHeight};
@@ -259,16 +233,13 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
         chipX += chipRect.w + gap;
     }
 
-    const Rect body{inner.x, inner.y + chipHeight + gap, inner.w, inner.Bottom() - inner.y - chipHeight - gap};
+    const Rect viewport{inner.x, inner.y + chipHeight + gap, inner.w, inner.Bottom() - inner.y - chipHeight - gap};
+    const Rect body = ui.ScrollContent(viewport);
 
     // ---- build the rows for the active sub page
     std::vector<SettingRow> rows;
     switch (prefs.settingsPage) {
     case 0:
-        // 玻璃外观：只有这三个可调项，不再有明暗模式。
-        rows.push_back(MakeSlider(SettingKey::GlassBlur, "背景模糊", static_cast<float>(prefs.glassBlur), 0.0f, 100.0f, 5.0f, true));
-        rows.push_back(MakeSlider(SettingKey::GlassBrightness, "背景亮度", static_cast<float>(prefs.glassBrightness), 0.0f, 100.0f, 5.0f, true));
-        rows.push_back(MakeSlider(SettingKey::GlassOpacity, "不透明度", static_cast<float>(prefs.glassOpacity), 0.0f, 100.0f, 5.0f, true));
         rows.push_back(MakeGrid(SettingKind::PaletteGrid, SettingKey::Palette, "调色板"));
         rows.push_back(MakeSegmented(SettingKey::AccentSource, "强调色来源", {"调色板", "自定义"}, prefs.accentSource));
         rows.push_back(MakeGrid(SettingKind::AccentGrid, SettingKey::CustomAccent, "强调色"));
@@ -286,7 +257,6 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
         rows.push_back(MakeSlider(SettingKey::Height, "面板高度", static_cast<float>(prefs.height), 55.0f, 100.0f, 1.0f,
                                   true));
         rows.push_back(MakeSlider(SettingKey::Dim, "背景遮罩", static_cast<float>(prefs.dim), 0.0f, 60.0f, 1.0f, true));
-        rows.push_back(MakeButton(SettingKey::ResetLayout, "重置位置与尺寸"));
         break;
     case 2:
         rows.push_back(MakeSlider(SettingKey::ButtonSize, "按钮大小", static_cast<float>(prefs.buttonSize), 32.0f, 76.0f,
@@ -308,9 +278,7 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
         rows.push_back(MakeButton(SettingKey::NotificationPreview, "预览通知"));
         break;
     default:
-        rows.push_back(MakeToggle(SettingKey::PanelEnabled, "启用面板（下次启动生效）", prefs.enabled));
         rows.push_back(MakeButton(SettingKey::MenuKeybind, "菜单键位"));
-        rows.push_back(MakeButton(SettingKey::ResetAppearance, "恢复默认外观"));
         break;
     }
 
@@ -336,8 +304,8 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
     }
 
     float offset = 0.0f;
-    ui.ScrollArea(body, ui.Id("scroll"), contentHeight, &offset);
-    ui.GetRenderer().PushClip(body);
+    ui.ScrollArea(viewport, ui.Id("scroll"), contentHeight, &offset);
+    ui.PushContentClip(body);
 
     float y = body.y - offset;
     for (SettingRow &row : rows) {
@@ -484,16 +452,6 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
                     if (ui.Button(buttonRect, id, row.label, Icon::Count, tokens.surface, tokens.onSurface,
                                   metrics.Dp(context.theme.ElementRadius()), 12.0f)) {
                         switch (row.key) {
-                        case SettingKey::ResetLayout:
-                            prefs.ResetLayout();
-                            PersistPrefs(context);
-                            ui.Notify("settings.layout", "布局", strings::kLayoutReset, Icon::LayoutGrid);
-                            break;
-                        case SettingKey::ResetAppearance:
-                            prefs.ResetAppearance();
-                            PersistPrefs(context);
-                            ui.Notify("settings.appearance", "外观", strings::kAppearanceReset, Icon::Palette);
-                            break;
                         case SettingKey::NotificationPreview:
                             ui.Notify("settings.preview", strings::kNotificationPreview,
                                       strings::kNotificationPreviewBody, Icon::Bell);
@@ -512,8 +470,8 @@ void DrawSettingsView(ViewContext &context, SettingsViewState &state, const Rect
         y += row.height + metrics.Dp(2.0f);
     }
 
-    ui.GetRenderer().PopClip();
-    ui.DrawScrollbar(body, offset, contentHeight, tokens);
+    ui.PopContentClip();
+    ui.DrawScrollbar(viewport, offset, contentHeight, tokens);
     ui.PopScope();
 }
 

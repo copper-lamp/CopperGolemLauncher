@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -76,41 +77,7 @@ void PanelPrefs::ToggleFavorite(const std::string &moduleId) {
     favorites.push_back(moduleId);
 }
 
-void PanelPrefs::ResetAppearance() {
-    glassBlur = 60;
-    glassBrightness = 100;
-    glassOpacity = 100;
-    accentSource = 0;
-    customAccent = 0xFF737380u;
-    palette = 0;
-    elementRadius = 8;
-    radius = 14;
-    textScale = 100;
-    panelOpacity = 100;
-    buttonSize = 53;
-    buttonShape = 1;
-    floatingOpacity = 100;
-    notificationPosition = 5;
-    notificationDuration = 2500;
-    notificationLimit = 3;
-    notificationProgress = true;
-    notificationCompact = false;
-}
-
-void PanelPrefs::ResetLayout() {
-    width = 100;
-    height = 100;
-    positionX = 500;
-    positionY = 500;
-    dim = 10;
-    compactMode = false;
-    floatingPosition = Vec2{-1.0f, -1.0f};
-}
-
 void PanelPrefs::ClampValues() {
-    glassBlur = ClampInt(glassBlur, 0, 100);
-    glassBrightness = ClampInt(glassBrightness, 0, 100);
-    glassOpacity = ClampInt(glassOpacity, 0, 100);
     accentSource = ClampInt(accentSource, 0, 1);
     palette = ClampInt(palette, 0, 8);
     elementRadius = ClampInt(elementRadius, 3, 14);
@@ -149,10 +116,7 @@ bool ParsePrefs(const std::string &text, PanelPrefs &out) {
     }
 
     PanelPrefs prefs;
-    prefs.enabled = ReadBool(root, "enabled", true);
-    prefs.glassBlur = ReadInt(root, "glass_blur", 60, 0, 100);
-    prefs.glassBrightness = ReadInt(root, "glass_brightness", 100, 0, 100);
-    prefs.glassOpacity = ReadInt(root, "glass_opacity", 100, 0, 100);
+    prefs.appliedResetId = root.GetString("applied_reset_id");
     prefs.accentSource = ReadInt(root, "accent_source", 0, 0, 1);
     prefs.customAccent = ReadColor(root, "custom_accent", 0xFF737380u);
     prefs.palette = ReadInt(root, "palette", 0, 0, 8);
@@ -212,10 +176,7 @@ bool ParsePrefs(const std::string &text, PanelPrefs &out) {
 std::string SerializePrefs(const PanelPrefs &prefs) {
     JsonWriter writer;
     writer.BeginObject();
-    writer.KeyBool("enabled", prefs.enabled);
-    writer.KeyNumber("glass_blur", prefs.glassBlur);
-    writer.KeyNumber("glass_brightness", prefs.glassBrightness);
-    writer.KeyNumber("glass_opacity", prefs.glassOpacity);
+    if (!prefs.appliedResetId.empty()) writer.KeyString("applied_reset_id", prefs.appliedResetId);
     writer.KeyNumber("accent_source", prefs.accentSource);
     WriteColor(writer, "custom_accent", prefs.customAccent);
     writer.KeyNumber("palette", prefs.palette);
@@ -272,12 +233,33 @@ std::string SerializePrefs(const PanelPrefs &prefs) {
 
 PrefsStore::~PrefsStore() { Stop(); }
 
-void PrefsStore::Start(const std::string &path) {
+void PrefsStore::Start(const std::string &path, const std::string &legacyPath, const std::string &resetId) {
     std::lock_guard<std::mutex> lock(mMutex);
     if (mRunning) {
         return;
     }
     mPath = path;
+    mResetId = resetId;
+    mPrefs = PanelPrefs{};
+    const auto read = [](std::ifstream &stream, PanelPrefs &prefs) {
+        std::ostringstream buffer;
+        buffer << stream.rdbuf();
+        return ParsePrefs(buffer.str(), prefs);
+    };
+    std::ifstream current(path, std::ios::binary);
+    bool save = false;
+    if (current.is_open()) {
+        read(current, mPrefs);
+    } else if (resetId.empty() && !legacyPath.empty()) {
+        std::ifstream legacy(legacyPath, std::ios::binary);
+        if (legacy.is_open()) save = read(legacy, mPrefs);
+    }
+    if (mPrefs.appliedResetId != resetId) {
+        mPrefs = PanelPrefs{};
+        mPrefs.appliedResetId = resetId;
+        save = true;
+    }
+    mDirty = save;
     mRunning = true;
     mThread = std::thread([this] { WorkerLoop(); });
 }
@@ -298,25 +280,13 @@ void PrefsStore::Stop() {
 
 PanelPrefs PrefsStore::Load() const {
     std::lock_guard<std::mutex> lock(mMutex);
-    if (mPath.empty()) {
-        return mPrefs;
-    }
-    std::ifstream stream(mPath, std::ios::binary);
-    if (!stream.is_open()) {
-        return mPrefs;
-    }
-    std::ostringstream buffer;
-    buffer << stream.rdbuf();
-    PanelPrefs parsed;
-    if (ParsePrefs(buffer.str(), parsed)) {
-        return parsed;
-    }
     return mPrefs;
 }
 
 void PrefsStore::Store(const PanelPrefs &prefs) {
     std::lock_guard<std::mutex> lock(mMutex);
     mPrefs = prefs;
+    mPrefs.appliedResetId = mResetId;
     mPrefs.ClampValues();
     mDirty = true;
     ++mGeneration;
@@ -325,7 +295,7 @@ void PrefsStore::Store(const PanelPrefs &prefs) {
 
 void PrefsStore::FlushNow() {
     std::unique_lock<std::mutex> lock(mMutex);
-    if (!mRunning) {
+    if (!mRunning || (!mDirty && !mWriting)) {
         return;
     }
     mFlushing = true;
@@ -367,6 +337,7 @@ void PrefsStore::WorkerLoop() {
             path = mPath;
             generation = mGeneration;
             mDirty = false;
+            mWriting = true;
         }
 
         if (!path.empty()) {
@@ -374,10 +345,13 @@ void PrefsStore::WorkerLoop() {
             std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
             if (stream.is_open()) {
                 stream << SerializePrefs(snapshot);
-                stream.flush();
                 stream.close();
-                std::remove(path.c_str());
-                std::rename(temporary.c_str(), path.c_str());
+                std::error_code error;
+                if (stream) std::filesystem::rename(temporary, path, error);
+                if (!stream || error) {
+                    log::Warn("preferences replace failed: %s", path.c_str());
+                    std::remove(temporary.c_str());
+                }
             } else {
                 log::Warn("preferences write failed: %s", path.c_str());
             }
@@ -385,6 +359,7 @@ void PrefsStore::WorkerLoop() {
 
         {
             std::lock_guard<std::mutex> lock(mMutex);
+            mWriting = false;
             if (mGeneration != generation) {
                 mDirty = true;
             }

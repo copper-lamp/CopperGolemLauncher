@@ -44,17 +44,31 @@ void HashFloat(std::uint64_t &hash, float value) {
     HashBytes(hash, &bits, sizeof(bits));
 }
 
-std::string LayoutKey(const HudEditorLayoutItem &item) { return item.moduleId + "\x1F" + item.elementId; }
+std::string LayoutKey(const HudEditorLayoutItem &item) {
+    return (item.externalButton ? "button:" : "element:") + item.moduleId + "\x1F" + item.elementId;
+}
 
-std::uint64_t LayoutSignature(const Registry &registry) {
+std::uint64_t LayoutSignature(ViewContext &context) {
     std::uint64_t hash = kFnvOffset;
-    for (const HudElement &element : registry.Elements()) {
+    for (const HudElement &element : context.registry.Elements()) {
         HashString(hash, element.moduleId);
         HashString(hash, element.elementId);
         HashFloat(hash, element.x);
         HashFloat(hash, element.y);
         HashFloat(hash, element.width);
         HashFloat(hash, element.height);
+    }
+    std::size_t index = 0;
+    for (const auto &button : context.registry.Buttons()) {
+        const auto rect = context.hud.LayoutButtonRect(button, context.ui.GetMetrics(), index);
+        if (button.moduleEnabled && context.hud.ButtonRequested(button)) ++index;
+        HashString(hash, button.moduleId);
+        HashString(hash, button.id);
+        HashString(hash, button.displayName);
+        HashFloat(hash, rect.x);
+        HashFloat(hash, rect.y);
+        HashFloat(hash, rect.w);
+        HashFloat(hash, rect.h);
     }
     return hash;
 }
@@ -64,7 +78,14 @@ void RebuildLayout(ViewContext &context, HudEditorViewState &state) {
     std::map<std::string, Vec2> pending;
     if (state.dirty) {
         for (const HudEditorLayoutItem &item : state.items) {
-            pending[LayoutKey(item)] = Vec2{item.x, item.y};
+            const auto key = LayoutKey(item);
+            const auto saved = std::find_if(state.saved.begin(), state.saved.end(), [&](const auto &candidate) {
+                return LayoutKey(candidate) == key;
+            });
+            if (saved != state.saved.end() &&
+                (std::fabs(saved->x - item.x) > 0.5f || std::fabs(saved->y - item.y) > 0.5f)) {
+                pending.emplace(key, Vec2{item.x, item.y});
+            }
         }
     }
 
@@ -89,18 +110,39 @@ void RebuildLayout(ViewContext &context, HudEditorViewState &state) {
         item.snapThreshold = element.snapThreshold > 0.0f ? element.snapThreshold : 12.0f;
         item.gridGap = element.gridGap;
         item.snapFlags = element.snapFlags;
-        const auto savedPosition = pending.find(LayoutKey(item));
-        if (savedPosition != pending.end()) {
-            item.x = savedPosition->second.x;
-            item.y = savedPosition->second.y;
-        }
         built.push_back(std::move(item));
     }
 
-    state.items = std::move(built);
-    if (!state.dirty) {
-        state.saved = state.items;
+    std::size_t index = 0;
+    for (const auto &button : context.registry.Buttons()) {
+        const auto rect = context.hud.LayoutButtonRect(button, context.ui.GetMetrics(), index);
+        if (button.moduleEnabled && context.hud.ButtonRequested(button)) ++index;
+        const auto *module = context.registry.FindModule(button.moduleId);
+        if (module && module->hideInHudEditor) continue;
+        HudEditorLayoutItem item;
+        item.externalButton = true;
+        item.moduleId = button.moduleId;
+        item.elementId = button.id;
+        item.displayName = button.displayName.empty() ? button.id : button.displayName;
+        item.x = rect.x;
+        item.y = rect.y;
+        item.width = rect.w;
+        item.height = rect.h;
+        built.push_back(std::move(item));
     }
+
+    state.saved = built;
+    state.dirty = false;
+    for (auto &item : built) {
+        const auto position = pending.find(LayoutKey(item));
+        if (position != pending.end()) {
+            state.dirty |= std::fabs(item.x - position->second.x) > 0.5f ||
+                           std::fabs(item.y - position->second.y) > 0.5f;
+            item.x = position->second.x;
+            item.y = position->second.y;
+        }
+    }
+    state.items = std::move(built);
     state.initialized = true;
 }
 
@@ -238,7 +280,7 @@ void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &win
     const float barHeight = metrics.Dp(58.0f);
     const Rect bar{(window.w - barWidth) * 0.5f, window.y + metrics.insetTop + margin, barWidth, barHeight};
 
-    ui.DrawGlass(bar, tokens.glass, 1.0f);
+    ui.FillRounded(bar, metrics.Dp(context.theme.Radius()), tokens.background);
 
     const float pad = metrics.Dp(14.0f);
     const float iconSize = metrics.Dp(20.0f);
@@ -293,10 +335,11 @@ void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &win
     if (ui.IconButton(saveRect, ui.Id("save"), Icon::Save, tokens.onAccent, metrics.Dp(context.theme.ElementRadius()),
                       state.dirty ? tokens.accent : Color{1.0f, 1.0f, 1.0f, 0.06f}, state.dirty)) {
         bool written = false;
+        bool buttonMoved = false;
         for (const HudEditorLayoutItem &item : state.items) {
             const HudEditorLayoutItem *saved = nullptr;
             for (const HudEditorLayoutItem &candidate : state.saved) {
-                if (candidate.moduleId == item.moduleId && candidate.elementId == item.elementId) {
+                if (LayoutKey(candidate) == LayoutKey(item)) {
                     saved = &candidate;
                     break;
                 }
@@ -306,10 +349,15 @@ void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &win
             if (!moved) {
                 continue;
             }
-            context.registry.SetConfig(item.moduleId, item.positionKeyX, FormatFloat(item.x));
-            context.registry.SetConfig(item.moduleId, item.positionKeyY, FormatFloat(item.y));
+            if (item.externalButton) {
+                buttonMoved |= context.hud.SetCompatPosition(item.elementId, {item.x, item.y});
+            } else {
+                context.registry.SetConfig(item.moduleId, item.positionKeyX, FormatFloat(item.x));
+                context.registry.SetConfig(item.moduleId, item.positionKeyY, FormatFloat(item.y));
+            }
             written = true;
         }
+        if (buttonMoved) PersistPrefs(context);
         state.saved = state.items;
         state.dirty = false;
         if (written) {
@@ -330,7 +378,7 @@ void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &win
 
     // Blocks the whole bar so a press on empty bar space never reaches an element
     // that happens to sit underneath.
-    ui.PressedInside(bar, ui.Id("hud.editor.top.bar"));
+    (void)ui.PressedInside(bar, ui.Id("hud.editor.top.bar"));
 }
 
 void DrawBottomBar(ViewContext &context, const Rect &window) {
@@ -343,7 +391,7 @@ void DrawBottomBar(ViewContext &context, const Rect &window) {
     const Rect bar{(window.w - barWidth) * 0.5f,
                    window.y + window.h - metrics.insetBottom - margin - barHeight, barWidth, barHeight};
 
-    ui.DrawGlass(bar, tokens.glass, 1.0f);
+    ui.FillRounded(bar, metrics.Dp(context.theme.Radius()), tokens.background);
 
     const float pad = metrics.Dp(14.0f);
     const float iconSize = metrics.Dp(18.0f);
@@ -370,7 +418,7 @@ void DrawBottomBar(ViewContext &context, const Rect &window) {
     ui.DrawTextInBox(std::to_string(context.prefs.buttonSize), valueRect, 12.0f, tokens.onSurface, 600,
                      TextAlign::Right);
 
-    ui.PressedInside(bar, ui.Id("hud.editor.bottom.bar"));
+    (void)ui.PressedInside(bar, ui.Id("hud.editor.bottom.bar"));
 }
 
 void DrawElementBox(ViewContext &context, const HudEditorLayoutItem &item, const Rect &window, bool selected) {
@@ -420,7 +468,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
 
-    const std::uint64_t signature = LayoutSignature(context.registry);
+    const std::uint64_t signature = LayoutSignature(context);
     if (!state.initialized) {
         state.signature = signature;
         RebuildLayout(context, state);
@@ -443,7 +491,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
 
     // While a drag is active the element box follows the finger immediately.
     if (!state.draggingKey.empty()) {
-        if (pointer.down) {
+        if (pointer.down || pointer.released) {
             HudEditorLayoutItem *dragged = nullptr;
             for (HudEditorLayoutItem &item : state.items) {
                 if (LayoutKey(item) == state.draggingKey) {
@@ -458,7 +506,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
                                         state.dragStartItem.x + (pointer.position.x - state.dragStartPointer.x),
                                         state.dragStartItem.y + (pointer.position.y - state.dragStartPointer.y),
                                         dragged->width, dragged->height, dragged->gridSize, dragged->snapThreshold,
-                                        dragged->gridGap, dragged->snapFlags},
+                                        dragged->gridGap, dragged->snapFlags, dragged->externalButton},
                     state.items, window.w, window.h);
                 dragged->x = snap.x;
                 dragged->y = snap.y;
@@ -476,9 +524,14 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
                     break;
                 }
             }
-            for (const HudEditorLayoutItem &item : state.items) {
+            for (HudEditorLayoutItem &item : state.items) {
                 if (LayoutKey(item) != state.draggingKey) {
                     continue;
+                }
+                if (pointer.cancelled || !pointer.released) {
+                    item.x = state.dragStartItem.x;
+                    item.y = state.dragStartItem.y;
+                    break;
                 }
                 if (saved != nullptr &&
                     (std::fabs(saved->x - item.x) > 0.5f || std::fabs(saved->y - item.y) > 0.5f)) {
@@ -560,7 +613,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
         const float cardWidth = std::min(window.w - metrics.Dp(48.0f), metrics.Dp(340.0f));
         const float cardHeight = metrics.Dp(150.0f);
         const Rect card{(window.w - cardWidth) * 0.5f, (window.h - cardHeight) * 0.5f, cardWidth, cardHeight};
-        ui.DrawGlass(card, context.theme.Content().glass, 1.0f);
+        ui.FillRounded(card, metrics.Dp(context.theme.Radius()), context.theme.Popup().background);
         const Rect iconRect{card.CenterX() - metrics.Dp(14.0f), card.y + metrics.Dp(24.0f), metrics.Dp(28.0f),
                             metrics.Dp(28.0f)};
         ui.DrawIcon(Icon::PencilRuler, iconRect, tokens.onSurfaceVariant);

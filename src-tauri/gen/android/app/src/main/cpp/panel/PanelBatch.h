@@ -3,7 +3,7 @@
 // Draw calls are appended to the current segment; a segment is closed whenever
 // the clip rectangle changes, and segments are grouped into layers so a popup
 // can be drawn on top of the content it covers. Inside a segment the batches are
-// flushed in a fixed order (glass, shapes, solids, images, alpha text) which
+// flushed in a fixed order (shapes, solids, images, alpha text) which
 // matches how the panel composes: backgrounds first, labels last. That keeps a
 // whole layer at a handful of draw calls without breaking visual order.
 
@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "PanelAtlas.h"
-#include "PanelGlass.h"
 #include "PanelTypes.h"
 
 namespace copper::panel {
@@ -44,12 +43,6 @@ struct ImagePiece {
     Color tint{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
-struct GlassPiece {
-    Rect bounds;
-    GlassStyle style;
-    float opacity = 1.0f;
-};
-
 class Renderer {
 public:
     bool Ensure();
@@ -75,14 +68,10 @@ public:
     void DrawAlpha(const Rect &dst, const AtlasEntry &entry, const Color &color);
     void DrawImage(GLuint texture, const Rect &dst, const Color &tint = Color{1.0f, 1.0f, 1.0f, 1.0f},
                    const Rect &uv = Rect{0.0f, 0.0f, 1.0f, 1.0f});
-    void DrawGlass(const Rect &bounds, const GlassStyle &style, float opacity);
-
-    /** True when at least one glass piece is queued this frame. */
-    [[nodiscard]] bool NeedsBackdrop() const;
     [[nodiscard]] bool HasContent() const;
 
-    /** Draws every queued layer. [backdrop] may be null when glass is unavailable. */
-    void Flush(const GlassBackdrop *backdrop, GLuint alphaTexture);
+    /** Draws every queued layer. */
+    void Flush(GLuint alphaTexture);
 
     [[nodiscard]] int ScreenWidth() const { return mWidth; }
     [[nodiscard]] int ScreenHeight() const { return mHeight; }
@@ -95,7 +84,6 @@ private:
         std::vector<QuadVertex> solids;
         std::vector<QuadVertex> alphas;
         std::vector<ImagePiece> images;
-        std::vector<GlassPiece> glass;
     };
 
     Segment &CurrentSegment();
@@ -122,8 +110,6 @@ private:
     GLuint mQuadVertexArray = 0;
     GLuint mQuadBuffer = 0;
 
-    GlassRenderer mGlass;
-    std::vector<ShapeVertex> mScratchShapes;
     std::vector<QuadVertex> mScratchQuads;
 };
 

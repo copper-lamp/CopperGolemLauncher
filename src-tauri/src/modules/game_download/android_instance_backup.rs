@@ -509,6 +509,8 @@ pub(crate) fn restore_with_format(
         abi: package.abi.clone(),
         package_dir: name.into(),
         lib_cache_dir: format!("runtime_libs/{name}"),
+        show_mod_panel: restored.android.as_ref().and_then(|meta| meta.show_mod_panel),
+        mod_panel_reset_id: restored.android.as_ref().and_then(|meta| meta.mod_panel_reset_id.clone()),
     });
     fs::write(
         payload.join(apk::PACKAGE_JSON),
@@ -579,6 +581,8 @@ mod tests {
                     abi: "arm64-v8a".into(),
                     package_dir: "Original".into(),
                     lib_cache_dir: "runtime_libs/Original".into(),
+                    show_mod_panel: None,
+                    mod_panel_reset_id: None,
                 }),
                 ..Default::default()
             },

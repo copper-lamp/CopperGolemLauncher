@@ -13,13 +13,10 @@ namespace copper::panel {
 
 namespace {
 
-constexpr float kShellFraction = 0.90f;
+constexpr float kShellFraction = 1.0f;
 constexpr float kTitleBarHeightDp = 44.0f;
-constexpr float kNavWidthDp = 152.0f;
-constexpr float kNavCompactWidthDp = 64.0f;
-constexpr float kNavItemHeightDp = 48.0f;
-constexpr float kShellPaddingDp = 10.0f;
-constexpr float kContentPaddingDp = 16.0f;
+constexpr float kShellPaddingDp = 6.0f;
+constexpr float kContentPaddingDp = 8.0f;
 
 struct NavEntry {
     int section;
@@ -51,23 +48,26 @@ PanelShell::PanelShell(Renderer &renderer, AlphaAtlas &atlas, ImageStore &images
 
 PanelShell::~PanelShell() { Shutdown(); }
 
-void PanelShell::Initialize(const std::string &filesDirectory) {
-    const std::string root = filesDirectory + "/copper_panel";
+void PanelShell::Initialize(const std::string &panelDirectory, const std::string &legacyPrefsPath,
+                            const std::string &resetId, bool showFloatingEntry) {
+    const std::string &root = panelDirectory;
     std::error_code error;
     std::filesystem::create_directories(root, error);
     if (error) {
         log::Warn("panel prefs directory unavailable: %s", error.message().c_str());
     }
 
-    mStore.Start(root + "/preferences.json");
+    mStore.Start(root + "/preferences.json", legacyPrefsPath, resetId);
     mPrefs = mStore.Load();
+    mPrefs.showFloatingEntry = showFloatingEntry;
     mPrefs.ClampValues();
-    mEnabledForSession = mPrefs.enabled;
+    PublishedState initialInput;
+    initialInput.menuKeybind = mPrefs.menuKeybind;
+    mInput.Publish(initialInput);
     mTheme.Update(mPrefs, mSystemDark);
     mHud.GetFonts().SetCacheDirectory(root + "/fonts");
 
-    log::Info("panel initialized (prefs=%s, accent=%d, blur=%d, brightness=%d, refraction=%d)", root.c_str(),
-              mPrefs.accentSource, mPrefs.glassBlur, mPrefs.glassBrightness, mPrefs.glassOpacity);
+    log::Info("panel initialized (prefs=%s, accent=%d)", root.c_str(), mPrefs.accentSource);
 }
 
 void PanelShell::Shutdown() {
@@ -78,11 +78,6 @@ void PanelShell::Shutdown() {
 
 void PanelShell::SetSystemDark(bool dark) { mSystemDark = dark; }
 
-void PanelShell::SetBackdropLuma(float luma) {
-    mBackdropLuma = luma;
-    mTheme.Update(mPrefs, mSystemDark, mBackdropLuma);
-}
-
 // ------------------------------------------------------------------ frame
 
 void PanelShell::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int64_t nowNanos, bool hudVisible) {
@@ -90,7 +85,7 @@ void PanelShell::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int
     mUiMetrics = metrics;
     mUiMetrics.textScale = static_cast<float>(mPrefs.textScale) / 100.0f;
 
-    mTheme.Update(mPrefs, mSystemDark, mBackdropLuma);
+    mTheme.Update(mPrefs, mSystemDark);
     mInput.BeginFrame(deltaSeconds);
     mUi.BeginFrame(mUiMetrics, deltaSeconds, nowNanos);
 
@@ -115,7 +110,7 @@ void PanelShell::DrawHud(bool hudVisible) {
         mHud.DrawCommands(metrics, nullptr);
         mHud.DrawExternalButtons(metrics);
     }
-    if (!mOpen && mEnabledForSession) {
+    if (!mOpen) {
         mHud.DrawFloatingButton(metrics);
     }
 }
@@ -135,13 +130,13 @@ void PanelShell::Draw() {
         return;
     }
 
-    if (mOpen) {
+    if (mOpen && !mModulesState.infoOpen) {
         HandleShellDrag(ComputeShellRect(metrics), metrics);
     }
     const Rect shell = ComputeShellRect(metrics);
     const Pointer &pointer = mUi.PointerState();
     // Dismiss and hit-test in logical coordinates, not in the animated window.
-    if (mOpen && pointer.pressed && !shell.Contains(pointer.position)) {
+    if (mOpen && !mModulesState.infoOpen && pointer.pressed && !shell.Contains(pointer.position)) {
         Close();
     }
 
@@ -151,13 +146,13 @@ void PanelShell::Draw() {
     const float dim = DimOpacity(mPrefs) * opacity;
     if (dim > 0.001f) {
         const Rect screen{0.0f, 0.0f, static_cast<float>(metrics.width), static_cast<float>(metrics.height)};
-        // Split the batch so the game dim sits behind, not on top of, the glass.
+        // Split the batch so the game dim sits behind, not on top of, the panel.
         mUi.GetRenderer().PushClip(screen);
         mUi.FillRounded(screen, 0.0f, Color{0.0f, 0.0f, 0.0f, dim});
         mUi.GetRenderer().PopClip();
     }
 
-    mUi.SetInteractive(mOpen);
+    mUi.SetInteractive(mOpen && !mModulesState.infoOpen);
     {
         const Ui::PaintScope window(mUi, shell.Center(), 0.97f + 0.03f * motion,
                                     {0.0f, (1.0f - motion) * metrics.Dp(8.0f)}, opacity);
@@ -189,7 +184,7 @@ void PanelShell::EndFrame() {
         published.regions.push_back(Rect{0.0f, 0.0f, static_cast<float>(metrics.width),
                                          static_cast<float>(metrics.height)});
     } else {
-        if (mEnabledForSession && mHud.FloatingVisible(false)) {
+        if (mHud.FloatingVisible(false)) {
             published.regions.push_back(mHud.FloatingRect(metrics));
         }
         mHud.AppendRegions(metrics, published.regions);
@@ -201,10 +196,6 @@ void PanelShell::EndFrame() {
 
 void PanelShell::Open() {
     if (mOpen) {
-        return;
-    }
-    if (!mEnabledForSession) {
-        log::Warn("panel open ignored: disabled for this launch");
         return;
     }
     mModulesState.configModuleId.clear();
@@ -264,13 +255,7 @@ bool PanelShell::HasVisibleContent() const {
     if (mOpen || mEditorActive || mVisibility.Value() > 0.001f || !mVisibility.Settled()) {
         return true;
     }
-    return (mEnabledForSession && mHud.FloatingVisible(false)) || mHud.GetNotifications().Active();
-}
-
-bool PanelShell::NeedsBackdrop() const {
-    // The floating button is drawn with plain fills and a shadow; only the
-    // panel, the HUD editor and notifications paint glass.
-    return mOpen || mEditorActive || mVisibility.Value() > 0.001f || !mVisibility.Settled() || mHud.GetNotifications().Active();
+    return mHud.FloatingVisible(false) || mHud.GetNotifications().Active();
 }
 
 void PanelShell::EnterEditor() {
@@ -328,7 +313,7 @@ Rect PanelShell::ComputeShellRect(const Metrics &metrics) const {
 void PanelShell::HandleShellDrag(const Rect &shell, const Metrics &metrics) {
     const Pointer &pointer = mUi.PointerState();
     const Rect bar = TitleBarRect(shell, metrics);
-    const Rect dragArea{bar.x, bar.y, std::max(0.0f, bar.w - metrics.Dp(64.0f)), bar.h};
+    const Rect dragArea{bar.x, bar.y, metrics.Dp(30.0f), bar.h};
 
     const bool owns = mUi.Claim(dragArea, mUi.Id("shell.drag"));
     if (owns && !mShellDragging) {
@@ -426,7 +411,7 @@ void PanelShell::DrawShell(const Rect &shell) {
     windowShadow.blur = metrics.Dp(34.0f);
     windowShadow.offsetY = metrics.Dp(14.0f);
     mUi.FillShadowed(shell, shellRadius, Color{0.0f, 0.0f, 0.0f, 0.001f}, windowShadow);
-    mUi.DrawGlass(shell, shellTokens.glass, 1.0f);
+    mUi.FillRounded(shell, shellRadius, shellTokens.background);
 
     const Rect titleBar = TitleBarRect(shell, metrics);
 
@@ -446,36 +431,18 @@ void PanelShell::DrawShell(const Rect &shell) {
         mUi.SetInteractive(false);
     }
 
-    const Rect titleBox{gripRect.Right() + metrics.Dp(8.0f), titleBar.y,
-                        std::max(metrics.Dp(40.0f), closeRect.x - gripRect.Right() - metrics.Dp(20.0f)), titleBar.h};
-    mUi.DrawTextInBox(strings::kPanelTitle, titleBox, 13.5f, shellTokens.onSurface, 600);
-    const std::string countLabel = std::to_string(mRegistry.Modules().size()) + " 个模块";
-    const float measure = mUi.MeasureText(strings::kPanelTitle, 13.5f, 600);
-    if (titleBox.w > measure + metrics.Dp(70.0f)) {
-        const Rect countBox{titleBox.x + measure + metrics.Dp(10.0f), titleBar.y,
-                            titleBox.w - measure - metrics.Dp(10.0f), titleBar.h};
-        mUi.DrawTextInBox(countLabel, countBox, 10.5f, shellTokens.onSurfaceVariant, 400);
-    }
+    const Rect navigation{gripRect.Right() + metrics.Dp(8.0f), titleBar.y,
+                          std::max(0.0f, closeRect.x - gripRect.Right() - metrics.Dp(14.0f)), titleBar.h};
+    DrawNavigation(navigation, metrics);
     mUi.PopScope();
 
-    // ---- body split
-    const Rect body{shell.x + padding, titleBar.Bottom(), shell.w - padding * 2.0f,
-                    shell.h - (titleBar.Bottom() - shell.y) - padding};
-    if (body.w <= 0.0f || body.h <= 0.0f) {
-        return;
-    }
-
-    const float navWidth = body.w < metrics.Dp(560.0f) ? metrics.Dp(kNavCompactWidthDp) : metrics.Dp(kNavWidthDp);
-    const float gap = metrics.Dp(10.0f);
-    const Rect nav{body.x, body.y, navWidth, body.h};
-    const Rect content{nav.Right() + gap, body.y, std::max(0.0f, body.Right() - nav.Right() - gap), body.h};
-
-    DrawSidebar(nav, metrics);
+    const Rect content{shell.x + padding, titleBar.Bottom(), shell.w - padding * 2.0f,
+                       std::max(0.0f, shell.Bottom() - titleBar.Bottom() - metrics.Dp(27.0f))};
 
     if (content.w > 0.0f && content.h > 0.0f) {
-        mUi.DrawGlass(content, contentTokens.glass, 1.0f);
+        mUi.FillRounded(content, contentRadius, contentTokens.background);
         const float pad = metrics.Dp(kContentPaddingDp);
-        const Rect view = content.Inset(std::min(pad, content.w * 0.5f - 1.0f));
+        const Rect view = content.Inset(std::min(pad, std::max(0.0f, std::min(content.w, content.h) * 0.5f - 1.0f)));
         ViewContext context{mUi, mRegistry, mPrefs, mTheme, mHud, &mStore};
         mPageReveal.Step(1.0f, mDelta);
         const Ui::PaintScope page(mUi, {}, 1.0f, {}, Saturate(mPageReveal.Value()));
@@ -504,71 +471,51 @@ void PanelShell::DrawShell(const Rect &shell) {
                  metrics.Dp(1.4f));
 }
 
-void PanelShell::DrawSidebar(const Rect &rect, const Metrics &metrics) {
+void PanelShell::DrawNavigation(const Rect &rect, const Metrics &metrics) {
     const Tokens &tokens = mTheme.Shell();
-    const bool compact = rect.w < metrics.Dp(100.0f);
-    const float itemHeight = metrics.Dp(kNavItemHeightDp);
+    const float height = metrics.Dp(34.0f);
+    const float radius = metrics.Dp(mTheme.ElementRadius());
+    const float top = rect.CenterY() - height * 0.5f;
+    if (!mModulesState.configModuleId.empty()) {
+        const Rect back{rect.x, top, std::min(rect.w, height), height};
+        if (mUi.IconButton(back, mUi.Id("back"), Icon::ChevronLeft, tokens.onSurface, radius, tokens.surface)) {
+            mModulesState.configModuleId.clear();
+            mModulesState.openColorKey.clear();
+            mModulesState.captureKey.clear();
+            mUi.SetKeyCapture(false);
+            mUi.ClearTextFocus();
+            return;
+        }
+        const auto *module = mRegistry.FindModule(mModulesState.configModuleId);
+        const Rect title{back.Right() + metrics.Dp(8.0f), rect.y,
+                         std::max(0.0f, rect.Right() - back.Right() - metrics.Dp(8.0f)), rect.h};
+        mUi.DrawTextInBox(module ? module->name : strings::kTabModules, title, 14.0f, tokens.onSurface, 600);
+        return;
+    }
     const float gap = metrics.Dp(4.0f);
-    const float itemInset = metrics.Dp(6.0f);
-    const float itemWidth = rect.w - itemInset * 2.0f;
-    const float itemRadius = metrics.Dp(mTheme.ElementRadius() + 2.0f);
-
-    mUi.PushScope("shell.nav");
-    const auto itemAt = [&](float index) {
-        return Rect{rect.x + itemInset, rect.y + metrics.Dp(4.0f) + index * (itemHeight + gap), itemWidth, itemHeight};
-    };
+    const float width = std::min(metrics.Dp(132.0f), std::max(0.0f, (rect.w - gap * 2.0f) / 3.0f));
     for (const NavEntry &entry : kNavEntries) {
-        if (!mUi.Clicked(itemAt(static_cast<float>(entry.section)), mUi.Id(entry.label))) {
-            continue;
-        }
-        if (entry.section == 1) {
-            EnterEditor();
+        const Rect item{rect.x + static_cast<float>(entry.section) * (width + gap), top, width, height};
+        const bool active = static_cast<int>(mSection) == entry.section;
+        const Color ink = active ? tokens.accent : tokens.onSurfaceVariant;
+        if (active) mUi.FillRounded(item, radius, tokens.accent.WithAlpha(0.16f));
+        if (width < metrics.Dp(84.0f)) {
+            if (!mUi.IconButton(item, mUi.Id(entry.label), entry.icon, ink, radius)) continue;
         } else {
-            const Section section = static_cast<Section>(entry.section);
-            if (section != mSection) {
-                // Restart the new page at partial opacity without delaying its layout or input.
-                mPageReveal.Snap(0.62f);
-            }
-            mSection = section;
-            if (mSection == Section::Modules) {
-                mModulesState.configModuleId.clear();
-            }
+            const float iconSize = metrics.Dp(17.0f);
+            const Rect icon{item.x + metrics.Dp(10.0f), item.CenterY() - iconSize * 0.5f, iconSize, iconSize};
+            mUi.DrawIcon(entry.icon, icon, ink);
+            const Rect label{icon.Right() + metrics.Dp(6.0f), item.y, item.Right() - icon.Right() - metrics.Dp(12.0f), item.h};
+            mUi.DrawTextInBox(entry.label, label, 12.0f, ink, 500);
+            if (!mUi.Clicked(item, mUi.Id(entry.label))) continue;
+        }
+        mUi.ClearTextFocus();
+        if (entry.section == 1) EnterEditor();
+        else if (!active) {
+            mSection = static_cast<Section>(entry.section);
+            mPageReveal.Snap(0.62f);
         }
     }
-
-    const float activeIndex = mEditorActive ? 1.0f : static_cast<float>(mSection);
-    const float selection = Saturate(mUi.Animate(mUi.Id("selection.opacity"),
-                                                mModulesState.configModuleId.empty() ? 1.0f : 0.0f, springs::kFade));
-    const float position = Clamp(mUi.Animate(mUi.Id("selection.position"), activeIndex, springs::kSection), 0.0f, 2.0f);
-    if (selection > 0.001f) {
-        mUi.FillRounded(itemAt(position), itemRadius, tokens.accent.WithAlpha(0.16f * selection));
-    }
-    for (const NavEntry &entry : kNavEntries) {
-        const float index = static_cast<float>(entry.section);
-        const Rect itemRect = itemAt(index);
-        const float press = mUi.PressAmount(mUi.Id(entry.label), itemRect);
-        const Rect draw = ScaledAroundCenter(itemRect, 1.0f - 0.02f * press);
-        if (press > 0.01f) {
-            mUi.FillRounded(draw, itemRadius, Color{0.0f, 0.0f, 0.0f, 0.06f * press});
-        }
-
-        const float emphasis = selection * Saturate(1.0f - std::fabs(position - index));
-        const Color ink = Color::Mix(tokens.onSurfaceVariant, tokens.accent, emphasis);
-        if (compact) {
-            const float iconSize = metrics.Dp(20.0f);
-            mUi.DrawIcon(entry.icon, Rect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize,
-                                          iconSize},
-                         ink);
-        } else {
-            const float iconSize = metrics.Dp(19.0f);
-            const Rect iconRect{draw.x + metrics.Dp(12.0f), draw.CenterY() - iconSize * 0.5f, iconSize, iconSize};
-            const float labelX = iconRect.Right() + metrics.Dp(10.0f);
-            const Rect labelRect{labelX, draw.y, draw.Right() - labelX - metrics.Dp(8.0f), draw.h};
-            mUi.DrawIcon(entry.icon, iconRect, ink);
-            mUi.DrawTextInBox(entry.label, labelRect, 12.0f, ink, 500);
-        }
-    }
-    mUi.PopScope();
 }
 
 void PanelShell::DrawEditor(const Metrics &metrics) {

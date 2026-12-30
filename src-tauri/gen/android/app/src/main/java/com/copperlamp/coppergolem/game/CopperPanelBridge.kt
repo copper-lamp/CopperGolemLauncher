@@ -1,6 +1,7 @@
 package com.copperlamp.coppergolem.game
 
 import android.app.Activity
+import java.io.File
 
 /**
  * JNI surface for the in-game mod panel.
@@ -31,13 +32,15 @@ object CopperPanelBridge {
      * depend on the overlay.
      */
     @Synchronized
-    fun initialize(activity: Activity): Boolean {
+    fun initialize(activity: Activity, instance: CopperGameInstance): Boolean {
         if (initialized) return true
         if (!CopperPreloaderBridge.ensureLoaded()) {
             return false
         }
         hookReady = try {
-            nativeInitialize(activity.filesDir.absolutePath, activity)
+            val (showEntry, resetId) = instance.panelOptions()
+            nativeInitialize(activity.filesDir.absolutePath, activity,
+                File(instance.root, "copper_panel").absolutePath, resetId, showEntry)
         } catch (error: Throwable) {
             initialized = false
             return false
@@ -62,11 +65,11 @@ object CopperPanelBridge {
     }
 
     fun attachActivity(activity: Activity) {
-        if (initialized) nativeAttachActivity(activity)
+        if (initialized || CopperPreloaderBridge.isLoaded()) nativeAttachActivity(activity)
     }
 
     fun detachActivity() {
-        if (initialized) nativeDetachActivity()
+        if (initialized || CopperPreloaderBridge.isLoaded()) nativeDetachActivity()
     }
 
     fun setViewSize(width: Int, height: Int) {
@@ -98,6 +101,19 @@ object CopperPanelBridge {
     }
 
     fun isOpen(): Boolean = initialized && nativeIsOpen()
+
+    fun compatButtons(): Array<String> = if (initialized) nativeCompatButtons() else emptyArray()
+
+    fun compatPosition(buttonId: String): IntArray? = if (initialized) nativeCompatPosition(buttonId) else null
+
+    fun compatEditorActive(): Boolean = initialized && nativeCompatEditorActive()
+
+    fun compatModuleEnabled(moduleId: String, fallback: Boolean): Boolean =
+        if (initialized) nativeCompatModuleEnabled(moduleId, fallback) else fallback
+
+    fun compatButtonCommand(id: String, command: Int, x: Int, y: Int, value: Float) {
+        if (CopperPreloaderBridge.isLoaded()) nativeCompatButtonCommand(id, command, x, y, value)
+    }
 
     // ---- input ---------------------------------------------------------
 
@@ -153,7 +169,8 @@ object CopperPanelBridge {
     // ---- native --------------------------------------------------------
 
     @JvmStatic
-    private external fun nativeInitialize(filesDir: String, activity: Activity): Boolean
+    private external fun nativeInitialize(filesDir: String, activity: Activity,
+        panelDirectory: String, resetId: String, showFloatingEntry: Boolean): Boolean
 
     @JvmStatic
     private external fun nativeShutdown()
@@ -187,6 +204,11 @@ object CopperPanelBridge {
 
     @JvmStatic
     private external fun nativeIsOpen(): Boolean
+    private external fun nativeCompatButtons(): Array<String>
+    private external fun nativeCompatPosition(buttonId: String): IntArray?
+    private external fun nativeCompatEditorActive(): Boolean
+    private external fun nativeCompatModuleEnabled(moduleId: String, fallback: Boolean): Boolean
+    private external fun nativeCompatButtonCommand(id: String, command: Int, x: Int, y: Int, value: Float)
 
     @JvmStatic
     private external fun nativeShouldConsumeTouch(action: Int, pointerId: Int, x: Float, y: Float): Boolean

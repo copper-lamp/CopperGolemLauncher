@@ -306,18 +306,27 @@ async function saveToggle(update: {
   enable_console?: boolean;
   enable_editor_mode?: boolean;
   use_copper_account?: boolean;
+  show_mod_panel?: boolean;
+  reset_mod_panel?: boolean;
 }) {
   const view = current.value;
   if (!view || (view.compatibility && (update.use_copper_account === undefined || update.enable_console !== undefined || update.enable_editor_mode !== undefined))) return;
   if (update.use_copper_account !== undefined && !view.copper_account_supported) return;
   saving.value = true;
   try {
-    applyView(await homeVersionSaveMeta(view.name, update));
+    const updated = await homeVersionSaveMeta(view.name, update);
+    if (current.value?.name === view.name) applyView(updated);
+    if (update.reset_mod_panel) showToast(t("module.home.meta.mod_panel_reset_saved"), "success");
   } catch (e) {
     showToast(String(e), "error");
   } finally {
     saving.value = false;
   }
+}
+
+function resetModPanel() {
+  if (saving.value || !window.confirm(t("module.home.meta.mod_panel_reset_confirm"))) return;
+  void saveToggle({ reset_mod_panel: true });
 }
 
 // ---------------------------------------------------------------- 启动文件状态
@@ -544,6 +553,24 @@ function onUpdated(updated: VersionView) {
         <div class="entry__section">
           <span class="entry__section-label">{{ t("module.home.instance.options.label") }}</span>
           <ul class="entry__rows">
+            <template v-if="isAndroid && current.is_android && !current.compatibility">
+              <li class="entry__row">
+                <div>
+                  <div class="entry__row-label">{{ t("module.home.meta.mod_panel") }}</div>
+                  <p class="entry__hint">{{ t("module.home.meta.mod_panel_hint") }}</p>
+                </div>
+                <CoSwitch
+                  :model-value="current.show_mod_panel"
+                  :label="t('module.home.meta.mod_panel')"
+                  :disabled="saving"
+                  @update:model-value="(value: boolean) => void saveToggle({ show_mod_panel: value })"
+                />
+              </li>
+              <li class="entry__row">
+                <span class="entry__row-label">{{ t("module.home.meta.mod_panel_reset") }}</span>
+                <CoButton size="sm" :disabled="saving" @click="resetModPanel">{{ t("module.home.meta.mod_panel_reset_action") }}</CoButton>
+              </li>
+            </template>
             <li v-if="!current.source && current.copper_account_supported" class="entry__row">
               <span class="entry__row-label">{{ t("module.home.meta.use_copper_account") }}</span>
               <CoSwitch

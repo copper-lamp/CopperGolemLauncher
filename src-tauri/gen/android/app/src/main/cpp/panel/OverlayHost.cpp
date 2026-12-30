@@ -1,6 +1,7 @@
 // Overlay host implementation: EGL present hook + render-thread frame.
 
 #include "OverlayHost.h"
+#include "PanelGl.h"
 
 #include <algorithm>
 #include <chrono>
@@ -81,7 +82,8 @@ OverlayHost &OverlayHost::Instance() {
     return host;
 }
 
-bool OverlayHost::Initialize(JNIEnv *env, jobject activity, const std::string &filesDirectory) {
+bool OverlayHost::Initialize(JNIEnv *env, jobject activity, const std::string &filesDirectory,
+                             const std::string &panelDirectory, const std::string &resetId, bool showFloatingEntry) {
     if (mInitialized.load(std::memory_order_acquire)) {
         return true;
     }
@@ -101,7 +103,8 @@ bool OverlayHost::Initialize(JNIEnv *env, jobject activity, const std::string &f
     log::SetLogFile((filesDirectory + "/logs/inject.log").c_str());
 
     mShell = std::make_unique<PanelShell>(mRenderer, mAtlas, mImages, mInput);
-    mShell->Initialize(filesDirectory);
+    mShell->Initialize(panelDirectory, filesDirectory + "/copper_panel/preferences.json", resetId, showFloatingEntry);
+    PublishCompatSnapshot();
 
     if (env != nullptr && activity != nullptr) {
         AttachActivity(env, activity);
@@ -130,6 +133,11 @@ void OverlayHost::Shutdown() {
     }
     ForgetGl();
     mInput.Clear();
+    {
+        std::lock_guard<std::mutex> compatLock(mCompatMutex);
+        mCompatCommands.clear();
+        mCompatSnapshot = {};
+    }
     log::Info("overlay host shut down");
 }
 
@@ -177,6 +185,101 @@ void OverlayHost::RequestClose() { mPendingRequest.store(2); }
 void OverlayHost::RequestToggle() { mPendingRequest.store(3); }
 
 bool OverlayHost::IsOpen() const { return mOpenMirror.load(std::memory_order_acquire); }
+
+OverlayHost::CompatSnapshot OverlayHost::GetCompatSnapshot() {
+    std::lock_guard<std::mutex> lock(mCompatMutex);
+    auto snapshot = mCompatSnapshot;
+    for (const auto &command : mCompatCommands) {
+        if (command.command != 0) continue;
+        for (auto &button : snapshot.buttons) {
+            if (button.moduleId == command.id) button.requested = command.x != 0;
+        }
+    }
+    return snapshot;
+}
+
+Vec2 OverlayHost::ViewScale() const {
+    const int viewWidth = mViewWidth.load();
+    const int viewHeight = mViewHeight.load();
+    const int width = mSurfaceWidth.load();
+    const int height = mSurfaceHeight.load();
+    return {width > 0 && viewWidth > 0 ? static_cast<float>(width) / viewWidth : 1.0f,
+            height > 0 && viewHeight > 0 ? static_cast<float>(height) / viewHeight : 1.0f};
+}
+
+std::optional<Vec2> OverlayHost::GetCompatPosition(const std::string &id) {
+    std::lock_guard<std::mutex> lock(mCompatMutex);
+    for (const auto &command : mCompatCommands) {
+        if (command.command == 1 && command.id == id) {
+            return Vec2{static_cast<float>(command.x), static_cast<float>(command.y)};
+        }
+    }
+    const auto position = mCompatSnapshot.positions.find(id);
+    if (position == mCompatSnapshot.positions.end()) return std::nullopt;
+    const auto scale = ViewScale();
+    return Vec2{position->second.x / scale.x, position->second.y / scale.y};
+}
+
+void OverlayHost::QueueCompatButtonCommand(std::string id, int command, int x, int y, float value) {
+    if (id.empty() || id.size() > 512 || command < 0 || command > 5) return;
+    std::lock_guard<std::mutex> lock(mCompatMutex);
+    if (command != 4) {
+        for (auto &queued : mCompatCommands) {
+            if (queued.id == id && queued.command == command) {
+                queued = {std::move(id), command, x, y, value};
+                return;
+            }
+        }
+    }
+    if (mCompatCommands.size() < 256) {
+        mCompatCommands.push_back({std::move(id), command, x, y, value});
+    }
+}
+
+bool OverlayHost::HasCompatButtonCommands() {
+    std::lock_guard<std::mutex> lock(mCompatMutex);
+    return !mCompatCommands.empty();
+}
+
+void OverlayHost::ApplyCompatButtonCommands() {
+    std::vector<CompatButtonCommand> commands;
+    {
+        std::lock_guard<std::mutex> lock(mCompatMutex);
+        commands.swap(mCompatCommands);
+    }
+    if (commands.empty()) return;
+    mShell->GetRegistry().Sync(false);
+    auto &hud = mShell->GetHud();
+    bool positionChanged = false;
+    for (const auto &command : commands) {
+        if (command.command == 0) {
+            hud.SetModuleButtonsVisible(command.id, command.x != 0);
+        } else if (command.command == 1) {
+            const auto scale = ViewScale();
+            const Vec2 position{command.x * scale.x, command.y * scale.y};
+            positionChanged |= hud.SetCompatPosition(command.id, position);
+        } else if (command.command == 5) {
+            mShell->GetRegistry().SetModuleEnabled(command.id, command.x != 0);
+        } else {
+            hud.ApplyButtonCommand(command.id, command.command, command.x, command.value);
+        }
+    }
+    if (positionChanged) mShell->NotifyLayoutChanged();
+}
+
+void OverlayHost::PublishCompatSnapshot() {
+    std::lock_guard<std::mutex> lock(mCompatMutex);
+    const auto &hud = mShell->GetHud();
+    mCompatSnapshot.buttons.clear();
+    for (const auto &button : mShell->GetRegistry().Buttons()) {
+        const auto *state = hud.FindButton(button.id);
+        mCompatSnapshot.buttons.push_back({button.id, button.moduleId, state != nullptr && state->active,
+                                           state != nullptr && state->iconResolved ? state->hasIcon : button.hasIcon,
+                                           hud.ButtonRequested(button), button.moduleEnabled});
+    }
+    mCompatSnapshot.positions = mShell->GetPrefs().buttonPositions;
+    mCompatSnapshot.editing = mShell->IsEditorActive();
+}
 
 bool OverlayHost::ShouldConsumeTouch(TouchAction action, int pointerId, float x, float y) {
     return mInput.ShouldConsumeTouch(action, pointerId, x, y);
@@ -250,7 +353,6 @@ void OverlayHost::ForgetGl() {
     mRenderer = Renderer{};
     mAtlas = AlphaAtlas{};
     mImages = ImageStore{};
-    mBackdrop = GlassBackdrop{};
     if (mShell) mShell->GetHud().InvalidateIconTextures();
     mGlReady = false;
     mGlDisplay = EGL_NO_DISPLAY;
@@ -334,7 +436,8 @@ bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *dama
 
     const bool hudVisible = pl::runtime::IsHudScreenOpen() && !pl::runtime::IsShowingMenu() &&
                             !pl::runtime::IsPauseMenuOpen();
-    const bool idle = !mShell->HasVisibleContent() && !hudVisible && !mInput.HasMenuRequest();
+    const bool idle = !mShell->HasVisibleContent() && !mShell->GetHud().HasOverlayContent() &&
+                      !hudVisible && !mInput.HasMenuRequest() && !HasCompatButtonCommands();
     if (idle) {
         return false;
     }
@@ -383,21 +486,11 @@ bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *dama
     pl::runtime::SetHudSurfaceSize(static_cast<float>(width), static_cast<float>(height));
 
     mShell->SetSystemDark(mSystemDark.load());
+    ApplyCompatButtonCommands();
     mShell->BeginFrame(metrics, delta, now, hudVisible);
     mShell->HandleMenuRequest();
-    mOpenMirror.store(mShell->IsOpen() || mShell->IsEditorActive(), std::memory_order_release);
 
-    if (mShell->NeedsBackdrop()) {
-        if (!mBackdrop.Capture(width, height)) {
-            mBackdrop.Invalidate();
-        }
-    } else {
-        mBackdrop.Invalidate();
-    }
-
-    mShell->SetBackdropLuma(mBackdrop.Luminance());
-
-    // Blur passes bind their own FBOs and viewports. Draw to the EGL back buffer.
+    // Draw flat, translucent panel surfaces directly to the EGL back buffer.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
     mRenderer.BeginFrame(width, height);
@@ -407,8 +500,10 @@ bool OverlayHost::OnPresent(EGLDisplay display, EGLSurface surface, EGLint *dama
     mShell->Draw();
     mShell->DrawNotifications();
 
-    mRenderer.Flush(mBackdrop.Ready() ? &mBackdrop : nullptr, mAtlas.Texture());
+    mRenderer.Flush(mAtlas.Texture());
     mShell->EndFrame();
+    PublishCompatSnapshot();
+    mOpenMirror.store(mShell->IsOpen() || mShell->IsEditorActive(), std::memory_order_release);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     RestoreGlState(saved);

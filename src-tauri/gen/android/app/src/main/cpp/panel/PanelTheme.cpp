@@ -20,8 +20,6 @@ constexpr PaletteInfo kPalettes[] = {
     {"monokai", "Monokai", 0xFFA6E22Eu, 0xFF1B1D16u, 0xFFF6F7EEu},
 };
 
-Color WithAlpha(const Color &color, float alpha) { return color.WithAlpha(alpha); }
-
 Color OnAccentFor(const Color &accent) { return Luma(accent) > 0.62f ? Color{0.07f, 0.08f, 0.10f, 1.0f} : Color{1.0f, 1.0f, 1.0f, 1.0f}; }
 
 void FillCommon(Tokens &tokens, const Color &accent) {
@@ -42,7 +40,7 @@ const PaletteInfo &Theme::PaletteAt(int index) {
 
 int Theme::PaletteCount() { return static_cast<int>(sizeof(kPalettes) / sizeof(kPalettes[0])); }
 
-void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
+void Theme::Update(const PanelPrefs &prefs, bool systemDark) {
     const PaletteInfo &palette = PaletteAt(prefs.palette);
     const Color accent = prefs.accentSource == 1 ? Color::FromArgb(prefs.customAccent) : Color::FromArgb(palette.accent);
     const Color darkBase = Color::FromArgb(palette.darkBase);
@@ -52,28 +50,11 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
     mElementRadius = static_cast<float>(prefs.elementRadius);
     mTextScale = static_cast<float>(prefs.textScale) / 100.0f;
 
-    if (luma >= 0.0f) {
-        if (!mHasBackdropChoice) mBackdropLight = luma >= 0.51f;
-        else if (luma >= 0.57f) mBackdropLight = true;
-        else if (luma <= 0.45f) mBackdropLight = false;
-        mHasBackdropChoice = true;
-    } else {
-        mHasBackdropChoice = false;
-    }
-    // 不再有明暗模式：文字黑白只由背景亮度决定。
-    // 背景偏亮用深色字，偏暗用白色字；没有采样时退回系统明暗，避免闪烁。
-    const bool light = mHasBackdropChoice ? mBackdropLight : !systemDark;
-    (void)systemDark;
+    const bool light = !systemDark;
     mContentIsLight = light;
-
-    // 背景亮度：100 不改变背景；越小越压深（暗色 tint），越大略微提亮。
-    const float brightness = static_cast<float>(prefs.glassBrightness) / 100.0f;
-    // 不透明度为 0 时完全不做背景采样（省掉模糊与折射），改用深灰实底。
-    const bool opaqueFallback = prefs.glassOpacity <= 0;
-    const float glassAlpha = static_cast<float>(prefs.glassOpacity) / 100.0f;
-    const float dimAmount = brightness < 1.0f ? (1.0f - brightness) * 0.55f : 0.0f;
-    // ---- content area.
     Tokens content;
+    const Color base = light ? lightBase : darkBase;
+    content.background = base.WithAlpha(0.28f);
     if (light) {
         content.onSurface = Color::FromArgb(0xFF16181Du);
         content.onSurfaceVariant = Color::FromArgb(0xFF343944u);
@@ -82,17 +63,6 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
         content.surfaceHover = Color{0.0f, 0.0f, 0.0f, 0.075f};
         content.surfacePressed = Color{0.0f, 0.0f, 0.0f, 0.12f};
         content.divider = Color{0.0f, 0.0f, 0.0f, 0.10f};
-        content.glass.radius = mRadius;
-        content.glass.tint = Color{1.0f, 1.0f, 1.0f, 0.05f};
-        if (opaqueFallback) content.glass.tint = Color{0.16f, 0.17f, 0.19f, glassAlpha};
-        content.glass.minLuma = 0.76f;
-        content.glass.saturation = 1.0f;
-        content.glass.frost = static_cast<float>(prefs.glassBlur) / 100.0f;
-        content.glass.refraction = 10.0f;
-        content.glass.bevel = 23.0f;
-        content.glass.dispersion = 0.22f;
-        content.glass.highlight = 0.8f;
-        content.glass.fallback = WithAlpha(lightBase, 0.94f);
     } else {
         content.onSurface = Color::FromArgb(0xFFFFFFFFu);
         content.onSurfaceVariant = Color::FromArgb(0xFFCFD2D9u);
@@ -101,29 +71,14 @@ void Theme::Update(const PanelPrefs &prefs, bool systemDark, float luma) {
         content.surfaceHover = Color{1.0f, 1.0f, 1.0f, 0.09f};
         content.surfacePressed = Color{1.0f, 1.0f, 1.0f, 0.14f};
         content.divider = Color{1.0f, 1.0f, 1.0f, 0.10f};
-        content.glass.radius = mRadius;
-        content.glass.tint = Color{0.0f, 0.0f, 0.0f, dimAmount};
-        if (opaqueFallback) content.glass.tint = Color{0.16f, 0.17f, 0.19f, 1.0f};
-        content.glass.maxLuma = 0.30f;
-        content.glass.saturation = 1.0f;
-        content.glass.frost = static_cast<float>(prefs.glassBlur) / 100.0f;
-        content.glass.refraction = 10.0f;
-        content.glass.bevel = 23.0f;
-        content.glass.dispersion = 0.25f;
-        content.glass.highlight = 0.9f;
-        content.glass.fallback = WithAlpha(darkBase, 0.92f);
     }
     FillCommon(content, accent);
     mContent = content;
 
     mShell = content;
-    mShell.glass.frost *= 0.45f;
-    mShell.glass.refraction *= 1.24f;
-    mShell.glass.highlight *= 1.22f;
+    mShell.background = base.WithAlpha(0.92f * static_cast<float>(prefs.panelOpacity) / 100.0f);
     mPopup = content;
-    mPopup.glass.frost = 0.62f;
-    mPopup.glass.refraction *= 0.72f;
-    mPopup.glass.fallback.a = 0.98f;
+    mPopup.background = base.WithAlpha(0.98f);
 }
 
 } // namespace copper::panel

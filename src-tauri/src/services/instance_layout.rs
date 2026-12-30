@@ -434,6 +434,8 @@ mod tests {
             abi: "arm64-v8a".into(),
             package_dir: String::new(),
             lib_cache_dir: String::new(),
+            show_mod_panel: None,
+            mod_panel_reset_id: None,
         });
         let root = std::env::temp_dir().join(format!("copper-android-content-{}", uuid::Uuid::new_v4()));
         let roots = content_roots(&root, &meta);

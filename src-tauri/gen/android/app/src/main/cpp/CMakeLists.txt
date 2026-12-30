@@ -51,7 +51,6 @@ set(COPPER_PANEL_SOURCES
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelBatch.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelConfigView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelGl.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/panel/PanelGlass.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelHudEditorView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelHudLayer.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/panel/PanelInput.cpp"

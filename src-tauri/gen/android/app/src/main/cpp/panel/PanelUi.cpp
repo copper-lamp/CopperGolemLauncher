@@ -1,6 +1,7 @@
 // Immediate-mode UI context and widgets: implementation.
 
 #include "PanelUi.h"
+#include "PanelLayout.h"
 
 #include <android/keycodes.h>
 
@@ -65,6 +66,7 @@ void Ui::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int64_t now
     mNowNanos = nowNanos;
     ++mFrame;
     mRegions.clear();
+    mContentClips.clear();
 
     const Pointer &pointer = mInput.Primary();
     mSuppressClicks = mScrollActiveId != 0 && pointer.dragging;
@@ -172,12 +174,13 @@ void Ui::AddRegion(const Rect &rect) {
     if (!mInteractive || rect.w <= 0.0f || rect.h <= 0.0f) {
         return;
     }
-    mRegions.push_back(rect);
+    const Rect visible = mContentClips.empty() ? rect : rect.Intersect(mContentClips.back());
+    if (visible.w > 0.0f && visible.h > 0.0f) mRegions.push_back(visible);
 }
 
 void Ui::HandlePress(const Rect &rect, std::uint64_t id) {
     const Pointer &pointer = PointerState();
-    if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.downPosition)) {
+    if (mInteractive && pointer.pressed && mActiveId == 0 && Hit(rect, pointer.downPosition)) {
         mActiveId = id;
         mLongPressId = 0;
     }
@@ -191,7 +194,7 @@ bool Ui::Clicked(const Rect &rect, std::uint64_t id) {
     const Pointer &pointer = PointerState();
     HandlePress(rect, id);
     if (mActiveId == id && pointer.released) {
-        const bool inside = rect.Contains(pointer.position);
+        const bool inside = !pointer.cancelled && Hit(rect, pointer.position);
         mActiveId = 0;
         return inside;
     }
@@ -208,7 +211,9 @@ bool Ui::PressedInside(const Rect &rect, std::uint64_t id) {
 bool Ui::Claim(const Rect &rect, std::uint64_t id) {
     AddRegion(rect);
     HandlePress(rect, id);
-    return mActiveId == id && PointerState().down;
+    if (mActiveId != id || !PointerState().down) return false;
+    mScrollActiveId = 0; // explicit drag controls own the gesture
+    return true;
 }
 
 bool Ui::LongPressed(const Rect &rect, std::uint64_t id) {
@@ -220,12 +225,12 @@ bool Ui::LongPressed(const Rect &rect, std::uint64_t id) {
         return false;
     }
     mLongPressId = id;
-    return rect.Contains(pointer.downPosition);
+    return Hit(rect, pointer.downPosition);
 }
 
 float Ui::PressAmount(std::uint64_t id, const Rect &rect) {
     const Pointer &pointer = PointerState();
-    const bool active = mActiveId == id && pointer.down && rect.Contains(pointer.position);
+    const bool active = mActiveId == id && pointer.down && Hit(rect, pointer.position);
     return Saturate(Animate(id ^ 0x9E3779B97F4A7C15ull, active ? 1.0f : 0.0f, springs::kPress));
 }
 
@@ -400,12 +405,6 @@ void Ui::FillShadowed(const Rect &rect, float radius, const Color &fill, const S
     mRenderer.DrawShadowedRect(PaintRect(rect), radius * mPaintScale, fill.ScaledAlpha(mPaintOpacity), painted);
 }
 
-void Ui::DrawGlass(const Rect &rect, const GlassStyle &style, float opacity) {
-    GlassStyle painted = style;
-    painted.radius *= mPaintScale;
-    mRenderer.DrawGlass(PaintRect(rect), painted, opacity * mPaintOpacity);
-}
-
 void Ui::DrawLine(const Vec2 &from, const Vec2 &to, const Color &color, float width) {
     mRenderer.DrawLine(PaintPoint(from), PaintPoint(to), color.ScaledAlpha(mPaintOpacity), width * mPaintScale);
 }
@@ -503,8 +502,9 @@ bool Ui::Slider(const Rect &rect, std::uint64_t id, float value, float min, floa
                 const Tokens &tokens) {
     AddRegion(rect);
     const Pointer &pointer = PointerState();
-    if (pointer.pressed && mActiveId == 0 && rect.Contains(pointer.position)) {
+    if (mInteractive && pointer.pressed && mActiveId == 0 && Hit(rect, pointer.position)) {
         mActiveId = id;
+        mScrollActiveId = 0; // sliders own their gesture, never also scroll the list
     }
     bool changed = false;
     if (mActiveId == id && pointer.down) {
@@ -633,7 +633,7 @@ bool Ui::TextField(const Rect &rect, std::uint64_t id, std::string *text, std::s
     state.rect = rect;
 
     const Pointer &pointer = PointerState();
-    if (pointer.pressed && rect.Contains(pointer.position)) {
+    if (mInteractive && pointer.pressed && Hit(rect, pointer.position)) {
         if (mFocusedField != id) {
             if (mFocusedField != 0) {
                 const auto previous = mFields.find(mFocusedField);
@@ -740,14 +740,41 @@ void Ui::ClearTextFocus() {
     pl::runtime::CallActivityVoidMethod("hideSoftKeyboard");
 }
 
+Rect Ui::ScrollContent(const Rect &view) const {
+    return LayoutScroll(view, mMetrics.density, 0.0f, 0.0f).content;
+}
+
+void Ui::PushContentClip(const Rect &rect) {
+    mContentClips.push_back(mContentClips.empty() ? rect : rect.Intersect(mContentClips.back()));
+    mRenderer.PushClip(PaintRect(rect));
+}
+
+void Ui::PopContentClip() {
+    mRenderer.PopClip();
+    mContentClips.pop_back();
+}
+
+bool Ui::Hit(const Rect &rect, const Vec2 &point) const {
+    if (!mContentClips.empty()) {
+        const Rect visible = rect.Intersect(mContentClips.back());
+        return !visible.Empty() && visible.Contains(point);
+    }
+    return !rect.Empty() && rect.Contains(point);
+}
+
 bool Ui::ScrollArea(const Rect &view, std::uint64_t id, float contentHeight, float *offset) {
-    AddRegion(view);
+    AddRegion(ScrollContent(view));
     ScrollState &state = mScrolls[id];
     state.lastFrame = mFrame;
     const Pointer &pointer = PointerState();
     const float maxOffset = std::max(0.0f, contentHeight - view.h);
 
-    if (pointer.pressed && view.Contains(pointer.position) && mActiveId == 0) {
+    if (state.dragging && mScrollActiveId != id) {
+        state.dragging = false;
+        if (pointer.down || pointer.cancelled) state.velocity = 0.0f;
+    }
+    if (mInteractive && maxOffset > 0.0f && pointer.pressed && Hit(ScrollContent(view), pointer.downPosition) &&
+        mActiveId == 0 && mScrollActiveId == 0) {
         mScrollActiveId = id;
         state.dragging = true;
         state.dragStartOffset = state.offset;
@@ -789,17 +816,8 @@ bool Ui::ScrollArea(const Rect &view, std::uint64_t id, float contentHeight, flo
 }
 
 void Ui::DrawScrollbar(const Rect &view, float offset, float contentHeight, const Tokens &tokens) {
-    if (contentHeight <= view.h + 1.0f) {
-        return;
-    }
-    const float margin = mMetrics.Dp(4.0f);
-    const float trackHeight = view.h - margin * 2.0f;
-    const float thumbHeight = std::max(mMetrics.Dp(24.0f), trackHeight * (view.h / contentHeight));
-    const float maxOffset = contentHeight - view.h;
-    const float ratio = maxOffset > 0.0f ? Clamp(offset / maxOffset, 0.0f, 1.0f) : 0.0f;
-    const float y = view.y + margin + (trackHeight - thumbHeight) * ratio;
-    FillRounded(Rect{view.x + view.w - mMetrics.Dp(5.0f), y, mMetrics.Dp(3.0f), thumbHeight}, mMetrics.Dp(1.5f),
-                tokens.onSurfaceDisabled);
+    const Rect thumb = LayoutScroll(view, mMetrics.density, contentHeight, offset).thumb;
+    if (!thumb.Empty()) FillRounded(thumb, thumb.w * 0.5f, tokens.onSurfaceDisabled);
 }
 
 bool Ui::Swatch(const Rect &rect, std::uint64_t id, std::uint32_t argb, bool selected, const Tokens &tokens) {

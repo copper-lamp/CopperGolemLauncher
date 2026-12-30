@@ -88,6 +88,26 @@ pub struct AndroidVersionMeta {
     pub package_dir: String,
     #[serde(default)]
     pub lib_cache_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_mod_panel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_panel_reset_id: Option<String>,
+}
+
+impl AndroidVersionMeta {
+    pub fn shows_mod_panel(&self) -> bool {
+        self.show_mod_panel.unwrap_or(true)
+    }
+
+    pub fn update_mod_panel(&mut self, visible: Option<bool>, reset: bool) {
+        if reset {
+            self.mod_panel_reset_id = Some(uuid::Uuid::new_v4().to_string());
+            self.show_mod_panel = None;
+        }
+        if let Some(visible) = visible {
+            self.show_mod_panel = Some(visible);
+        }
+    }
 }
 
 /// UWP 实例的包身份（松散注册与系统激活所需的全部信息）。
@@ -591,6 +611,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_mod_panel_defaults_on_and_reset_only_updates_panel_options() {
+        let mut android = AndroidVersionMeta { package_name: "test.game".into(), ..Default::default() };
+        assert!(android.shows_mod_panel());
+        android.update_mod_panel(Some(false), false);
+        let saved = serde_json::to_value(&android).unwrap();
+        assert_eq!(saved["showModPanel"], false);
+        assert!(saved.get("modPanelResetId").is_none());
+        let mut android: AndroidVersionMeta = serde_json::from_value(saved).unwrap();
+        assert!(!android.shows_mod_panel());
+        android.update_mod_panel(None, true);
+        assert!(android.shows_mod_panel());
+        assert_eq!(android.package_name, "test.game");
+        let first_reset = android.mod_panel_reset_id.clone().unwrap();
+        android.update_mod_panel(Some(false), false);
+        assert_eq!(android.mod_panel_reset_id.as_deref(), Some(first_reset.as_str()));
+        android.update_mod_panel(None, true);
+        assert_ne!(android.mod_panel_reset_id.as_deref(), Some(first_reset.as_str()));
+    }
+
+    #[test]
     fn legacy_android_version_is_recovered_when_listed() {
         use crate::services::android_package as apk;
 
@@ -606,6 +646,8 @@ mod tests {
                 abi: "arm64-v8a".into(),
                 package_dir: "my-custom-instance".into(),
                 lib_cache_dir: "runtime_libs/my-custom-instance".into(),
+                show_mod_panel: None,
+                mod_panel_reset_id: None,
             }),
             ..Default::default()
         };
@@ -734,6 +776,8 @@ mod tests {
             abi: "x86_64".into(),
             package_dir: "demo".into(),
             lib_cache_dir: String::new(),
+            show_mod_panel: None,
+            mod_panel_reset_id: None,
         });
         assert!(!meta.supports_copper_account());
         meta.android = None;

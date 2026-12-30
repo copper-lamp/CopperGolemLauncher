@@ -53,7 +53,7 @@ inline constexpr const char *kLayoutReset = "面板位置与尺寸已恢复默�
 inline constexpr const char *kNotificationPreview = "通知预览";
 inline constexpr const char *kNotificationPreviewBody = "这是一条示例通知";
 inline constexpr const char *kLoadFailed = "加载失败";
-inline constexpr const char *kHudEditorHint = "拖动元素调整位置，保存后写回模组配置";
+inline constexpr const char *kHudEditorHint = "拖动按钮或元素，保存后生效";
 inline constexpr const char *kHudNoElements = "没有可编辑的 HUD 元素";
 inline constexpr const char *kHudNoElementsHint = "模组尚未上报可编辑的 HUD 元素";
 inline constexpr const char *kHudButtonSize = "按钮尺寸";
@@ -144,6 +144,7 @@ struct HudEditorLayoutItem {
     float snapThreshold = 12.0f;
     float gridGap = 4.0f;
     std::uint32_t snapFlags = 0;
+    bool externalButton = false;
 };
 
 struct HudEditorViewState {

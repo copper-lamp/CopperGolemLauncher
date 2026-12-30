@@ -22,6 +22,7 @@
 #include "pl/internal/ModManager.h"
 #include "pl/runtime/GameHooks.h"
 #include "pl/runtime/JavaRuntime.h"
+#include "pl/runtime/ModMenuBridge.h"
 
 #include "ProcessIdentitySpoof.h"
 
@@ -91,7 +92,9 @@ Java_com_copperlamp_coppergolem_game_CopperPreloaderBridge_nativeEnableLoadedMod
   (void)clazz;
   try {
     ModManager::EnableLoadedMods();
-    pl::runtime::InitGameHooks();
+    preloaderLogger.info("Native mod activation finished: modules={}, buttons={}",
+                         pl::runtime::GetRegisteredModuleCount(),
+                         pl::runtime::GetRegisteredButtonCount());
   } catch (const std::exception &error) {
     preloaderLogger.error("Preloader enable threw: {}", error.what());
   } catch (...) {

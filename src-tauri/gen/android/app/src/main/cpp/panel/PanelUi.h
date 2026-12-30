@@ -126,7 +126,6 @@ public:
     void FillRounded(const Rect &rect, float radius, const Color &color);
     void StrokeRounded(const Rect &rect, float radius, const Color &color, float width);
     void FillShadowed(const Rect &rect, float radius, const Color &fill, const Shadow &shadow);
-    void DrawGlass(const Rect &rect, const GlassStyle &style, float opacity);
     void DrawLine(const Vec2 &from, const Vec2 &to, const Color &color, float width);
     void DrawTriangle(const Vec2 &a, const Vec2 &b, const Vec2 &c, const Color &color);
 
@@ -144,6 +143,10 @@ public:
                    int *out, const Tokens &tokens);
     bool TextField(const Rect &rect, std::uint64_t id, std::string *text, std::string_view placeholder, bool multiline,
                    const Tokens &tokens, Icon leadingIcon = Icon::Count);
+    [[nodiscard]] Rect ScrollContent(const Rect &view) const;
+    void PushContentClip(const Rect &rect);
+    void PopContentClip();
+    [[nodiscard]] bool Hit(const Rect &rect, const Vec2 &point) const;
     bool ScrollArea(const Rect &view, std::uint64_t id, float contentHeight, float *offset);
     void DrawScrollbar(const Rect &view, float offset, float contentHeight, const Tokens &tokens);
     bool Swatch(const Rect &rect, std::uint64_t id, std::uint32_t argb, bool selected, const Tokens &tokens);
@@ -194,6 +197,7 @@ private:
 
     std::vector<std::string> mScopes;
     std::vector<Rect> mRegions;
+    std::vector<Rect> mContentClips;
     std::unordered_map<std::uint64_t, SpringSlot> mSprings;
     std::unordered_map<std::uint64_t, TextFieldState> mFields;
     std::unordered_map<std::uint64_t, ScrollState> mScrolls;

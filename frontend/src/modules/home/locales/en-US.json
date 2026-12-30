@@ -121,6 +121,12 @@
     "beta": "Beta"
   },
   "meta": {
+    "mod_panel": "Enable mod panel",
+    "mod_panel_hint": "Turning this off only hides the floating shortcut. The panel and mods still load. Takes effect on the next launch.",
+    "mod_panel_reset": "Reset mod panel",
+    "mod_panel_reset_action": "Restore defaults",
+    "mod_panel_reset_confirm": "Reset this instance’s panel layout, appearance, shortcuts, and HUD button positions, and show the floating shortcut again? Installed mods, mod settings, and worlds are not affected.",
+    "mod_panel_reset_saved": "The mod panel will reset on the next launch",
     "game_version": "Game version",
     "registered": "Registered for launch",
     "isolation": "Version isolation",

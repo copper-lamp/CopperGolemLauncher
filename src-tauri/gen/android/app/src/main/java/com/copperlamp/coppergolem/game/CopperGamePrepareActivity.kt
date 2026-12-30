@@ -255,7 +255,7 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
                 trace?.milestone("原生库加载完成")
                 onProgress(92, "加载原生模组")
                 val nativeModsEnabled = intent.getBooleanExtra(CopperGameInstance.EXTRA_NATIVE_MODS, true)
-                game.loadEnabledNativeModules(this, nativeModsEnabled) { version ->
+                game.loadEnabledNativeModules(applicationContext, this, nativeModsEnabled) { version ->
                     CopperPreloaderRules.prepare(applicationContext, version) { onLog(it) }
                 }
                 trace?.milestone("原生模组加载完成")

@@ -325,6 +325,7 @@ fn read_instance(source: Source, path: PathBuf) -> Option<ExternalInstance> {
             game_version: version.into(),
             version_type: channel.into(),
             is_android: false,
+            show_mod_panel: true,
             enable_isolation: enabled(settings, isolation_key, true),
             enable_editor_mode: editor,
             enable_console: enabled(settings, console_key, false),
@@ -459,6 +460,9 @@ impl ExternalInstance {
     }
 
     pub(crate) fn save(&self, update: &VersionMetaUpdate) -> Result<(), KernelError> {
+        if update.show_mod_panel.is_some() || update.reset_mod_panel == Some(true) {
+            return Err(invalid("android_mod_panel_unsupported"));
+        }
         let values = [
             update.enable_isolation,
             update.enable_editor_mode,

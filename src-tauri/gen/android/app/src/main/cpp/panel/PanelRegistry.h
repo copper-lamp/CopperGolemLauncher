@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
 #include <map>
 #include <string>
 #include <vector>
@@ -154,6 +155,7 @@ struct ButtonEntry {
     pl::modmenu::ButtonIconFormat iconFormat = pl::modmenu::ButtonIconFormat::Auto;
     bool hideLabelWhenIconPresent = true;
     bool hasIcon = false;
+    std::size_t iconFingerprint = 0;
 };
 
 struct HudCommand {
@@ -235,6 +237,7 @@ private:
     std::vector<LoadFailure> mLoadFailures;
     std::uint64_t mDrawRevision = 0;
     int mButtonCount = -1;
+    std::chrono::steady_clock::time_point mButtonsUpdated{};
     bool mDirty = true;
 };
 

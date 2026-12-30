@@ -5,6 +5,11 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
 import com.copperlamp.coppergolem.game.CopperPanelBridge;
 
 /**
@@ -30,6 +35,8 @@ public final class InbuiltOverlayManager {
 
     private final Activity activity;
     private final boolean modMenuEnabled;
+    private final Map<String, ExternalButtonOverlay> externalButtonOverlayMap = new HashMap<>();
+    private boolean hudEditorMode;
     private volatile HudEditorSelectionListener selectionListener;
 
     private InbuiltOverlayManager(Activity activity, boolean modMenuEnabled) {
@@ -44,6 +51,9 @@ public final class InbuiltOverlayManager {
  * is delegated to CopperGolem's own in-game panel.
  */
     public static synchronized InbuiltOverlayManager getInstance() {
+        if (instance != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            instance.refreshRuntimeVisibility();
+        }
         return instance;
     }
 
@@ -54,7 +64,7 @@ public final class InbuiltOverlayManager {
  * is delegated to CopperGolem's own in-game panel.
  */
     public static synchronized InbuiltOverlayManager attach(Activity activity, boolean modMenuEnabled) {
-        if (instance == null) {
+        if (instance == null || instance.activity != activity) {
             instance = new InbuiltOverlayManager(activity, modMenuEnabled);
             Log.i(TAG, "overlay compat attached");
         }
@@ -63,6 +73,10 @@ public final class InbuiltOverlayManager {
 
     public static synchronized void detach() {
         instance = null;
+    }
+
+    public static synchronized void detach(Activity activity) {
+        if (instance != null && instance.activity == activity) instance = null;
     }
 
 
@@ -108,7 +122,13 @@ public final class InbuiltOverlayManager {
  * is delegated to CopperGolem's own in-game panel.
  */
     public void handleExternalModuleToggle(String moduleId, boolean enabled) {
-        Log.i(TAG, "module toggle " + moduleId + " enabled=" + enabled);
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread(() -> handleExternalModuleToggle(moduleId, enabled));
+            return;
+        }
+        if (instance != this || activity.isFinishing() || activity.isDestroyed()) return;
+        ExternalButtonOverlay.command(moduleId, ExternalButtonOverlay.VISIBILITY, enabled ? 1 : 0, 0, 0);
+        refreshRuntimeVisibility();
     }
 
     public void handleModToggle(String modId, boolean enabled) {
@@ -116,7 +136,7 @@ public final class InbuiltOverlayManager {
     }
 
     public boolean isModActive(String modId) {
-        return false;
+        return CopperPanelBridge.INSTANCE.compatModuleEnabled(modId, false);
     }
 
     public void showEnabledOverlays() {
@@ -191,6 +211,26 @@ public final class InbuiltOverlayManager {
     }
 
     public void refreshRuntimeVisibility() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread(this::refreshRuntimeVisibility);
+            return;
+        }
+        if (instance != this || activity.isFinishing() || activity.isDestroyed()) return;
+        hudEditorMode = CopperPanelBridge.INSTANCE.compatEditorActive();
+        String[] buttons = CopperPanelBridge.INSTANCE.compatButtons();
+        Set<String> present = new HashSet<>();
+        for (int offset = 0; offset < buttons.length; offset += 3) {
+            String id = buttons[offset];
+            String module = buttons[offset + 1];
+            String flags = buttons[offset + 2];
+            if (flags.charAt(2) != '1' || flags.charAt(3) != '1') continue;
+            present.add(id);
+            ExternalButtonOverlay overlay = externalButtonOverlayMap.computeIfAbsent(id,
+                    ignored -> new ExternalButtonOverlay(activity));
+            overlay.syncState(id, module, flags.charAt(0) == '1', flags.charAt(1) == '1');
+            overlay.setHudEditorMode(hudEditorMode);
+        }
+        externalButtonOverlayMap.keySet().retainAll(present);
     }
 
     public void tick() {

@@ -200,7 +200,8 @@ void DrawModulesView(ViewContext &context, ModulesViewState &state, const Rect &
         groups[GroupNameFor(module)].push_back(&module);
     }
 
-    const Rect listArea{inner.x, chipsY + chipHeight + gap, inner.w, inner.Bottom() - (chipsY + chipHeight + gap)};
+    const Rect viewport{inner.x, chipsY + chipHeight + gap, inner.w, inner.Bottom() - (chipsY + chipHeight + gap)};
+    const Rect listArea = ui.ScrollContent(viewport);
     const int columns = context.prefs.compactMode
                             ? 1
                             : ClampInt(static_cast<int>(std::floor((listArea.w + gap) / metrics.Dp(260.0f))), 1, 4);
@@ -287,7 +288,7 @@ void DrawModulesView(ViewContext &context, ModulesViewState &state, const Rect &
 
     const float contentHeight = placed.empty() ? 0.0f : cursorY - listArea.y;
     float offset = 0.0f;
-    ui.ScrollArea(listArea, ui.Id("list"), contentHeight, &offset);
+    ui.ScrollArea(viewport, ui.Id("list"), contentHeight, &offset);
 
     const Rect countBox{inner.Right() - countWidth, searchRect.y, countWidth, searchHeight};
     std::size_t visibleCount = 0;
@@ -297,7 +298,7 @@ void DrawModulesView(ViewContext &context, ModulesViewState &state, const Rect &
     ui.DrawTextInBox(std::to_string(visibleCount) + " / " + std::to_string(totalCount), countBox, 11.5f,
                      tokens.onSurfaceVariant, 500, TextAlign::Right);
 
-    ui.GetRenderer().PushClip(listArea);
+    ui.PushContentClip(listArea);
     for (const PlacedItem &item : placed) {
         const Rect target = item.rect.Offset(0.0f, -offset);
         if (target.Bottom() < listArea.y || target.y > listArea.Bottom()) {
@@ -324,8 +325,8 @@ void DrawModulesView(ViewContext &context, ModulesViewState &state, const Rect &
             break;
         }
     }
-    ui.GetRenderer().PopClip();
-    ui.DrawScrollbar(listArea, offset, contentHeight, tokens);
+    ui.PopContentClip();
+    ui.DrawScrollbar(viewport, offset, contentHeight, tokens);
 
     if (placed.empty()) {
         const char *message = strings::kEmptyNoMods;
@@ -372,7 +373,7 @@ void DrawModuleInfoDialog(ViewContext &context, ModulesViewState &state) {
     shadow.blur = metrics.Dp(28.0f);
     shadow.offsetY = metrics.Dp(10.0f);
     ui.FillShadowed(card, metrics.Dp(context.theme.Radius()), Color{0.0f, 0.0f, 0.0f, 0.0f}, shadow);
-    ui.DrawGlass(card, tokens.glass, 1.0f);
+    ui.FillRounded(card, metrics.Dp(context.theme.Radius()), tokens.background);
 
     const float pad = metrics.Dp(16.0f);
     const Rect inner = card.Inset(pad);

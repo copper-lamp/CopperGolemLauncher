@@ -1,6 +1,7 @@
 package com.copperlamp.coppergolem.game
 
 import android.util.Log
+import org.levimc.launcher.preloader.PreloaderInput
 import java.io.File
 
 /**
@@ -21,10 +22,7 @@ object CopperPreloaderBridge {
     /**
      * 本进程真正装入 preloader 并登记成功的原生模组数量。
      *
-     * [enableLoadedMods] 不只启用模组，还会给游戏引擎装运行时钩子（见
-     * `nativeEnableLoadedMods` → `pl::runtime::InitGameHooks`）。没有模组的
-     * 纯原版实例不该被装上这些钩子，所以由调用方用 [hasLoadedMods] 判断是否
-     * 真的需要启用，避免对空实例强行初始化钩子。
+     * 用于游戏 Activity 判断是否需要启用模组及其宿主桥接。
      */
     @Volatile
     private var loadedModCount = 0
@@ -51,6 +49,8 @@ object CopperPreloaderBridge {
         check(ensureLoaded()) { "原生模组加载器未加载" }
         nativeConfigureSignatureRules(rulesPath, minecraftVersion)
     }
+
+    fun prepareRuntime() = PreloaderInput.prepareRuntime()
 
     /**
      * 把本进程身份改写成 [target]（LeviLauncher 的包名）。
@@ -96,7 +96,7 @@ object CopperPreloaderBridge {
             }
             accepted
         } catch (error: Throwable) {
-            Log.w(TAG, "loadMod rejected ${File(libraryPath).name}: ${error.javaClass.simpleName}")
+            Log.w(TAG, "loadMod rejected ${File(libraryPath).name}", error)
             false
         }
     }

@@ -19,11 +19,12 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <vector>
 #include <string>
 
 #include "PanelAtlas.h"
 #include "PanelBatch.h"
-#include "PanelGlass.h"
 #include "PanelInput.h"
 #include "PanelShell.h"
 
@@ -34,7 +35,8 @@ public:
     static OverlayHost &Instance();
 
     /** Installs the EGL hook and loads preferences. Safe to call once per process. */
-    bool Initialize(JNIEnv *env, jobject activity, const std::string &filesDirectory);
+    bool Initialize(JNIEnv *env, jobject activity, const std::string &filesDirectory,
+                    const std::string &panelDirectory, const std::string &resetId, bool showFloatingEntry);
     void Shutdown();
 
     void AttachActivity(JNIEnv *env, jobject activity);
@@ -51,6 +53,22 @@ public:
     void RequestToggle();
     [[nodiscard]] bool IsOpen() const;
     [[nodiscard]] bool IsHookInstalled() const { return mHookReady.load(); }
+    struct CompatButton {
+        std::string id;
+        std::string moduleId;
+        bool active;
+        bool iconVisible;
+        bool requested;
+        bool moduleEnabled;
+    };
+    struct CompatSnapshot {
+        std::vector<CompatButton> buttons;
+        std::map<std::string, Vec2> positions;
+        bool editing = false;
+    };
+    [[nodiscard]] CompatSnapshot GetCompatSnapshot();
+    [[nodiscard]] std::optional<Vec2> GetCompatPosition(const std::string &id);
+    void QueueCompatButtonCommand(std::string id, int command, int x, int y, float value);
 
     // ---- input (main thread) -----------------------------------------
     [[nodiscard]] bool ShouldConsumeTouch(TouchAction action, int pointerId, float x, float y);
@@ -76,6 +94,10 @@ private:
     bool InstallHooks();
     bool EnsureGl();
     void ForgetGl();
+    void ApplyCompatButtonCommands();
+    bool HasCompatButtonCommands();
+    void PublishCompatSnapshot();
+    [[nodiscard]] Vec2 ViewScale() const;
 
     std::atomic<bool> mHookReady{false};
     std::atomic<bool> mInitialized{false};
@@ -94,13 +116,22 @@ private:
     std::atomic<bool> mOpenMirror{false};
 
     std::mutex mRenderMutex;
+    struct CompatButtonCommand {
+        std::string id;
+        int command;
+        int x;
+        int y;
+        float value;
+    };
+    std::mutex mCompatMutex;
+    CompatSnapshot mCompatSnapshot;
+    std::vector<CompatButtonCommand> mCompatCommands;
 
     // Render-thread owned.
     InputRouter mInput;
     AlphaAtlas mAtlas;
     ImageStore mImages;
     Renderer mRenderer;
-    GlassBackdrop mBackdrop;
     std::unique_ptr<PanelShell> mShell;
 
     bool mGlReady = false;

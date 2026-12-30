@@ -90,7 +90,6 @@ void Renderer::Destroy() {
             *program = 0;
         }
     }
-    mGlass.Destroy();
     mSegmentPool.clear();
     mSegmentCount = 0;
     mLayerSegments.clear();
@@ -109,7 +108,6 @@ void Renderer::BeginFrame(int width, int height) {
         segment.solids.clear();
         segment.alphas.clear();
         segment.images.clear();
-        segment.glass.clear();
     }
     mSegmentCount = 0;
     for (std::size_t index = 0; index < mLayerCount; ++index) {
@@ -349,39 +347,16 @@ void Renderer::DrawImage(GLuint texture, const Rect &dst, const Color &tint, con
     CurrentSegment().images.push_back(piece);
 }
 
-void Renderer::DrawGlass(const Rect &bounds, const GlassStyle &style, float opacity) {
-    if (bounds.w <= 0.0f || bounds.h <= 0.0f || opacity <= 0.001f) {
-        return;
-    }
-    GlassPiece piece;
-    piece.bounds = bounds;
-    piece.style = style;
-    piece.opacity = opacity;
-    CurrentSegment().glass.push_back(piece);
-}
-
-bool Renderer::NeedsBackdrop() const {
-    for (std::size_t index = 0; index < mSegmentCount; ++index) {
-        if (!mSegmentPool[index].glass.empty()) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool Renderer::HasContent() const { return mSegmentCount > 0; }
 
-void Renderer::Flush(const GlassBackdrop *backdrop, GLuint alphaTexture) {
+void Renderer::Flush(GLuint alphaTexture) {
     ApplyUiBlendState();
     glActiveTexture(GL_TEXTURE0);
-
-    const bool glassReady = mGlass.Ensure();
 
     for (std::size_t layer = 0; layer < mLayerCount; ++layer) {
         for (const std::size_t segmentIndex : mLayerSegments[layer]) {
             const Segment &segment = mSegmentPool[segmentIndex];
-            if (segment.shapes.empty() && segment.solids.empty() && segment.alphas.empty() && segment.images.empty() &&
-                segment.glass.empty()) {
+            if (segment.shapes.empty() && segment.solids.empty() && segment.alphas.empty() && segment.images.empty()) {
                 continue;
             }
             if (segment.hasClip) {
@@ -397,61 +372,6 @@ void Renderer::Flush(const GlassBackdrop *backdrop, GLuint alphaTexture) {
                 glScissor(scissorX, scissorY, scissorW, scissorH);
             } else {
                 glDisable(GL_SCISSOR_TEST);
-            }
-
-            if (!segment.glass.empty()) {
-                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-                for (const GlassPiece &piece : segment.glass) {
-                    if (backdrop != nullptr && backdrop->Ready() && glassReady) {
-                        mGlass.Draw(piece.bounds, piece.style, piece.opacity, *backdrop, mWidth, mHeight);
-                    } else {
-                        // No backdrop: degrade to a tinted rounded rectangle.
-                        ShapeVertex vertex;
-                        const Rect &rect = piece.bounds;
-                        const float pad = 1.0f;
-                        const float corners[4][2] = {{-1.0f, -1.0f}, {-1.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, -1.0f}};
-                        const int order[6] = {0, 1, 2, 0, 2, 3};
-                        vertex.half[0] = rect.w * 0.5f;
-                        vertex.half[1] = rect.h * 0.5f;
-                        vertex.misc[0] = piece.style.radius;
-                        vertex.misc[1] = 0.0f;
-                        vertex.misc[2] = 0.0f;
-                        vertex.misc[3] = 0.0f;
-                        vertex.shadowOffset[0] = 0.0f;
-                        vertex.shadowOffset[1] = 0.0f;
-                        const Color fill = piece.style.fallback.ScaledAlpha(piece.opacity);
-                        vertex.fill[0] = fill.r;
-                        vertex.fill[1] = fill.g;
-                        vertex.fill[2] = fill.b;
-                        vertex.fill[3] = fill.a;
-                        vertex.stroke[0] = 0.0f;
-                        vertex.stroke[1] = 0.0f;
-                        vertex.stroke[2] = 0.0f;
-                        vertex.stroke[3] = 0.0f;
-                        vertex.shadow[0] = 0.0f;
-                        vertex.shadow[1] = 0.0f;
-                        vertex.shadow[2] = 0.0f;
-                        vertex.shadow[3] = 0.0f;
-                        mScratchShapes.clear();
-                        mScratchShapes.reserve(6);
-                        for (int index : order) {
-                            vertex.pos[0] = rect.CenterX() + corners[index][0] * (rect.w * 0.5f + pad);
-                            vertex.pos[1] = rect.CenterY() + corners[index][1] * (rect.h * 0.5f + pad);
-                            vertex.local[0] = corners[index][0] * (rect.w * 0.5f + pad);
-                            vertex.local[1] = corners[index][1] * (rect.h * 0.5f + pad);
-                            mScratchShapes.push_back(vertex);
-                        }
-                        glUseProgram(mShapeProgram);
-                        glBindVertexArray(mShapeVertexArray);
-                        glBindBuffer(GL_ARRAY_BUFFER, mShapeBuffer);
-                        glBufferData(GL_ARRAY_BUFFER,
-                                     static_cast<GLsizeiptr>(mScratchShapes.size() * sizeof(ShapeVertex)),
-                                     mScratchShapes.data(), GL_DYNAMIC_DRAW);
-                        glUniform2f(glGetUniformLocation(mShapeProgram, "u_ScreenSize"), static_cast<float>(mWidth),
-                                    static_cast<float>(mHeight));
-                        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(mScratchShapes.size()));
-                    }
-                }
             }
 
             if (!segment.shapes.empty()) {

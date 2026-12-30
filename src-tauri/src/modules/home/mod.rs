@@ -85,6 +85,8 @@ pub struct VersionMetaUpdate {
     pub enable_editor_mode: Option<bool>,
     pub enable_console: Option<bool>,
     pub use_copper_account: Option<bool>,
+    pub show_mod_panel: Option<bool>,
+    pub reset_mod_panel: Option<bool>,
     pub notes: Option<String>,
     pub tags: Option<Vec<String>>,
     pub group: Option<String>,
@@ -242,7 +244,7 @@ impl HomeModule {
             .ok_or_else(|| KernelError::InvalidArgument(format!("版本 `{name}` 不存在")))?;
         if compatibility::is_bound(&dir) {
             let VersionMetaUpdate { use_copper_account: Some(enabled), enable_isolation: None, enable_editor_mode: None, enable_console: None,
-                notes: None, tags: None, group: None, mode: None, client_id: None, client_dll: None, launch_args: None, env_vars: None } = update
+                show_mod_panel: None, reset_mod_panel: None, notes: None, tags: None, group: None, mode: None, client_id: None, client_dll: None, launch_args: None, env_vars: None } = update
             else { return Err(KernelError::InvalidArgument("compat_mode_unsupported".into())); };
             if !meta.supports_copper_account() {
                 return Err(KernelError::InvalidArgument("copper_account_unsupported".into()));
@@ -275,6 +277,10 @@ impl HomeModule {
         }
         if let Some(v) = &update.launch_args {
             meta.launch_args = v.clone();
+        }
+        if update.show_mod_panel.is_some() || update.reset_mod_panel == Some(true) {
+            let android = meta.android.as_mut().ok_or_else(|| KernelError::InvalidArgument("android_mod_panel_unsupported".into()))?;
+            android.update_mod_panel(update.show_mod_panel, update.reset_mod_panel == Some(true));
         }
         if let Some(v) = &update.env_vars {
             meta.env_vars = v.clone();

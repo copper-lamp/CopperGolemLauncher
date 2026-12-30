@@ -234,10 +234,7 @@ void Notifications::Draw(Ui &ui, const PanelPrefs &prefs, const Metrics &metrics
         shadow.color = Color{0.0f, 0.0f, 0.0f, 0.34f * appear};
         shadow.blur = metrics.Dp(14.0f);
         shadow.offsetY = metrics.Dp(4.0f);
-        ui.FillShadowed(card, radius, tokens.glass.fallback.ScaledAlpha(0.0f), shadow);
-        GlassStyle style = tokens.glass;
-        style.radius = radius;
-        ui.DrawGlass(card, style, appear);
+        ui.FillShadowed(card, radius, tokens.background.ScaledAlpha(appear), shadow);
 
         const float iconY = card.y + (card.h - iconSize) * 0.5f;
         ui.DrawIcon(item.icon, Rect{card.x + paddingX, iconY, iconSize, iconSize}, tokens.accent.ScaledAlpha(appear));
@@ -273,6 +270,7 @@ HudLayer::HudLayer(Ui &ui, Registry &registry, ImageStore &images, PanelPrefs &p
 
 void HudLayer::ResetState() {
     mButtons.clear();
+    mModuleVisibility.clear();
     mFloating = FloatingState{};
     mNotifications.Clear();
 }
@@ -286,13 +284,14 @@ void HudLayer::InvalidateIconTextures() {
     }
 }
 
-bool HudLayer::HasOverlayContent() const { return !mButtons.empty(); }
+bool HudLayer::HasOverlayContent() const {
+    return std::any_of(mButtons.begin(), mButtons.end(), [](const auto &entry) {
+        return entry.second.wasVisible || entry.second.pressed;
+    });
+}
 
 void HudLayer::AppendRegions(const Metrics &metrics, std::vector<Rect> &out) const {
     for (const ButtonEntry &entry : mRegistry.Buttons()) {
-        if (!entry.defaultVisible || !entry.moduleEnabled) {
-            continue;
-        }
         const auto found = mButtons.find(entry.id);
         if (found == mButtons.end() || !found->second.wasVisible) {
             continue;
@@ -302,7 +301,7 @@ void HudLayer::AppendRegions(const Metrics &metrics, std::vector<Rect> &out) con
 }
 
 bool HudLayer::FloatingVisible(bool editorMode) const {
-    if (editorMode) {
+    if (editorMode || !mPrefs.showFloatingEntry) {
         return false;
     }
     if (pl::runtime::IsFloatingMenuButtonHidden()) {
@@ -330,12 +329,12 @@ Rect HudLayer::FloatingRect(const Metrics &metrics) const {
 
 ExternalButtonState &HudLayer::StateFor(const ButtonEntry &entry) {
     ExternalButtonState &state = mButtons[entry.id];
-    if (state.label.empty()) {
-        if (!entry.label.empty()) {
-            state.label = entry.label;
-        } else {
-            state.label = UpperFirst(entry.displayName);
-        }
+    state.label = entry.label.empty() ? UpperFirst(entry.displayName) : entry.label;
+    if (state.iconFingerprint != entry.iconFingerprint) {
+        RemoveButtonIcons(entry.id);
+        state.iconFingerprint = entry.iconFingerprint;
+        state.iconResolved = false;
+        state.hasIcon = false;
     }
     state.press.Configure(springs::kPress);
     return state;
@@ -387,6 +386,85 @@ void HudLayer::SendKey(const ButtonEntry &entry, bool down) {
     }
 }
 
+void HudLayer::ReleaseButton(const ButtonEntry &entry, ExternalButtonState &state) {
+    if (entry.behavior == pl::modmenu::ButtonBehavior::Hold && state.pressed) {
+        mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Up, 0.0f);
+        if (state.pressedKey > 0) pl::runtime::DispatchKeyEvent(state.pressedKey, 0, false);
+    } else if (entry.behavior == pl::modmenu::ButtonBehavior::Toggle && state.active) {
+        mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::StateChanged, 0.0f);
+    }
+    state.pressed = false;
+    state.pressedKey = 0;
+    state.active = false;
+    if (state.dragging) state.positionResolved = false;
+    state.dragging = false;
+}
+
+void HudLayer::RemoveButtonIcons(const std::string &id) {
+    mImages.Remove("btn:" + id + ":a");
+    mImages.Remove("btn:" + id + ":n");
+}
+
+const ExternalButtonState *HudLayer::FindButton(const std::string &id) const {
+    const auto found = mButtons.find(id);
+    return found == mButtons.end() ? nullptr : &found->second;
+}
+
+void HudLayer::SetModuleButtonsVisible(const std::string &moduleId, bool visible) {
+    mModuleVisibility[moduleId] = visible;
+}
+
+bool HudLayer::SetCompatPosition(const std::string &id, Vec2 position) {
+    const auto previous = mPrefs.buttonPositions.find(id);
+    if (previous != mPrefs.buttonPositions.end() && previous->second == position) return false;
+    mButtons[id].positionResolved = false;
+    mPrefs.buttonPositions[id] = position;
+    return true;
+}
+
+bool HudLayer::ButtonRequested(const ButtonEntry &entry) const {
+    const auto override = mModuleVisibility.find(entry.moduleId);
+    return override == mModuleVisibility.end() ? entry.defaultVisible : override->second;
+}
+
+Rect HudLayer::LayoutButtonRect(const ButtonEntry &entry, const Metrics &metrics, std::size_t stackIndex) const {
+    ExternalButtonState state;
+    state.label = entry.label.empty() ? UpperFirst(entry.displayName) : entry.label;
+    Rect rect = ButtonRect(entry, state, metrics);
+    const auto stored = mPrefs.buttonPositions.find(entry.id);
+    rect.x = stored != mPrefs.buttonPositions.end() ? stored->second.x :
+             static_cast<float>(metrics.width) - metrics.insetRight - rect.w - metrics.Dp(12.0f);
+    rect.y = stored != mPrefs.buttonPositions.end() ? stored->second.y :
+             metrics.insetTop + metrics.Dp(96.0f) + static_cast<float>(stackIndex) * (rect.h + metrics.Dp(8.0f));
+    rect.x = Clamp(rect.x, 0.0f, std::max(0.0f, static_cast<float>(metrics.width) - rect.w));
+    rect.y = Clamp(rect.y, 0.0f, std::max(0.0f, static_cast<float>(metrics.height) - rect.h));
+    return rect;
+}
+
+void HudLayer::ApplyButtonCommand(const std::string &id, int command, int x, float value) {
+    for (const ButtonEntry &entry : mRegistry.Buttons()) {
+        if (entry.id != id) continue;
+        auto &state = StateFor(entry);
+        if (command == 2 && std::isfinite(value)) state.opacity = Clamp(value, 0.0f, 1.0f);
+        if (command == 3) state.background = static_cast<std::uint32_t>(x);
+        if (command == 4 && entry.moduleEnabled && state.active == (x != 0)) ClickButton(entry, state);
+        break;
+    }
+}
+
+void HudLayer::ClickButton(const ButtonEntry &entry, ExternalButtonState &state) {
+    if (entry.behavior == pl::modmenu::ButtonBehavior::Toggle) {
+        state.active = !state.active;
+        mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::StateChanged, state.active ? 1.0f : 0.0f);
+    } else if (entry.behavior == pl::modmenu::ButtonBehavior::Click) {
+        mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Click, 1.0f);
+    } else {
+        return;
+    }
+    SendKey(entry, true);
+    SendKey(entry, false);
+}
+
 bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, bool hudVisible) {
     bool openMenu = false;
     const Pointer &pointer = mUi.PointerState();
@@ -421,88 +499,79 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
 
     // ---- external mod buttons
     const auto &buttons = mRegistry.Buttons();
+    for (auto it = mButtons.begin(); it != mButtons.end();) {
+        const auto match = std::find_if(buttons.begin(), buttons.end(), [&](const ButtonEntry &entry) {
+            return entry.id == it->first;
+        });
+        if (match != buttons.end()) {
+            ++it;
+            continue;
+        }
+        if (it->second.pressedKey > 0) pl::runtime::DispatchKeyEvent(it->second.pressedKey, 0, false);
+        RemoveButtonIcons(it->first);
+        it = mButtons.erase(it);
+    }
     std::size_t stackIndex = 0;
     for (const ButtonEntry &entry : buttons) {
         ExternalButtonState &state = StateFor(entry);
-        const bool visible = hudVisible && !panelOpen && entry.defaultVisible && entry.moduleEnabled;
+        const bool visible = hudVisible && !panelOpen && ButtonRequested(entry) && entry.moduleEnabled;
         if (!visible) {
-            if (state.wasVisible) {
-                if (entry.behavior == pl::modmenu::ButtonBehavior::Hold && state.pressed) {
-                    mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Up, 0.0f);
-                    SendKey(entry, false);
-                    state.pressed = false;
-                    state.active = false;
-                } else if (entry.behavior == pl::modmenu::ButtonBehavior::Toggle && state.active) {
-                    mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::StateChanged, 0.0f);
-                    state.active = false;
-                }
-            }
+            if (state.wasVisible) ReleaseButton(entry, state);
             state.wasVisible = false;
             continue;
         }
         state.wasVisible = true;
 
-        const Rect rect = ButtonRect(entry, state, metrics);
-        if (!state.positionResolved) {
-            const auto stored = mPrefs.buttonPositions.find(entry.id);
-            if (stored != mPrefs.buttonPositions.end()) {
-                state.position = stored->second;
-            } else {
-                state.position = Vec2{static_cast<float>(metrics.width) - metrics.insetRight - rect.w - metrics.Dp(12.0f),
-                                      metrics.insetTop + metrics.Dp(96.0f) +
-                                          static_cast<float>(stackIndex) * (rect.h + metrics.Dp(8.0f))};
-            }
+        if (!state.positionResolved || !state.dragging) {
+            const Rect layout = LayoutButtonRect(entry, metrics, stackIndex);
+            state.position = {layout.x, layout.y};
             state.positionResolved = true;
         }
         ++stackIndex;
+        const Rect rect = ButtonRect(entry, state, metrics);
 
         const std::uint64_t id = HashString(entry.id);
-        const bool owns = mUi.Claim(rect, id);
-        const bool releasedInside = mUi.Owns(id) && pointer.released &&
+        (void)mUi.Claim(rect, id);
+        // Claim reports only the down phase; ownership survives until EndFrame.
+        const bool owns = mUi.Owns(id);
+        const bool releasedInside = owns && pointer.released && !pointer.cancelled &&
                                     !pointer.dragging && rect.Contains(pointer.position);
 
-        if (owns && pointer.longPressed && !state.dragging) {
+        if (owns && pointer.down && pointer.longPressed && !state.dragging) {
+            if (state.pressed) ReleaseButton(entry, state);
             state.dragging = true;
             state.dragOffset = Vec2{state.position.x - pointer.downPosition.x, state.position.y - pointer.downPosition.y};
         }
         if (state.dragging) {
-            if (owns && pointer.down) {
-                state.position = Vec2{pointer.position.x + state.dragOffset.x, pointer.position.y + state.dragOffset.y};
-            } else if (!pointer.down) {
+            if (owns && (pointer.down || pointer.released)) {
+                state.position = {
+                    Clamp(pointer.position.x + state.dragOffset.x, 0.0f,
+                          std::max(0.0f, static_cast<float>(metrics.width) - rect.w)),
+                    Clamp(pointer.position.y + state.dragOffset.y, 0.0f,
+                          std::max(0.0f, static_cast<float>(metrics.height) - rect.h))};
+            }
+            if (!pointer.down) {
                 state.dragging = false;
-                mPrefs.buttonPositions[entry.id] = state.position;
+                if (pointer.cancelled || !pointer.released || !owns) state.positionResolved = false;
+                else mPrefs.buttonPositions[entry.id] = state.position;
             }
         } else {
             switch (entry.behavior) {
             case pl::modmenu::ButtonBehavior::Hold:
-                if (owns && !state.pressed) {
+                if (owns && pointer.down && !state.pressed) {
                     state.pressed = true;
+                    state.pressedKey = entry.androidKeyCode;
                     state.active = true;
                     mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Down, 1.0f);
                     SendKey(entry, true);
-                } else if (!owns && state.pressed) {
-                    state.pressed = false;
-                    state.active = false;
-                    mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Up, 0.0f);
-                    SendKey(entry, false);
+                } else if ((!owns || !pointer.down) && state.pressed) {
+                    ReleaseButton(entry, state);
                 }
                 break;
             case pl::modmenu::ButtonBehavior::Toggle:
-                if (releasedInside) {
-                    state.active = !state.active;
-                    mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::StateChanged,
-                                             state.active ? 1.0f : 0.0f);
-                    SendKey(entry, true);
-                    SendKey(entry, false);
-                }
-                break;
             case pl::modmenu::ButtonBehavior::Click:
             default:
-                if (releasedInside) {
-                    mRegistry.DispatchButton(entry.id, pl::modmenu::ButtonEvent::Click, 1.0f);
-                    SendKey(entry, true);
-                    SendKey(entry, false);
-                }
+                if (releasedInside) ClickButton(entry, state);
                 break;
             }
 
@@ -652,9 +721,6 @@ void HudLayer::DrawCommands(const Metrics &metrics, std::vector<CommandBounds> *
 void HudLayer::DrawExternalButtons(const Metrics &metrics) {
     const auto &buttons = mRegistry.Buttons();
     for (const ButtonEntry &entry : buttons) {
-        if (!entry.defaultVisible || !entry.moduleEnabled) {
-            continue;
-        }
         const auto found = mButtons.find(entry.id);
         if (found == mButtons.end() || !found->second.wasVisible) {
             continue;
@@ -685,12 +751,13 @@ void HudLayer::DrawExternalButtons(const Metrics &metrics) {
 
         const float press = std::clamp(state.press.Value(), 0.0f, 1.0f);
         const Rect draw = ScaledAroundCenter(rect, 1.0f - 0.06f * press);
-        const Color background = Color::FromArgb(state.active ? activeBg : normalBg);
-        const Color borderColor = Color::FromArgb(border);
-        const Color ink = Color::FromArgb(state.active ? activeText : text);
+        const Color background = Color::FromArgb(state.background.value_or(state.active ? activeBg : normalBg))
+                                     .ScaledAlpha(state.opacity);
+        const Color borderColor = Color::FromArgb(border).ScaledAlpha(state.opacity);
+        const Color ink = Color::FromArgb(state.active ? activeText : text).ScaledAlpha(state.opacity);
 
         Shadow shadow;
-        shadow.color = Color{0.0f, 0.0f, 0.0f, 0.30f};
+        shadow.color = Color{0.0f, 0.0f, 0.0f, 0.30f * state.opacity};
         shadow.blur = metrics.Dp(8.0f);
         shadow.offsetY = metrics.Dp(2.0f);
         mUi.FillShadowed(draw, corner, background, shadow);
@@ -701,7 +768,7 @@ void HudLayer::DrawExternalButtons(const Metrics &metrics) {
         if (drawIcon) {
             const float iconSize = std::min(draw.w, draw.h) * 0.62f;
             const Rect iconRect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize, iconSize};
-            mUi.GetRenderer().DrawImage(texture, iconRect);
+            mUi.GetRenderer().DrawImage(texture, iconRect, Color{1.0f, 1.0f, 1.0f, state.opacity});
         }
         if (!drawIcon || !entry.hideLabelWhenIconPresent) {
             if (drawIcon) {

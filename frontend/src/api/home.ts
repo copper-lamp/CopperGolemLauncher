@@ -18,6 +18,7 @@ export interface VersionView {
   version_type: string;
   /** True only for APK/APKS-backed Android game instances. */
   is_android: boolean;
+  show_mod_panel: boolean;
   /** 铜自有实例强制开启；兼容实例使用来源设置。 */
   enable_isolation: boolean;
   enable_editor_mode: boolean;
@@ -61,6 +62,8 @@ export interface CompatibilityStatus {
 }
 /** 版本设置部分更新（仅覆盖提供的字段；字段名 snake_case 与后端一致）。 */
 export interface VersionMetaUpdate {
+  show_mod_panel?: boolean;
+  reset_mod_panel?: boolean;
   enable_isolation?: boolean;
   enable_editor_mode?: boolean;
   enable_console?: boolean;

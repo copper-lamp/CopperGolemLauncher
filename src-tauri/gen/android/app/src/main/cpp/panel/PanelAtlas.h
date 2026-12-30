@@ -113,6 +113,7 @@ class ImageStore {
 public:
     void Destroy();
     void Invalidate();
+    void Remove(const std::string &key);
 
     /** Uploads raw RGBA (straight alpha) and premultiplies it. */
     GLuint FromRgba(const std::string &key, const std::uint8_t *rgba, int width, int height);

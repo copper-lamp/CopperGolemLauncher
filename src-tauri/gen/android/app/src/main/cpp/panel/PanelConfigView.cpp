@@ -1,6 +1,7 @@
 // Per-module configuration view: V1 config entries and V2 schema nodes.
 
 #include "PanelViews.h"
+#include "PanelLayout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -171,6 +172,9 @@ struct ConfigRow {
     const V1Config *v1 = nullptr;
     const V2Node *v2 = nullptr;
     float height = 0.0f;
+    bool fullWidth = true;
+    bool expandedColor = false;
+    Rect bounds;
 };
 
 bool EvaluateConditions(const std::vector<V2Condition> &conditions,
@@ -424,7 +428,7 @@ bool DrawColorPicker(ViewContext &context, const Rect &area, std::uint32_t *argb
 namespace {
 
 void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry &module, const V1Config &config,
-               const Rect &row) {
+               const Rect &row, bool expandedColor) {
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
     const Tokens &tokens = context.theme.Content();
@@ -432,8 +436,9 @@ void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
     const std::uint64_t scope = ui.Id(config.key.c_str());
     const std::string value = context.registry.ValueOf(module, config.key);
 
-    ui.DrawTextInBox(config.displayName.empty() ? config.key : config.displayName, layout.label, 12.5f, tokens.onSurface,
-                     500);
+    const bool wrappedRadio = config.type == pl::modmenu::ConfigType::Radio && row.h > metrics.Dp(kRowHeightDp);
+    const Rect label = wrappedRadio ? Rect{row.x, row.y, row.w, metrics.Dp(24.0f)} : layout.label;
+    ui.DrawTextInBox(config.displayName.empty() ? config.key : config.displayName, label, 12.5f, tokens.onSurface, 500);
 
     switch (config.type) {
     case pl::modmenu::ConfigType::Toggle: {
@@ -482,6 +487,7 @@ void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
     }
     case pl::modmenu::ConfigType::Radio: {
         const std::vector<std::string> options = SplitString(config.minValue, ',');
+        if (options.empty()) break;
         int selected = 0;
         ParseInt(value, selected);
         selected = ClampInt(selected, 0, static_cast<int>(options.size()) - 1);
@@ -492,7 +498,8 @@ void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
             }
         } else {
             std::vector<Rect> chips;
-            LayoutChips(ui, layout.control, options, metrics.Dp(26.0f), metrics.Dp(4.0f), chips);
+            const Rect choices{row.x, row.y + metrics.Dp(24.0f), row.w, row.h - metrics.Dp(24.0f)};
+            LayoutChips(ui, choices, options, metrics.Dp(26.0f), metrics.Dp(4.0f), chips);
             for (std::size_t index = 0; index < chips.size(); ++index) {
                 if (ui.Chip(chips[index], scope + index + 1, options[index], selected == static_cast<int>(index), tokens,
                             11.0f)) {
@@ -512,7 +519,7 @@ void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
         ui.DrawTextInBox(FormatColor(color), Rect{layout.control.x, layout.control.y, layout.control.w - metrics.Dp(44.0f),
                                                   layout.control.h},
                          11.5f, tokens.onSurfaceVariant, 400, TextAlign::Right);
-        if (state.openColorKey == config.key) {
+        if (expandedColor && state.openColorKey == config.key) {
             std::uint32_t edited = color;
             const Rect picker{layout.row.x, layout.row.Bottom() + metrics.Dp(4.0f), layout.row.w, metrics.Dp(180.0f)};
             if (DrawColorPicker(context, picker, &edited, scope + 100u)) {
@@ -564,7 +571,7 @@ void DrawV1Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
 }
 
 void DrawV2Row(ViewContext &context, ModulesViewState &state, const ModuleEntry &module, const V2Node &node,
-               const Rect &row) {
+               const Rect &row, bool expandedColor) {
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
     const Tokens &tokens = context.theme.Content();
@@ -840,7 +847,7 @@ void DrawV2Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
         ui.DrawTextInBox(FormatColor(color), Rect{layout.control.x, layout.control.y, layout.control.w - metrics.Dp(44.0f),
                                                   layout.control.h},
                          11.5f, tokens.onSurfaceVariant, 400, TextAlign::Right);
-        if (state.openColorKey == node.key) {
+        if (expandedColor && state.openColorKey == node.key) {
             std::uint32_t edited = color;
             const Rect picker{layout.row.x, layout.row.Bottom() + metrics.Dp(4.0f), layout.row.w, metrics.Dp(180.0f)};
             if (DrawColorPicker(context, picker, &edited, scope + 100u)) {
@@ -914,7 +921,7 @@ void DrawV2Row(ViewContext &context, ModulesViewState &state, const ModuleEntry 
     }
 }
 
-float MeasureV2Row(Ui &ui, const V2Node &node, float rowWidth) {
+float MeasureV2Row(Ui &ui, const V2Node &node, float rowWidth, const std::string &value) {
     const Metrics &metrics = ui.GetMetrics();
     switch (node.type) {
     case V2ControlType::RangeSlider:
@@ -948,8 +955,15 @@ float MeasureV2Row(Ui &ui, const V2Node &node, float rowWidth) {
         return metrics.Dp(24.0f) + height + metrics.Dp(4.0f);
     }
     case V2ControlType::OrderedList: {
-        // Height is data dependent; the row grows while it is drawn.
-        return metrics.Dp(24.0f);
+        const auto order = ParseListValue(value);
+        std::vector<std::string> labels;
+        for (const auto &option : node.options) {
+            if (!option.disabled && std::find(order.begin(), order.end(), option.value) == order.end())
+                labels.push_back(option.label.empty() ? option.value : option.label);
+        }
+        std::vector<Rect> chips;
+        return metrics.Dp(24.0f + 36.0f * static_cast<float>(order.size())) +
+               LayoutChips(ui, Rect{0.0f, 0.0f, rowWidth, 0.0f}, labels, metrics.Dp(28.0f), metrics.Dp(6.0f), chips);
     }
     case V2ControlType::Section:
         return metrics.Dp(kSectionHeightDp);
@@ -970,33 +984,14 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
         return;
     }
 
-    const float pad = metrics.Dp(12.0f);
-    const Rect inner = content.Inset(pad);
+    const Rect viewport = content;
+    const Rect body = ui.ScrollContent(viewport);
+    if (body.Empty()) return;
 
     ui.PushScope("config");
-
-    // ---- header
-    const float headerHeight = metrics.Dp(44.0f);
-    const Rect backRect{inner.x, inner.y, metrics.Dp(34.0f), metrics.Dp(34.0f)};
-    if (ui.IconButton(backRect, ui.Id("back"), Icon::ChevronLeft, tokens.onSurface, metrics.Dp(17.0f), tokens.surface,
-                      true)) {
-        state.configModuleId.clear();
-        state.openColorKey.clear();
-        state.captureKey.clear();
-        ui.SetKeyCapture(false);
-        ui.PopScope();
-        return;
-    }
-    const Rect titleBox{backRect.Right() + metrics.Dp(8.0f), inner.y, inner.w - backRect.w - metrics.Dp(8.0f),
-                        metrics.Dp(22.0f)};
-    ui.DrawTextInBox(module->name, titleBox, 15.0f, tokens.onSurface, 500);
-    if (!module->description.empty()) {
-        const Rect subtitle{titleBox.x, titleBox.Bottom(), titleBox.w, metrics.Dp(18.0f)};
-        ui.DrawTextInBox(module->description, subtitle, 11.0f, tokens.onSurfaceVariant, 400);
-    }
-
-    const Rect body{inner.x, inner.y + headerHeight + metrics.Dp(6.0f), inner.w, inner.Bottom() - inner.y - headerHeight -
-                                                                              metrics.Dp(6.0f)};
+    ui.PushScope(module->id);
+    const float gap = metrics.Dp(8.0f);
+    ConfigGrid grid{body, gap, metrics.Dp(4.0f), body.w >= metrics.Dp(520.0f)};
 
     // ---- rows
     std::vector<ConfigRow> rows;
@@ -1010,7 +1005,8 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
         if (categories.size() > 1) {
             ConfigRow row;
             row.kind = ConfigRow::Kind::CategoryChips;
-            row.height = metrics.Dp(34.0f);
+            std::vector<Rect> chips;
+            row.height = LayoutChips(ui, body, categories, metrics.Dp(28.0f), metrics.Dp(6.0f), chips);
             rows.push_back(row);
         }
 
@@ -1054,7 +1050,22 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
             ConfigRow row;
             row.kind = node.type == V2ControlType::Section ? ConfigRow::Kind::Section : ConfigRow::Kind::V2;
             row.v2 = &node;
-            row.height = MeasureV2Row(ui, node, body.w);
+            row.expandedColor = node.type == V2ControlType::Color && state.openColorKey == node.key;
+            switch (node.type) {
+            case V2ControlType::Toggle:
+            case V2ControlType::SliderInt:
+            case V2ControlType::SliderFloat:
+            case V2ControlType::Text:
+            case V2ControlType::Keybind:
+            case V2ControlType::Button:
+            case V2ControlType::Color:
+                row.fullWidth = row.expandedColor;
+                break;
+            default:
+                break;
+            }
+            row.height = MeasureV2Row(ui, node, row.fullWidth ? body.w : grid.ColumnWidth(),
+                                      node.type == V2ControlType::OrderedList ? lookup(node.key) : std::string());
             rows.push_back(row);
         }
     } else {
@@ -1065,7 +1076,18 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
             ConfigRow row;
             row.kind = ConfigRow::Kind::V1;
             row.v1 = &config;
+            using ConfigType = pl::modmenu::ConfigType;
+            row.expandedColor = config.type == ConfigType::Color && state.openColorKey == config.key;
+            row.fullWidth = config.type == ConfigType::Radio || row.expandedColor;
             row.height = metrics.Dp(kRowHeightDp);
+            if (config.type == ConfigType::Radio) {
+                const auto options = SplitString(config.minValue, ',');
+                if (options.size() > 3) {
+                    std::vector<Rect> chips;
+                    row.height = metrics.Dp(24.0f) +
+                                 LayoutChips(ui, body, options, metrics.Dp(26.0f), metrics.Dp(4.0f), chips);
+                }
+            }
             rows.push_back(row);
         }
     }
@@ -1077,29 +1099,24 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
         rows.push_back(row);
     }
 
-    float contentHeight = 0.0f;
-    for (const ConfigRow &row : rows) {
-        contentHeight += row.height + metrics.Dp(2.0f);
+    for (auto &row : rows) {
+        row.bounds = grid.Place(row.height, row.expandedColor ? metrics.Dp(184.0f) : 0.0f, row.fullWidth);
     }
-    // Colour pickers expand below their row; reserve the space up front.
-    if (!state.openColorKey.empty()) {
-        contentHeight += metrics.Dp(184.0f);
-    }
-
+    const float contentHeight = grid.Height();
     float offset = 0.0f;
-    ui.ScrollArea(body, ui.Id("scroll"), contentHeight, &offset);
-    ui.GetRenderer().PushClip(body);
+    ui.ScrollArea(viewport, ui.Id("scroll"), contentHeight, &offset);
+    ui.PushContentClip(body);
 
-    float y = body.y - offset;
     for (const ConfigRow &row : rows) {
-        const Rect rect{body.x, y, body.w, row.height};
-        if (rect.Bottom() >= body.y - metrics.Dp(200.0f) && rect.y <= body.Bottom() + metrics.Dp(200.0f)) {
+        Rect rect = row.bounds;
+        rect.y += body.y - offset;
+        if (rect.Bottom() + (row.expandedColor ? metrics.Dp(184.0f) : 0.0f) >= body.y && rect.y <= body.Bottom()) {
             switch (row.kind) {
             case ConfigRow::Kind::V1:
-                DrawV1Row(context, state, *module, *row.v1, rect);
+                DrawV1Row(context, state, *module, *row.v1, rect, row.expandedColor);
                 break;
             case ConfigRow::Kind::V2:
-                DrawV2Row(context, state, *module, *row.v2, rect);
+                DrawV2Row(context, state, *module, *row.v2, rect, row.expandedColor);
                 break;
             case ConfigRow::Kind::Section: {
                 const bool collapsed = std::find(state.collapsedSections.begin(), state.collapsedSections.end(),
@@ -1157,11 +1174,11 @@ void DrawConfigView(ViewContext &context, ModulesViewState &state, const Rect &c
                 break;
             }
         }
-        y += row.height + metrics.Dp(2.0f);
     }
 
-    ui.GetRenderer().PopClip();
-    ui.DrawScrollbar(body, offset, contentHeight, tokens);
+    ui.PopContentClip();
+    ui.DrawScrollbar(viewport, offset, contentHeight, tokens);
+    ui.PopScope();
     ui.PopScope();
 }
 

@@ -121,6 +121,12 @@
     "beta": "测试版"
   },
   "meta": {
+    "mod_panel": "启用模组面板",
+    "mod_panel_hint": "关闭后只隐藏游戏内的悬浮入口，面板和模组仍会加载。下次启动生效。",
+    "mod_panel_reset": "还原模组面板",
+    "mod_panel_reset_action": "还原默认设置",
+    "mod_panel_reset_confirm": "还原当前实例的面板布局、外观、快捷键和 HUD 按钮位置，并重新显示悬浮入口？不影响已安装的模组、模组配置或存档。",
+    "mod_panel_reset_saved": "下次启动游戏时将还原模组面板",
     "game_version": "游戏版本",
     "registered": "已注册启动",
     "isolation": "版本隔离",

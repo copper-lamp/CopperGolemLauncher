@@ -8,6 +8,7 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -40,11 +41,15 @@ struct CommandBounds {
 struct ExternalButtonState {
     bool active = false;
     bool pressed = false;
+    int pressedKey = 0;
     bool dragging = false;
     bool positionResolved = false;
     bool iconResolved = false;
     bool hasIcon = false;
     bool wasVisible = false;
+    float opacity = 1.0f;
+    std::size_t iconFingerprint = 0;
+    std::optional<std::uint32_t> background;
     GLuint iconTexture = 0;
     GLuint activeIconTexture = 0;
     std::string label;
@@ -102,6 +107,12 @@ public:
 
     void ResetState();
     void InvalidateIconTextures();
+    const ExternalButtonState *FindButton(const std::string &id) const;
+    void SetModuleButtonsVisible(const std::string &moduleId, bool visible);
+    bool SetCompatPosition(const std::string &id, Vec2 position);
+    Rect LayoutButtonRect(const ButtonEntry &entry, const Metrics &metrics, std::size_t stackIndex) const;
+    bool ButtonRequested(const ButtonEntry &entry) const;
+    void ApplyButtonCommand(const std::string &id, int command, int x, float value);
 
 private:
     struct FloatingState {
@@ -116,6 +127,9 @@ private:
     Rect ButtonRect(const ButtonEntry &entry, const ExternalButtonState &state, const Metrics &metrics) const;
     void ResolveIcon(const ButtonEntry &entry, ExternalButtonState &state, float sizePx);
     void SendKey(const ButtonEntry &entry, bool down);
+    void ReleaseButton(const ButtonEntry &entry, ExternalButtonState &state);
+    void RemoveButtonIcons(const std::string &id);
+    void ClickButton(const ButtonEntry &entry, ExternalButtonState &state);
 
     Ui &mUi;
     Registry &mRegistry;
@@ -123,6 +137,7 @@ private:
     PanelPrefs &mPrefs;
 
     std::unordered_map<std::string, ExternalButtonState> mButtons;
+    std::unordered_map<std::string, bool> mModuleVisibility;
     FloatingState mFloating;
     Notifications mNotifications;
     FontProvider mFonts;

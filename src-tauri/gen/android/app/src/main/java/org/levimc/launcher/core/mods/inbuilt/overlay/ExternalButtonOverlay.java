@@ -2,6 +2,9 @@ package org.levimc.launcher.core.mods.inbuilt.overlay;
 
 import android.app.Activity;
 import android.util.Log;
+import android.view.View;
+
+import com.copperlamp.coppergolem.game.CopperPanelBridge;
 
 /**
  * Compat shim: mods reflectively look this class up by LeviLauncher package
@@ -31,6 +34,49 @@ public class ExternalButtonOverlay {
     protected final Activity activity;
     protected boolean hudEditorMode;
     protected boolean active;
+    private boolean iconVisible;
+    private View overlayView;
+
+    static final int VISIBILITY = 0;
+    static final int POSITION = 1;
+    static final int OPACITY = 2;
+    static final int BACKGROUND = 3;
+    static final int CLICK = 4;
+
+    static void command(String id, int command, int x, int y, float value) {
+        if (id != null && !id.isEmpty()) {
+            CopperPanelBridge.INSTANCE.compatButtonCommand(id, command, x, y, value);
+        }
+    }
+
+    void syncState(String id, String owner, boolean buttonActive, boolean hasIcon) {
+        buttonId = id;
+        moduleId = owner;
+        active = buttonActive;
+        iconVisible = hasIcon;
+        if (overlayView == null) overlayView = new ButtonStyleView(activity);
+    }
+
+    protected void onButtonClick() {
+        command(buttonId, CLICK, active ? 1 : 0, 0, 0);
+    }
+
+    // Mods call View setters via JNI. The view forwards visual properties to the EGL panel.
+    private final class ButtonStyleView extends View {
+        ButtonStyleView(Activity context) { super(context); }
+
+        @Override
+        public void setAlpha(float alpha) {
+            if (getAlpha() == alpha) return;
+            super.setAlpha(alpha);
+            command(buttonId, OPACITY, 0, 0, alpha);
+        }
+
+        @Override
+        public void setBackgroundColor(int color) {
+            command(buttonId, BACKGROUND, color, 0, 0);
+        }
+    }
 
     public ExternalButtonOverlay(Activity activity) {
         this.activity = activity;
@@ -91,9 +137,12 @@ public class ExternalButtonOverlay {
  * is delegated to CopperGolem's own in-game panel.
  */
     public void show(int startX, int startY) {
+        updatePosition(startX, startY);
+        command(moduleId, VISIBILITY, 1, 0, 0);
     }
 
     public void hide() {
+        command(moduleId, VISIBILITY, 0, 0, 0);
     }
 
     public void tick() {
@@ -110,6 +159,7 @@ public class ExternalButtonOverlay {
     }
 
     public void updatePosition(int x, int y) {
+        command(buttonId, POSITION, x, y, 0);
     }
 
     public void pauseInput() {
@@ -120,6 +170,6 @@ public class ExternalButtonOverlay {
     }
 
     public String getOverlayConfigKey() {
-        return buttonId == null ? "" : buttonId;
+        return buttonId == null ? "" : "external_button:" + buttonId;
     }
 }

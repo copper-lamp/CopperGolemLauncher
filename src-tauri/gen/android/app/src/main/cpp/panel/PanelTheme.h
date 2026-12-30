@@ -8,7 +8,6 @@
 
 #include <cstdint>
 
-#include "PanelGlass.h"
 #include "PanelPrefs.h"
 #include "PanelTypes.h"
 
@@ -18,7 +17,7 @@ struct Tokens {
     Color onSurface;
     Color onSurfaceVariant;
     Color onSurfaceDisabled;
-    /** Fill for cards that live inside a glass area. */
+    /** Fill for cards that live inside the panel. */
     Color surface;
     Color surfaceHover;
     Color surfacePressed;
@@ -28,7 +27,7 @@ struct Tokens {
     Color warning;
     Color accent;
     Color onAccent;
-    GlassStyle glass;
+    Color background;
 };
 
 struct PaletteInfo {
@@ -41,8 +40,7 @@ struct PaletteInfo {
 
 class Theme {
 public:
-    /** Negative luma means the backdrop is unavailable. */
-    void Update(const PanelPrefs &prefs, bool systemDark, float luma = -1.0f);
+    void Update(const PanelPrefs &prefs, bool systemDark);
 
     [[nodiscard]] const Tokens &Content() const { return mContent; }
     [[nodiscard]] const Tokens &Shell() const { return mShell; }
@@ -62,8 +60,6 @@ private:
     Tokens mShell;
     Tokens mPopup;
     bool mContentIsLight = false;
-    bool mBackdropLight = false;
-    bool mHasBackdropChoice = false;
     float mRadius = 14.0f;
     float mElementRadius = 8.0f;
     float mTextScale = 1.0f;

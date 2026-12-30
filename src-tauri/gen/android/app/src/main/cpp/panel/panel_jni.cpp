@@ -9,11 +9,14 @@
 
 #include <jni.h>
 
+#include <cmath>
+
 #include <string>
 #include <utility>
 
 #include "pl/Input.hpp"
 #include "pl/runtime/InputBridge.h"
+#include "pl/runtime/ModMenuBridge.h"
 
 #include "OverlayHost.h"
 
@@ -41,14 +44,16 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeInitialize(JNIEnv *env, jobject thiz, jstring filesDir,
-                                                                        jobject activity) {
+                                                                        jobject activity, jstring panelDir,
+                                                                        jstring resetId, jboolean showEntry) {
     (void)thiz;
     const std::string directory = ToStdString(env, filesDir);
-    if (directory.empty()) {
+    const std::string panelDirectory = ToStdString(env, panelDir);
+    if (directory.empty() || panelDirectory.empty()) {
         return JNI_FALSE;
     }
     OverlayHost &host = OverlayHost::Instance();
-    host.Initialize(env, activity, directory);
+    host.Initialize(env, activity, directory, panelDirectory, ToStdString(env, resetId), showEntry == JNI_TRUE);
     return host.IsHookInstalled() ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -128,6 +133,61 @@ Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeIsOpen(JNIEnv *env,
     (void)env;
     (void)thiz;
     return OverlayHost::Instance().IsOpen() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeCompatButtons(JNIEnv *env, jobject) {
+    const auto snapshot = OverlayHost::Instance().GetCompatSnapshot();
+    jclass strings = env->FindClass("java/lang/String");
+    if (strings == nullptr) return nullptr;
+    auto result = env->NewObjectArray(static_cast<jsize>(snapshot.buttons.size() * 3), strings, nullptr);
+    if (result == nullptr) return nullptr;
+    jsize index = 0;
+    for (const auto &button : snapshot.buttons) {
+        const char flags[] = {button.active ? '1' : '0', button.iconVisible ? '1' : '0',
+                              button.requested ? '1' : '0', button.moduleEnabled ? '1' : '0', '\0'};
+        for (const char *part : {button.id.c_str(), button.moduleId.c_str(), static_cast<const char *>(flags)}) {
+            jstring item = env->NewStringUTF(part);
+            if (item == nullptr) return nullptr;
+            env->SetObjectArrayElement(result, index++, item);
+            env->DeleteLocalRef(item);
+            if (env->ExceptionCheck()) return nullptr;
+        }
+    }
+    return result;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeCompatPosition(JNIEnv *env, jobject, jstring id) {
+    const auto position = OverlayHost::Instance().GetCompatPosition(ToStdString(env, id));
+    if (!position) return nullptr;
+    const jint values[] = {static_cast<jint>(std::lround(position->x)), static_cast<jint>(std::lround(position->y))};
+    auto result = env->NewIntArray(2);
+    if (result != nullptr) env->SetIntArrayRegion(result, 0, 2, values);
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeCompatEditorActive(JNIEnv *, jobject) {
+    return OverlayHost::Instance().GetCompatSnapshot().editing ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeCompatModuleEnabled(
+    JNIEnv *env, jobject, jstring id, jboolean fallback) {
+    const auto moduleId = ToStdString(env, id);
+    std::vector<pl::runtime::RegisteredModule> entries;
+    pl::runtime::GetRegisteredModulesInfo(entries);
+    for (const auto &entry : entries) {
+        if (entry.module_id == moduleId) return entry.enabled ? JNI_TRUE : JNI_FALSE;
+    }
+    return fallback;
+}
+
+JNIEXPORT void JNICALL
+Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeCompatButtonCommand(
+    JNIEnv *env, jobject, jstring id, jint command, jint x, jint y, jfloat value) {
+    OverlayHost::Instance().QueueCompatButtonCommand(ToStdString(env, id), command, x, y, value);
 }
 
 JNIEXPORT jboolean JNICALL Java_com_copperlamp_coppergolem_game_CopperPanelBridge_nativeShouldConsumeTouch(

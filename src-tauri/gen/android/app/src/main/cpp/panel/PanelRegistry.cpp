@@ -212,9 +212,11 @@ void Registry::SyncCommands() {
 
 void Registry::SyncButtons() {
     const int count = pl::runtime::GetRegisteredButtonCount();
-    if (!mDirty && count == mButtonCount) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!mDirty && count == mButtonCount && now - mButtonsUpdated < std::chrono::milliseconds(100)) {
         return;
     }
+    mButtonsUpdated = now;
     mButtonCount = count;
     mButtons.clear();
     mButtons.reserve(static_cast<std::size_t>(std::max(count, 0)));
@@ -244,6 +246,11 @@ void Registry::SyncButtons() {
         entry.iconFormat = source.icon_format;
         entry.hideLabelWhenIconPresent = source.hide_label_when_icon_present;
         entry.hasIcon = !source.icon_data.empty();
+        const auto fingerprint = [](const std::vector<unsigned char> &bytes) {
+            if (bytes.empty()) return std::size_t{0};
+            return std::hash<std::string_view>{}({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+        };
+        entry.iconFingerprint = fingerprint(source.icon_data) ^ (fingerprint(source.active_icon_data) << 1);
         mButtons.push_back(std::move(entry));
     }
 }
@@ -299,8 +306,8 @@ void Registry::SyncModules() {
             copy.maxValue = config.max_value;
             copy.currentValue = config.current_value;
             copy.dependsOn = config.depends_on;
-            entry.configs.push_back(std::move(copy));
             entry.values[copy.key] = copy.currentValue;
+            entry.configs.push_back(std::move(copy));
         }
 
         if (item.config_schema_revision != 0 && item.config_schema_revision != entry.schemaRevision) {
@@ -328,14 +335,15 @@ void Registry::ApplySchema(ModuleEntry &module, const std::string &json) {
     module.schema = std::move(schema);
     module.hasSchema = true;
 
-    // Seed the value map from the schema; keys the panel already owns win.
+    // A changed revision can include updates made in the mod itself. Only
+    // explicit current values replace the panel cache, not default values.
     for (const V2Node &node : module.schema.nodes) {
-        if (!node.key.empty() && node.hasCurrentValue && module.values.find(node.key) == module.values.end()) {
+        if (!node.key.empty() && node.hasCurrentValue) {
             module.values[node.key] = node.currentValue;
         }
         for (const V2Option &option : node.options) {
             const std::string optionKey = option.key.empty() ? option.value : option.key;
-            if (!optionKey.empty() && option.hasCurrentValue && module.values.find(optionKey) == module.values.end()) {
+            if (!optionKey.empty() && option.hasCurrentValue) {
                 module.values[optionKey] = option.currentValue;
             }
         }
@@ -352,11 +360,19 @@ ModuleEntry *Registry::FindModule(const std::string &id) {
 }
 
 bool Registry::SetModuleEnabled(const std::string &moduleId, bool enabled) {
-    pl::runtime::ToggleRegisteredModule(moduleId.c_str(), enabled);
+    pl::runtime::RegisteredModule info;
+    const int beforeCount = pl::runtime::GetRegisteredModuleCount();
+    bool found = false;
+    for (int index = 0; index < beforeCount; ++index) {
+        if (!pl::runtime::GetRegisteredModuleInfo(index, info) || info.module_id != moduleId) continue;
+        found = true;
+        if (info.enabled != enabled) pl::runtime::ToggleRegisteredModule(moduleId.c_str(), enabled);
+        break;
+    }
+    if (!found) return false;
     // The bridge reports no failure, so re-read the registry and let the caller
     // roll the UI back when a module refused the change.
-    pl::runtime::RegisteredModule info;
-    bool applied = enabled;
+    bool applied = false;
     const int count = pl::runtime::GetRegisteredModuleCount();
     for (int index = 0; index < count; ++index) {
         if (pl::runtime::GetRegisteredModuleInfo(index, info) && info.module_id == moduleId) {
