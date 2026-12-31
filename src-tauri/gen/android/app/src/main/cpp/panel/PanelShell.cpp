@@ -93,13 +93,12 @@ void PanelShell::BeginFrame(const Metrics &metrics, float deltaSeconds, std::int
     mHud.GetNotifications().Update(deltaSeconds, mPrefs);
 
     const Vec2 floatingBefore = mPrefs.floatingPosition;
-    const bool menuRequested = mHud.Update(mUiMetrics, mOpen || mEditorActive, mEditorActive, hudVisible);
+    bool positionChanged = false;
+    const bool menuRequested = mHud.Update(mUiMetrics, mOpen || mEditorActive, mEditorActive, hudVisible, positionChanged);
     if (menuRequested) {
         mMenuRequest = true;
     }
-    if (!(floatingBefore == mPrefs.floatingPosition)) {
-        mStore.Store(mPrefs);
-    } else if (!mOpen && mInput.Primary().released) {
+    if (positionChanged || !(floatingBefore == mPrefs.floatingPosition)) {
         mStore.Store(mPrefs);
     }
 }
@@ -110,7 +109,7 @@ void PanelShell::DrawHud(bool hudVisible) {
         mHud.DrawCommands(metrics, nullptr);
         mHud.DrawExternalButtons(metrics);
     }
-    if (!mOpen) {
+    if (!mOpen && mHud.FloatingVisible(mEditorActive)) {
         mHud.DrawFloatingButton(metrics);
     }
 }
@@ -185,7 +184,8 @@ void PanelShell::EndFrame() {
                                          static_cast<float>(metrics.height)});
     } else {
         if (mHud.FloatingVisible(false)) {
-            published.regions.push_back(mHud.FloatingRect(metrics));
+            const Rect entry = mHud.FloatingRect();
+            if (!entry.Empty()) published.regions.push_back(entry);
         }
         mHud.AppendRegions(metrics, published.regions);
     }

@@ -61,15 +61,15 @@ data class CopperGameInstance(
         listener: CopperGameRuntimePreparer.ProgressListener,
         enabled: Boolean,
         signatureRules: (String) -> String
-    ) {
+    ): List<File> {
         if (!enabled) {
             Log.i("CopperNativeMods", "scan version=$versionCode enabled=false")
-            return
+            return emptyList()
         }
         val modsDir = File(root, "mods")
         if (!modsDir.exists()) {
             Log.i("CopperNativeMods", "scan version=$versionCode missingModsDirectory")
-            return
+            return emptyList()
         }
         requireNotSymlink(modsDir, "实例 mods 路径")
         require(modsDir.isDirectory) { "实例 mods 路径不是目录" }
@@ -86,7 +86,7 @@ data class CopperGameInstance(
                 }
             }
         Log.i("CopperNativeMods", "scan version=$versionCode enabled=$enabled entries=${modules.size} candidates=${nativeModules.size}")
-        if (nativeModules.isEmpty()) return
+        if (nativeModules.isEmpty()) return emptyList()
 
         // A module may target a specific Minecraft build range. Incompatible
         // entries are skipped (never loaded) and reported in the prepare log so
@@ -102,7 +102,7 @@ data class CopperGameInstance(
         }
         if (compatible.isEmpty()) {
             listener.onLog("没有与 Minecraft $versionCode 兼容的原生模组")
-            return
+            return emptyList()
         }
         check(CopperPreloaderBridge.ensureLoaded()) {
             "缺少原生模组加载器（Preloader），无法加载已启用的原生模组。请重新安装包含该组件的启动器，或在设置中关闭原生模组。"
@@ -129,7 +129,7 @@ data class CopperGameInstance(
         val libraryCache = File(context.applicationContext.codeCacheDir, "native-mods/$instanceKey")
         val resourceCache = File(root, "cache/native-mods")
         var runtimePrepared = false
-        var loaded = 0
+        val acceptedDirs = mutableListOf<File>()
         for ((index, module) in compatible.withIndex()) {
             listener.onLog("加载原生模组: ${module.dir.name}/${module.entry}")
             try {
@@ -151,7 +151,7 @@ data class CopperGameInstance(
                     }
                 }
                 if (accepted) {
-                    loaded++
+                    acceptedDirs.add(module.dir)
                 } else {
                     Log.w("CopperNativeMods", "load index=$index rejectedByPreloader")
                     listener.onLog("模组 ${module.dir.name} 加载失败，已跳过")
@@ -162,12 +162,14 @@ data class CopperGameInstance(
             }
         }
         // 模组启用留到 CopperGameActivity，届时桥接层已绑定游戏 Activity。
+        val loaded = acceptedDirs.size
         Log.i("CopperNativeMods", "handoff version=$versionCode accepted=$loaded candidates=${compatible.size}")
         if (loaded > 0) {
             listener.onLog("已加载 $loaded/${compatible.size} 个原生模组，进入游戏后启用")
         } else {
             listener.onLog("没有原生模组加载成功")
         }
+        return acceptedDirs
     }
 
     private data class NativeModule(

@@ -392,7 +392,8 @@ void Ui::FillRounded(const Rect &rect, float radius, const Color &color) {
 }
 
 void Ui::StrokeRounded(const Rect &rect, float radius, const Color &color, float width) {
-    mRenderer.DrawRoundedRect(PaintRect(rect), radius * mPaintScale, Color{}.ScaledAlpha(mPaintOpacity),
+    // Color{} is opaque black. An outline must leave the existing surface intact.
+    mRenderer.DrawRoundedRect(PaintRect(rect), radius * mPaintScale, Color{0.0f, 0.0f, 0.0f, 0.0f},
                               color.ScaledAlpha(mPaintOpacity), width * mPaintScale);
 }
 

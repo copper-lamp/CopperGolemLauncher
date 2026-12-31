@@ -137,12 +137,14 @@ class CopperGameActivity : MainActivity() {
             // `NullPointerException: … DecorView.getWindowInsetsController() …`，
             // 结果是启动即走 failLaunch（1.26.62 与 1.26.70 都栽在这里）。
             applyFullscreenSurface()
+            // 装完模组的钩子后、游戏渲染线程启动前接入同一条 EGL 钩子链。
+            initializePanelBridge()
             trace.mark("开始游戏父类初始化")
             super.onCreate(null)
             // 父类 onCreate 之后 DecorView 才存在，系统栏与 insets 相关设置放这里。
             applyImmersiveBars()
             trace.milestone("父类 onCreate 完成，游戏运行时已启动")
-            initializePanel()
+            configurePanelView()
             markSessionRunning()
             if (hasNativeMods) CopperGameVoiceBridge.attach(this)
         } catch (error: Exception) {
@@ -226,13 +228,20 @@ class CopperGameActivity : MainActivity() {
      * 面板与游戏共用同一个 EGL 表面，初始化只安装呈现钩子，不创建 View。
      * 失败时游戏照常运行，只是没有面板。
      */
-    private fun initializePanel() {
+    private fun initializePanelBridge() {
         if (!CopperPanelBridge.initialize(this, runtime.instance)) {
             CopperGameLifecycleLog.record(this, "panel-unavailable")
             return
         }
         panelAvailable = true
         CopperPanelBridge.attachActivity(this)
+        if (!CopperPanelBridge.isHookReady()) {
+            CopperGameLifecycleLog.record(this, "panel-egl-hook-unavailable")
+        }
+    }
+
+    private fun configurePanelView() {
+        if (!panelAvailable) return
         CopperPanelBridge.setDensity(resources.displayMetrics.density)
         reportPanelTheme()
         val decor = window.decorView

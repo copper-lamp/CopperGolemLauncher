@@ -5,6 +5,14 @@
 
 namespace copper::panel {
 
+// Mod overlays own their space. An obscured launcher entry has no draw or hit rect.
+inline Rect VisibleFloatingEntry(Rect preferred, const std::vector<Rect> &modOverlays) {
+    for (const Rect &overlay : modOverlays) {
+        if (!overlay.Empty() && preferred.Intersects(overlay)) return {};
+    }
+    return preferred;
+}
+
 struct ConfigGrid {
     Rect body;
     float gap;

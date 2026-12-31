@@ -6,7 +6,7 @@ use tauri::State;
 
 use crate::commands::into_command_error;
 use crate::error::CommandResult;
-use crate::modules::content_download::model::{ContentDetail, ContentListPage, ContentListQuery};
+use crate::modules::content_download::model::{ContentDetail, ContentFileStats, ContentListPage, ContentListQuery};
 use crate::modules::content_download::{
     ArkeStatus, ContentDownloadModule, ContentDownloadRecord, ContentPlacement, LipEnv,
     LipInstallAccepted,
@@ -48,6 +48,15 @@ pub async fn content_download_detail(
         .map_err(into_command_error)
 }
 
+/// 详情首屏之外的可选文件统计。
+#[tauri::command]
+pub async fn content_download_file_stats(
+    kernel: State<'_, KernelContext>,
+    id: String,
+) -> CommandResult<Vec<ContentFileStats>> {
+    ContentDownloadModule::file_stats(kernel.inner(), &id).await.map_err(into_command_error)
+}
+
 /// 拉取项目 readme 原文（CF 为 HTML 片段、lip 为 Markdown）。
 ///
 /// `locale` 由前端传入当前界面语言，lip 据此优先匹配 `README.<locale>.md`。
@@ -64,6 +73,19 @@ pub async fn content_download_readme(
         locale.as_str()
     };
     ContentDownloadModule::readme(kernel.inner(), &id, locale)
+        .await
+        .map_err(into_command_error)
+}
+
+/// Same-repository Markdown opened in the existing detail document tab.
+#[tauri::command]
+pub async fn content_download_repository_document(
+    kernel: State<'_, KernelContext>,
+    id: String,
+    reference: String,
+    path: String,
+) -> CommandResult<String> {
+    ContentDownloadModule::repository_document(kernel.inner(), &id, &reference, &path)
         .await
         .map_err(into_command_error)
 }

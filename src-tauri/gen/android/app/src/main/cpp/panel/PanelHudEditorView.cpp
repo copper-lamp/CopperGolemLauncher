@@ -7,6 +7,7 @@
 // panel-side layout; nothing reaches the mod until the user saves.
 
 #include "PanelViews.h"
+#include "PanelHudSave.h"
 
 #include <algorithm>
 #include <cmath>
@@ -53,6 +54,8 @@ std::uint64_t LayoutSignature(ViewContext &context) {
     for (const HudElement &element : context.registry.Elements()) {
         HashString(hash, element.moduleId);
         HashString(hash, element.elementId);
+        HashString(hash, element.positionKeyX);
+        HashString(hash, element.positionKeyY);
         HashFloat(hash, element.x);
         HashFloat(hash, element.y);
         HashFloat(hash, element.width);
@@ -83,7 +86,7 @@ void RebuildLayout(ViewContext &context, HudEditorViewState &state) {
                 return LayoutKey(candidate) == key;
             });
             if (saved != state.saved.end() &&
-                (std::fabs(saved->x - item.x) > 0.5f || std::fabs(saved->y - item.y) > 0.5f)) {
+                HudPositionChanged({saved->x, saved->y}, {item.x, item.y})) {
                 pending.emplace(key, Vec2{item.x, item.y});
             }
         }
@@ -136,8 +139,7 @@ void RebuildLayout(ViewContext &context, HudEditorViewState &state) {
     for (auto &item : built) {
         const auto position = pending.find(LayoutKey(item));
         if (position != pending.end()) {
-            state.dirty |= std::fabs(item.x - position->second.x) > 0.5f ||
-                           std::fabs(item.y - position->second.y) > 0.5f;
+            state.dirty |= HudPositionChanged({item.x, item.y}, position->second);
             item.x = position->second.x;
             item.y = position->second.y;
         }
@@ -271,53 +273,76 @@ SnapOutcome ResolveSnap(const HudEditorLayoutItem &item, const std::vector<HudEd
     return outcome;
 }
 
+Rect EditorSafeArea(const Rect &window, const Metrics &metrics) {
+    return Rect{window.x + metrics.insetLeft, window.y + metrics.insetTop,
+                std::max(0.0f, window.w - metrics.insetLeft - metrics.insetRight),
+                std::max(0.0f, window.h - metrics.insetTop - metrics.insetBottom)};
+}
+
+void DrawEditorChrome(ViewContext &context, const Rect &bar) {
+    const Metrics &metrics = context.ui.GetMetrics();
+    const Tokens &tokens = context.theme.Popup();
+    Shadow shadow{Color{0.0f, 0.0f, 0.0f, 0.28f}, metrics.Dp(10.0f), 0.0f, metrics.Dp(3.0f)};
+    context.ui.FillShadowed(bar, metrics.Dp(context.theme.Radius()), tokens.background.WithAlpha(0.86f), shadow);
+}
+
+Rect EditorElementRect(const HudEditorLayoutItem &item, const Metrics &metrics) {
+    return Rect{item.x, item.y, std::max(item.width, metrics.Dp(26.0f)),
+                std::max(item.height, metrics.Dp(26.0f))};
+}
+
 void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &window, bool *exitRequested) {
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
     const Tokens &tokens = context.theme.Popup();
-    const float margin = metrics.Dp(14.0f);
-    const float barWidth = std::min(window.w - margin * 2.0f, metrics.Dp(560.0f));
-    const float barHeight = metrics.Dp(58.0f);
-    const Rect bar{(window.w - barWidth) * 0.5f, window.y + metrics.insetTop + margin, barWidth, barHeight};
+    const Rect safe = EditorSafeArea(window, metrics);
+    const float margin = std::min(metrics.Dp(8.0f), safe.w * 0.025f);
+    const float barWidth = std::min(safe.w - margin * 2.0f, metrics.Dp(490.0f));
+    const float barHeight = metrics.Dp(48.0f);
+    const Rect bar{safe.CenterX() - barWidth * 0.5f, safe.y + margin, barWidth, barHeight};
+    DrawEditorChrome(context, bar);
 
-    ui.FillRounded(bar, metrics.Dp(context.theme.Radius()), tokens.background);
-
-    const float pad = metrics.Dp(14.0f);
-    const float iconSize = metrics.Dp(20.0f);
-    const Rect iconRect{bar.x + pad, bar.CenterY() - iconSize * 0.5f, iconSize, iconSize};
-    ui.DrawIcon(Icon::PencilRuler, iconRect, tokens.accent);
-
-    const float buttonsSize = metrics.Dp(34.0f);
-    const float buttonsGap = metrics.Dp(6.0f);
-    const float buttonsWidth = buttonsSize * 3.0f + buttonsGap * 2.0f;
+    const float pad = metrics.Dp(5.0f);
+    const float buttonsSize = metrics.Dp(38.0f);
+    const float buttonsGap = metrics.Dp(4.0f);
+    const float actionText = 11.5f;
+    const float innerWidth = std::max(0.0f, bar.w - pad * 2.0f);
+    const float labelWidth = std::max({ui.MeasureText(strings::kResetAll, actionText, 500),
+                                      ui.MeasureText(strings::kSave, actionText, 500),
+                                      ui.MeasureText(strings::kCancel, actionText, 500)}) + metrics.Dp(12.0f);
+    const float iconAndLabel = labelWidth + metrics.Dp(actionText + 9.0f);
+    const bool showIcons = innerWidth >= iconAndLabel * 3.0f + buttonsGap * 2.0f + metrics.Dp(84.0f);
+    const float preferred = showIcons ? iconAndLabel : std::max(labelWidth, buttonsSize);
+    const float buttonWidth = std::min(preferred, std::max(0.0f, (innerWidth - buttonsGap * 2.0f) / 3.0f));
+    const float buttonsWidth = buttonWidth * 3.0f + buttonsGap * 2.0f;
     const Rect buttons{bar.Right() - pad - buttonsWidth, bar.CenterY() - buttonsSize * 0.5f, buttonsWidth, buttonsSize};
-
-    const Rect textArea{iconRect.Right() + metrics.Dp(10.0f), bar.y + metrics.Dp(8.0f),
-                        std::max(metrics.Dp(40.0f), buttons.x - iconRect.Right() - metrics.Dp(20.0f)),
-                        bar.h - metrics.Dp(16.0f)};
-
-    const bool showHint = textArea.w > metrics.Dp(220.0f);
-    const Rect titleBox{textArea.x, textArea.y, textArea.w, showHint ? textArea.h * 0.52f : textArea.h};
-    ui.DrawTextInBox(strings::kTabHudEditor, titleBox, 14.5f, tokens.onSurface, 600);
-    if (showHint) {
-        const Rect hintBox{textArea.x, titleBox.Bottom(), textArea.w, textArea.h - titleBox.h};
-        const bool dirty = state.dirty;
-        ui.DrawTextInBox(dirty ? strings::kHudUnsaved : strings::kHudEditorHint, hintBox, 10.5f,
-                         dirty ? tokens.warning : tokens.onSurfaceVariant, 400);
-        if (dirty) {
-            const float dot = metrics.Dp(5.0f);
-            ui.FillRounded(Rect{titleBox.Right() - dot, titleBox.CenterY() - dot * 0.5f, dot, dot}, dot * 0.5f,
-                           tokens.warning);
+    const Rect textArea{bar.x + pad + metrics.Dp(4.0f), bar.y + pad,
+                        std::max(0.0f, buttons.x - bar.x - pad - metrics.Dp(12.0f)), bar.h - pad * 2.0f};
+    if (textArea.w > metrics.Dp(30.0f)) {
+        const bool showHint = textArea.w >= metrics.Dp(84.0f);
+        const Rect titleBox{textArea.x, textArea.y, textArea.w, showHint ? textArea.h * 0.52f : textArea.h};
+        ui.DrawTextInBox(strings::kTabHudEditor, titleBox, 12.5f, state.dirty && !showHint ? tokens.warning : tokens.onSurface, 600);
+        if (showHint) {
+            ui.DrawTextInBox(state.dirty ? strings::kHudUnsaved : strings::kHudEditorHint,
+                             Rect{textArea.x, titleBox.Bottom(), textArea.w, textArea.h - titleBox.h},
+                             10.0f, state.dirty ? tokens.warning : tokens.onSurfaceVariant, 400);
         }
     }
+    const auto action = [&](const Rect &rect, const char *id, const char *label, Icon icon,
+                            const Color &fill, const Color &ink, bool enabled = true) {
+        const float radius = metrics.Dp(context.theme.ElementRadius());
+        if (rect.w < ui.MeasureText(label, actionText, 500) + metrics.Dp(6.0f)) {
+            return ui.IconButton(rect, ui.Id(id), icon, ink, radius, fill, enabled);
+        }
+        return ui.Button(rect, ui.Id(id), label, showIcons ? icon : Icon::Count, fill, ink, radius, actionText, enabled);
+    };
 
     ui.PushScope("hud.editor.top");
-    const Rect resetRect{buttons.x, buttons.y, buttonsSize, buttonsSize};
-    const Rect saveRect{resetRect.Right() + buttonsGap, buttons.y, buttonsSize, buttonsSize};
-    const Rect closeRect{saveRect.Right() + buttonsGap, buttons.y, buttonsSize, buttonsSize};
+    const Rect resetRect{buttons.x, buttons.y, buttonWidth, buttonsSize};
+    const Rect saveRect{resetRect.Right() + buttonsGap, buttons.y, buttonWidth, buttonsSize};
+    const Rect closeRect{saveRect.Right() + buttonsGap, buttons.y, buttonWidth, buttonsSize};
 
-    if (ui.IconButton(resetRect, ui.Id("reset"), Icon::RotateCcw, tokens.onSurfaceVariant,
-                      metrics.Dp(context.theme.ElementRadius()))) {
+    if (action(resetRect, "reset", strings::kResetAll, Icon::RotateCcw, tokens.surface, tokens.onSurfaceVariant)) {
         bool any = false;
         for (HudEditorLayoutItem &item : state.items) {
             item.x = (window.w - item.width) * 0.5f;
@@ -332,41 +357,31 @@ void DrawTopBar(ViewContext &context, HudEditorViewState &state, const Rect &win
         }
     }
 
-    if (ui.IconButton(saveRect, ui.Id("save"), Icon::Save, tokens.onAccent, metrics.Dp(context.theme.ElementRadius()),
-                      state.dirty ? tokens.accent : Color{1.0f, 1.0f, 1.0f, 0.06f}, state.dirty)) {
-        bool written = false;
-        bool buttonMoved = false;
-        for (const HudEditorLayoutItem &item : state.items) {
-            const HudEditorLayoutItem *saved = nullptr;
-            for (const HudEditorLayoutItem &candidate : state.saved) {
-                if (LayoutKey(candidate) == LayoutKey(item)) {
-                    saved = &candidate;
-                    break;
-                }
-            }
-            const bool moved = saved == nullptr || std::fabs(saved->x - item.x) > 0.5f ||
-                               std::fabs(saved->y - item.y) > 0.5f;
-            if (!moved) {
-                continue;
-            }
+    if (action(saveRect, "save", strings::kSave, Icon::Save, state.dirty ? tokens.accent : tokens.surface,
+               state.dirty ? tokens.onAccent : tokens.onSurfaceVariant, state.dirty)) {
+        HudSave save;
+        for (const auto &item : state.items) {
+            const auto saved = std::find_if(state.saved.begin(), state.saved.end(), [&](const auto &candidate) {
+                return LayoutKey(candidate) == LayoutKey(item);
+            });
+            const Vec2 position{item.x, item.y};
+            if (saved != state.saved.end() && !HudPositionChanged({saved->x, saved->y}, position)) continue;
             if (item.externalButton) {
-                buttonMoved |= context.hud.SetCompatPosition(item.elementId, {item.x, item.y});
+                save.Button(item.elementId, position);
             } else {
-                context.registry.SetConfig(item.moduleId, item.positionKeyX, FormatFloat(item.x));
-                context.registry.SetConfig(item.moduleId, item.positionKeyY, FormatFloat(item.y));
+                save.Element(item.moduleId, item.positionKeyX, item.positionKeyY, position);
             }
-            written = true;
         }
-        if (buttonMoved) PersistPrefs(context);
-        state.saved = state.items;
-        state.dirty = false;
-        if (written) {
-            ui.Notify("hud.saved", strings::kHudSaved, "", Icon::CircleCheck);
+        if (!save.Commit(context.prefs, context.store, context.hud, context.registry)) {
+            ui.Notify("hud.save_failed", strings::kHudSaveFailed, "", Icon::TriangleAlert);
+        } else {
+            state.saved = state.items;
+            state.dirty = false;
+            if (!save.Empty()) ui.Notify("hud.saved", strings::kHudSaved, "", Icon::CircleCheck);
         }
     }
 
-    if (ui.IconButton(closeRect, ui.Id("close"), Icon::X, tokens.onSurfaceVariant,
-                      metrics.Dp(context.theme.ElementRadius()))) {
+    if (action(closeRect, "close", strings::kCancel, Icon::X, tokens.surface, tokens.onSurfaceVariant)) {
         if (state.dirty) {
             ui.Notify("hud.canceled", strings::kHudCanceled, "", Icon::Info);
             state.dirty = false;
@@ -385,30 +400,26 @@ void DrawBottomBar(ViewContext &context, const Rect &window) {
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
     const Tokens &tokens = context.theme.Popup();
-    const float margin = metrics.Dp(14.0f);
-    const float barWidth = std::min(window.w - margin * 2.0f, metrics.Dp(430.0f));
-    const float barHeight = metrics.Dp(52.0f);
-    const Rect bar{(window.w - barWidth) * 0.5f,
-                   window.y + window.h - metrics.insetBottom - margin - barHeight, barWidth, barHeight};
+    const Rect safe = EditorSafeArea(window, metrics);
+    const float margin = std::min(metrics.Dp(8.0f), safe.w * 0.025f);
+    const float barWidth = std::min(safe.w - margin * 2.0f, metrics.Dp(310.0f));
+    const float barHeight = metrics.Dp(42.0f);
+    const Rect bar{safe.CenterX() - barWidth * 0.5f, safe.Bottom() - margin - barHeight, barWidth, barHeight};
+    DrawEditorChrome(context, bar);
 
-    ui.FillRounded(bar, metrics.Dp(context.theme.Radius()), tokens.background);
-
-    const float pad = metrics.Dp(14.0f);
-    const float iconSize = metrics.Dp(18.0f);
-    const Rect iconRect{bar.x + pad, bar.CenterY() - iconSize * 0.5f, iconSize, iconSize};
-    ui.DrawIcon(Icon::Ruler, iconRect, tokens.onSurfaceVariant);
-
-    const Rect labelRect{iconRect.Right() + metrics.Dp(8.0f), bar.y, metrics.Dp(58.0f), bar.h};
+    const float pad = metrics.Dp(8.0f);
+    const float labelWidth = std::min(bar.w * 0.32f, ui.MeasureText(strings::kHudButtonSize, 11.5f, 500) + metrics.Dp(6.0f));
+    const Rect labelRect{bar.x + pad, bar.y, labelWidth, bar.h};
     ui.DrawTextInBox(strings::kHudButtonSize, labelRect, 11.5f, tokens.onSurfaceVariant, 500);
 
-    const float valueWidth = metrics.Dp(44.0f);
+    const float valueWidth = std::min(metrics.Dp(30.0f), bar.w * 0.15f);
     const Rect sliderRect{labelRect.Right() + metrics.Dp(4.0f), bar.CenterY() - metrics.Dp(18.0f),
-                          bar.Right() - pad - valueWidth - labelRect.Right() - metrics.Dp(10.0f), metrics.Dp(36.0f)};
+                          std::max(0.0f, bar.Right() - pad - valueWidth - labelRect.Right() - metrics.Dp(8.0f)), metrics.Dp(36.0f)};
 
     ui.PushScope("hud.editor.bottom");
     float size = static_cast<float>(context.prefs.buttonSize);
     float next = size;
-    if (ui.Slider(sliderRect, ui.Id("buttonSize"), size, 32.0f, 76.0f, 1.0f, &next, tokens)) {
+    if (sliderRect.w >= metrics.Dp(24.0f) && ui.Slider(sliderRect, ui.Id("buttonSize"), size, 32.0f, 76.0f, 1.0f, &next, tokens)) {
         context.prefs.buttonSize = ClampInt(static_cast<int>(std::lround(next)), 32, 76);
         PersistPrefs(context);
     }
@@ -424,41 +435,38 @@ void DrawBottomBar(ViewContext &context, const Rect &window) {
 void DrawElementBox(ViewContext &context, const HudEditorLayoutItem &item, const Rect &window, bool selected) {
     Ui &ui = context.ui;
     const Metrics &metrics = ui.GetMetrics();
-    const Color accent = context.theme.Accent();
-
-    const float minSize = metrics.Dp(26.0f);
-    const Rect box{item.x, item.y, std::max(item.width, minSize), std::max(item.height, minSize)};
-    const float radius = metrics.Dp(7.0f);
-
-    const float pulse = selected ? 1.0f : 0.0f;
-    ui.FillRounded(box, radius, accent.WithAlpha(0.10f + 0.08f * pulse));
-    ui.StrokeRounded(box, radius, accent.WithAlpha(0.55f + 0.4f * pulse), metrics.Dp(selected ? 2.0f : 1.2f));
-
-    // Corner grips make it obvious the box can be dragged.
-    const float dot = metrics.Dp(3.0f);
-    const Color grip = Color{1.0f, 1.0f, 1.0f, selected ? 0.9f : 0.55f};
-    const Vec2 corners[4] = {{box.x, box.y}, {box.Right(), box.y}, {box.x, box.Bottom()}, {box.Right(), box.Bottom()}};
-    for (const Vec2 &corner : corners) {
-        ui.FillRounded(Rect{corner.x - dot, corner.y - dot, dot * 2.0f, dot * 2.0f}, dot, grip);
-    }
+    const Tokens &tokens = context.theme.Popup();
+    const Rect box = EditorElementRect(item, metrics);
+    const float radius = metrics.Dp(context.theme.ElementRadius());
+    const Color fill = selected ? tokens.accent.WithAlpha(0.22f) : tokens.background.WithAlpha(0.15f);
+    ui.FillRounded(box, radius, fill);
+    // A single low-contrast hairline locates each hit area; selection uses tint and one grip.
+    ui.StrokeRounded(box, radius, selected ? tokens.accent : tokens.onSurfaceVariant.WithAlpha(0.37f), metrics.Dp(0.8f));
+    if (!selected) return;
+    const float gripWidth = std::min(box.w * 0.5f, metrics.Dp(18.0f));
+    const float gripHeight = metrics.Dp(3.0f);
+    ui.FillRounded(Rect{box.CenterX() - gripWidth * 0.5f, box.y + metrics.Dp(4.0f), gripWidth, gripHeight},
+                   gripHeight * 0.5f, tokens.accent);
 
     // Label pill, kept inside the window and flipped below the box near the top.
-    const float labelHeight = metrics.Dp(21.0f);
+    const Rect safe = EditorSafeArea(window, metrics);
+    const float labelHeight = metrics.Dp(22.0f);
     const float textWidth = ui.MeasureText(item.displayName, 10.5f, 500);
-    const float labelWidth = std::min(textWidth + metrics.Dp(18.0f), std::max(metrics.Dp(60.0f), window.w - metrics.Dp(8.0f)));
-    float labelX = Clamp(box.x, metrics.Dp(4.0f), std::max(metrics.Dp(4.0f), window.w - labelWidth - metrics.Dp(4.0f)));
+    const float labelWidth = std::min(textWidth + metrics.Dp(18.0f), std::max(0.0f, safe.w - metrics.Dp(8.0f)));
+    const float labelX = Clamp(box.x, safe.x, std::max(safe.x, safe.Right() - labelWidth));
     float labelY = box.y - labelHeight - metrics.Dp(4.0f);
-    if (labelY < metrics.Dp(4.0f)) {
-        labelY = box.y + metrics.Dp(4.0f);
+    if (labelY < safe.y) {
+        labelY = box.Bottom() + metrics.Dp(4.0f);
     }
+    labelY = Clamp(labelY, safe.y, std::max(safe.y, safe.Bottom() - labelHeight));
     const Rect label{labelX, labelY, labelWidth, labelHeight};
 
     Shadow shadow;
     shadow.color = Color{0.0f, 0.0f, 0.0f, 0.35f};
     shadow.blur = metrics.Dp(8.0f);
     shadow.offsetY = metrics.Dp(2.0f);
-    ui.FillShadowed(label, labelHeight * 0.5f, Color{0.055f, 0.06f, 0.07f, 0.92f}, shadow);
-    ui.DrawTextInBox(item.displayName, label.Inset(metrics.Dp(9.0f), 0.0f), 10.5f, Color{1.0f, 1.0f, 1.0f, 0.95f},
+    ui.FillShadowed(label, labelHeight * 0.5f, tokens.background.WithAlpha(0.90f), shadow);
+    ui.DrawTextInBox(item.displayName, label.Inset(metrics.Dp(9.0f), 0.0f), 10.5f, tokens.onSurface,
                      500, TextAlign::Center);
 }
 
@@ -482,7 +490,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
 
     // The editor is a workspace, not a menu: always darken the game enough that
     // element outlines stay readable even when the user set a low panel dim.
-    const float dim = Clamp(std::max(0.18f, static_cast<float>(context.prefs.dim) / 100.0f), 0.0f, 0.7f);
+    const float dim = Clamp(static_cast<float>(context.prefs.dim) / 100.0f, 0.10f, 0.32f);
     if (dim > 0.001f) {
         ui.FillRounded(window, 0.0f, Color{0.0f, 0.0f, 0.0f, dim});
     }
@@ -534,7 +542,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
                     break;
                 }
                 if (saved != nullptr &&
-                    (std::fabs(saved->x - item.x) > 0.5f || std::fabs(saved->y - item.y) > 0.5f)) {
+                    HudPositionChanged({saved->x, saved->y}, {item.x, item.y})) {
                     state.dirty = true;
                 }
                 break;
@@ -545,9 +553,11 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
         }
     }
 
-    // Element visuals first so the chrome bars always sit on top.
+    // Keep canvas and chrome in separate render segments: alpha text from the
+    // canvas must not bleed through controls drawn later in the frame.
+    ui.PushContentClip(window);
     for (const HudEditorLayoutItem &item : state.items) {
-        DrawElementBox(context, item, window, LayoutKey(item) == state.draggingKey);
+        DrawElementBox(context, item, window, LayoutKey(item) == state.selectedKey);
     }
 
     const Tokens &tokens = context.theme.Popup();
@@ -559,6 +569,7 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
         ui.DrawLine(Vec2{window.x, state.guideY}, Vec2{window.Right(), state.guideY},
                     tokens.accent.WithAlpha(0.65f), metrics.Dp(1.0f));
     }
+    ui.PopContentClip();
 
     bool exitRequested = false;
     DrawTopBar(context, state, window, &exitRequested);
@@ -573,18 +584,19 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
             }
         }
         if (dragged != nullptr) {
-            const float chipWidth = metrics.Dp(168.0f);
+            const Rect safe = EditorSafeArea(window, metrics);
+            const float chipWidth = std::min(safe.w, metrics.Dp(128.0f));
             const float chipHeight = metrics.Dp(26.0f);
-            const Rect chip{(window.w - chipWidth) * 0.5f,
-                            window.y + metrics.insetTop + metrics.Dp(80.0f), chipWidth, chipHeight};
+            const Rect chip{safe.CenterX() - chipWidth * 0.5f,
+                            safe.y + metrics.Dp(60.0f), chipWidth, chipHeight};
             Shadow shadow;
             shadow.color = Color{0.0f, 0.0f, 0.0f, 0.3f};
             shadow.blur = metrics.Dp(10.0f);
             shadow.offsetY = metrics.Dp(3.0f);
-            ui.FillShadowed(chip, chipHeight * 0.5f, Color{0.055f, 0.06f, 0.07f, 0.88f}, shadow);
+            ui.FillShadowed(chip, chipHeight * 0.5f, tokens.background.WithAlpha(0.86f), shadow);
             const std::string coordinates =
                 FormatInt(static_cast<int>(std::lround(dragged->x))) + " , " + FormatInt(static_cast<int>(std::lround(dragged->y)));
-            ui.DrawTextInBox(coordinates, chip, 11.5f, Color{1.0f, 1.0f, 1.0f, 0.92f}, 500, TextAlign::Center);
+            ui.DrawTextInBox(coordinates, chip, 11.5f, tokens.onSurface, 500, TextAlign::Center);
         }
     }
 
@@ -592,12 +604,12 @@ bool DrawHudEditorView(ViewContext &context, HudEditorViewState &state, const Re
     // begin a drag. Iterating backwards picks the top-most box first.
     if (state.draggingKey.empty() && pointer.pressed) {
         for (auto it = state.items.rbegin(); it != state.items.rend(); ++it) {
-            const Rect box{it->x, it->y, std::max(it->width, metrics.Dp(26.0f)),
-                           std::max(it->height, metrics.Dp(26.0f))};
+            const Rect box = EditorElementRect(*it, metrics);
             ui.PushScope("hud.editor.element");
             const std::uint64_t id = ui.Id(LayoutKey(*it));
             if (ui.Claim(box, id)) {
                 state.draggingKey = LayoutKey(*it);
+                state.selectedKey = state.draggingKey;
                 state.dragStartPointer = pointer.position;
                 state.dragStartItem = Vec2{it->x, it->y};
                 state.guideVertical = false;

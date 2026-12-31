@@ -4,15 +4,18 @@
 // - CurseForge 项目描述为 HTML 片段；
 // - LIP（LL 模组）的 readme 取自 GitHub 仓库，为 Markdown 原文。
 //
-// 统一流程：Markdown → marked 转 HTML；HTML → 直接使用；随后一律经 DOMPurify
-// 白名单净化（防脚本注入），最后把相对链接 / 图片绝对化（GitHub README 大量
-// 使用相对路径，不处理会 404）。
+// Markdown 先转成 HTML。相对路径先解析为绝对地址，再用 DOMPurify 净化最终文档。
 
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
 /** 原文格式。 */
 export type ReadmeFormat = "markdown" | "html";
+
+export interface RepositoryDocument {
+  path: string;
+  reference: string;
+}
 
 /** 净化白名单：仅保留文档类标签，剔除表单 / 嵌入 / 样式等可执行或影响布局的节点。 */
 const ALLOWED_TAGS = [
@@ -38,6 +41,7 @@ export function renderReadme(
   raw: string | null | undefined,
   format: ReadmeFormat,
   baseUrl?: string | null,
+  document?: RepositoryDocument,
 ): string {
   if (!raw || !raw.trim()) return "";
 
@@ -50,13 +54,21 @@ export function renderReadme(
   }
 
   html = normalizeReadmeAlignment(html);
-  const clean = DOMPurify.sanitize(html, {
+  const clean = DOMPurify.sanitize(absolutize(html, baseUrl, document), {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
+    // These layout attributes carry dimensions or counts, never URLs.
+    ADD_URI_SAFE_ATTR: ["width", "height", "colspan", "rowspan", "start"],
     ALLOWED_URI_REGEXP: /^(?:https?|mailto|tel|#|\/(?!\/)|\.\/|\.\.\/)/i,
-  }) as string;
+    RETURN_DOM: true,
+  }) as HTMLElement;
 
-  return absolutize(clean, baseUrl);
+  clean.querySelectorAll("a[href]").forEach((link) => {
+    if (link.getAttribute("href")?.startsWith("#")) return;
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer nofollow");
+  });
+  return clean.innerHTML;
 }
 
 function normalizeReadmeAlignment(html: string): string {
@@ -110,45 +122,48 @@ function convertGithubAlerts(html: string): string {
 }
 
 /**
- * 把相对链接 / 图片地址改写为绝对地址，并给外链补安全属性。
+ * 把相对链接和图片地址改写为绝对地址，交给净化规则校验。
  *
  * 纯 DOM 变换（不注册 DOMPurify 全局 hook），避免污染全局状态。
  */
-function absolutize(html: string, baseUrl?: string | null): string {
+function absolutize(html: string, baseUrl?: string | null, document?: RepositoryDocument): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   if (!baseUrl || !baseUrl.trim()) return doc.body.innerHTML;
 
-  // GitHub 仓库主页下，链接应落在 `blob/<ref>/`、图片应落在 `raw/<ref>/`，
-  // 直接按主页拼接会 404（README 大量使用相对路径）。非 GitHub 则回落为同址拼接。
+  // 仓库文档链接打开 GitHub 文件页，图片直接请求原始文件。
   const repo = parseGithubRepo(baseUrl);
   const base = baseUrl.trim().replace(/\/+$/, "");
-  const linkBase = repo ? `${repo.host}/${repo.owner}/${repo.repo}/blob/HEAD` : base;
-  const assetBase = repo ? `${repo.host}/${repo.owner}/${repo.repo}/raw/HEAD` : base;
+  const reference = encodeURIComponent(document?.reference ?? "HEAD");
+  const folder = document?.path.split("/").slice(0, -1).map(encodeURIComponent).join("/") || "";
+  const linkBase = repo ? `${repo.host}/${repo.owner}/${repo.repo}/blob/${reference}` : base;
+  const assetBase = repo ? `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${reference}` : base;
+  const resolve = (url: string, targetBase: string) => {
+    if (!repo || url.startsWith("/")) return joinUrl(targetBase, url);
+    // Resolve ../ within the repository before appending the GitHub ref.
+    const resolved = new URL(url, `https://github.com/${folder ? `${folder}/` : ""}`);
+    return `${targetBase}${resolved.pathname}${resolved.search}${resolved.hash}`;
+  };
 
   doc.querySelectorAll("a[href]").forEach((a) => {
     const href = a.getAttribute("href") ?? "";
-    // 纯页内锚点保持原页跳转，不新开窗口。
-    if (href.startsWith("#")) return;
     if (isRelative(href)) {
-      a.setAttribute("href", joinUrl(linkBase, href));
+      a.setAttribute("href", resolve(href, linkBase));
     }
-    a.setAttribute("target", "_blank");
-    a.setAttribute("rel", "noopener noreferrer nofollow");
   });
 
   doc.querySelectorAll("img[src]").forEach((img) => {
     const src = img.getAttribute("src") ?? "";
-    if (isRelative(src)) img.setAttribute("src", joinUrl(assetBase, src));
+    if (isRelative(src)) img.setAttribute("src", resolve(src, assetBase));
   });
 
-  doc.querySelectorAll("source[srcset]").forEach((s) => {
+  doc.querySelectorAll("img[srcset], source[srcset]").forEach((s) => {
     const srcset = s.getAttribute("srcset") ?? "";
     const fixed = srcset
       .split(",")
       .map((part) => {
         const [url, ...rest] = part.trim().split(/\s+/);
         if (!url || !isRelative(url)) return part.trim();
-        return [joinUrl(assetBase, url), ...rest].join(" ");
+        return [resolve(url, assetBase), ...rest].join(" ");
       })
       .join(", ");
     s.setAttribute("srcset", fixed);
@@ -174,6 +189,30 @@ function parseGithubRepo(
   const repo = segs[1]?.replace(/\.git$/, "");
   if (!owner || !repo) return null;
   return { host: "https://github.com", owner, repo };
+}
+
+/** Only same-repository Markdown links are handled by the detail route. */
+export function repositoryDocumentLink(href: string, repoUrl: string): (RepositoryDocument & { anchor: string }) | null {
+  const repo = parseGithubRepo(repoUrl);
+  if (!repo) return null;
+  try {
+    const url = new URL(href);
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    const parts = url.pathname.slice(1).split("/").map(decodeURIComponent);
+    const [owner, name] = parts.splice(0, 2);
+    if (owner?.toLowerCase() !== repo.owner.toLowerCase() || name?.toLowerCase() !== repo.repo.toLowerCase()) return null;
+    if (url.hostname === "github.com" || url.hostname === "www.github.com") {
+      if (!["blob", "raw"].includes(parts.shift() ?? "")) return null;
+    } else if (url.hostname !== "raw.githubusercontent.com") {
+      return null;
+    }
+    const [reference, ...path] = parts;
+    if (parts.some((part) => !part || part === "." || part === ".." || part.includes("/") || part.includes("\\"))) return null;
+    if (!reference || !/\.(md|markdown)$/i.test(path[path.length - 1] ?? "")) return null;
+    return { path: path.join("/"), reference, anchor: decodeURIComponent(url.hash.slice(1)) };
+  } catch {
+    return null;
+  }
 }
 
 /** 判断是否为相对路径（含锚点与协议相对写法）。 */

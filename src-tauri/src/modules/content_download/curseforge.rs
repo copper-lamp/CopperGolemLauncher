@@ -206,6 +206,10 @@ struct File {
     #[serde(default)]
     file_length: Option<i64>,
     #[serde(default)]
+    file_date: Option<String>,
+    #[serde(default)]
+    download_count: Option<u64>,
+    #[serde(default)]
     hashes: Vec<FileHash>,
     #[serde(default)]
     game_versions: Vec<String>,
@@ -767,6 +771,7 @@ fn file_to_model(f: &File) -> ContentFile {
         filename: f.file_name.clone(),
         download_url: f.download_url.clone().unwrap_or_default(),
         size: f.file_length.unwrap_or(0).max(0) as u64,
+        download_count: f.download_count,
         sha256,
         game_versions,
         dependencies: f
@@ -782,7 +787,7 @@ fn file_to_model(f: &File) -> ContentFile {
             .collect(),
         release_type: release_type_name(f.release_type).to_string(),
         variant: None,
-        published_at_hint: String::new(),
+        published_at_hint: f.file_date.clone().unwrap_or_default(),
     }
 }
 
@@ -985,6 +990,8 @@ mod tests {
                 download_url: Some("http://d".into()),
                 release_type: 1,
                 file_length: Some(1024),
+                file_date: None,
+                download_count: None,
                 hashes: vec![],
                 game_versions: vec!["1.21".into(), "1.20".into()],
                 dependencies: vec![],
@@ -1072,6 +1079,8 @@ mod tests {
             download_url: Some("http://d".into()),
             release_type: 3,
             file_length: Some(2048),
+            file_date: Some("2026-12-28T08:00:00Z".into()),
+            download_count: Some(321),
             hashes: vec![
                 FileHash {
                     value: Some("md5".into()),
@@ -1097,6 +1106,9 @@ mod tests {
         };
         let model = file_to_model(&f);
         assert_eq!(model.id, "cf-f:55");
+        assert_eq!(model.size, 2048);
+        assert_eq!(model.download_count, Some(321));
+        assert_eq!(model.published_at_hint, "2026-12-28T08:00:00Z");
         assert_eq!(model.sha256, None);
         assert_eq!(model.release_type, "alpha");
         assert_eq!(model.game_versions.len(), 1);
@@ -1113,6 +1125,8 @@ mod tests {
             download_url: None,
             release_type: 1,
             file_length: None,
+            file_date: None,
+            download_count: None,
             hashes: vec![],
             game_versions: vec![],
             dependencies: vec![],

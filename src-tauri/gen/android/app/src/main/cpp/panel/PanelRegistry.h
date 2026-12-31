@@ -208,6 +208,8 @@ public:
     /** Applies a toggle and returns the state the registry ended up with. */
     bool SetModuleEnabled(const std::string &moduleId, bool enabled);
     void SetConfig(const std::string &moduleId, const std::string &key, const std::string &value);
+    /** The bulk module snapshot omits callbacks; check the live registration before saving HUD positions. */
+    [[nodiscard]] bool CanSaveHudPosition(const std::string &moduleId) const;
     /** Value lookup with the documented fallback chain. */
     [[nodiscard]] std::string ValueOf(const ModuleEntry &module, const std::string &key) const;
     [[nodiscard]] bool HasConfig(const ModuleEntry &module) const;

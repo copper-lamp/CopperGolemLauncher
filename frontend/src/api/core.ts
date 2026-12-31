@@ -83,7 +83,9 @@ const LONG_RUNNING_COMMANDS: Record<string, number> = {
   // 内容下载：远端清单 / 详情 / 文档 / 环境探测（均带网络往返）。
   content_download_list: 120_000,
   content_download_detail: 120_000,
+  content_download_file_stats: 120_000,
   content_download_readme: 120_000,
+  content_download_repository_document: 40_000,
   content_download_game_versions: 120_000,
   content_download_download: 120_000,
   content_download_lip_env: 300_000,

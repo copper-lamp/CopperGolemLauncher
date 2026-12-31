@@ -387,6 +387,19 @@ bool Registry::SetModuleEnabled(const std::string &moduleId, bool enabled) {
     return applied;
 }
 
+bool Registry::CanSaveHudPosition(const std::string &moduleId) const {
+    // SetRegisteredModuleConfig is void and silently ignores missing callbacks.
+    // Position keys need not appear in the public settings schema.
+    pl::runtime::RegisteredModule module;
+    const int count = pl::runtime::GetRegisteredModuleCount();
+    for (int index = 0; index < count; ++index) {
+        if (pl::runtime::GetRegisteredModuleInfo(index, module) && module.module_id == moduleId) {
+            return static_cast<bool>(module.on_config_changed);
+        }
+    }
+    return false;
+}
+
 void Registry::SetConfig(const std::string &moduleId, const std::string &key, const std::string &value) {
     pl::runtime::SetRegisteredModuleConfig(moduleId.c_str(), key.c_str(), value.c_str());
     if (ModuleEntry *entry = FindModule(moduleId)) {

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -255,10 +256,22 @@ class CopperGamePrepareActivity : Activity(), CopperGameRuntimePreparer.Progress
                 trace?.milestone("原生库加载完成")
                 onProgress(92, "加载原生模组")
                 val nativeModsEnabled = intent.getBooleanExtra(CopperGameInstance.EXTRA_NATIVE_MODS, true)
-                game.loadEnabledNativeModules(applicationContext, this, nativeModsEnabled) { version ->
+                val accepted = game.loadEnabledNativeModules(applicationContext, this, nativeModsEnabled) { version ->
                     CopperPreloaderRules.prepare(applicationContext, version) { onLog(it) }
                 }
                 trace?.milestone("原生模组加载完成")
+                try {
+                    val instanceRoot = game.root.canonicalFile
+                    val mojang = File(CopperGameLayout.gameFilesDir(instanceRoot), "games/com.mojang")
+                    val modules = accepted.map { File(instanceRoot, "mods/${it.name}") }
+                    CopperBundledModPacks.sync(mojang, modules) {
+                        Log.i("CopperNativeMods", it)
+                        onLog(it)
+                    }
+                } catch (error: java.io.IOException) {
+                    Log.w("CopperNativeMods", "无法解析实例资源包路径", error)
+                    onLog("无法解析实例资源包路径: ${error.message}")
+                }
 
                 onProgress(100, "正在进入游戏")
                 mainHandler.post { enterGame(gameIntent, CopperGameSession.Prepared(game, manager)) }

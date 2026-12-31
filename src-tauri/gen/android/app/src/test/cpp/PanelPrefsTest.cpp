@@ -23,9 +23,17 @@ int main(int argc, char **argv) {
     auto prefs = store.Load();
     assert(prefs.width == 68 && prefs.showFloatingEntry);
     prefs.width = 77;
+    prefs.buttonPositions["mod:button"] = {157.5f, 392.25f};
     prefs.showFloatingEntry = false;
     store.Store(prefs);
-    store.FlushNow();
+    assert(store.FlushNow());
+    // A subsequent explicit save must replace the prior file, not only update RAM.
+    prefs.buttonPositions["mod:button"] = {18.5f, 87.25f};
+    store.Store(prefs);
+    assert(store.FlushNow());
+    store.Stop();
+    store.Start(current, legacy, "");
+    assert((store.Load().buttonPositions.at("mod:button") == Vec2{18.5f, 87.25f}));
     store.Stop();
     store.Start(second, legacy, "");
     assert(store.Load().width == 68);
@@ -44,5 +52,21 @@ int main(int argc, char **argv) {
     store.Stop();
     store.Start(current, legacy, "reset-b");
     assert(store.Load().width == PanelPrefs{}.width);
-    store.FlushNow();
+    assert(store.FlushNow());
+    store.Stop();
+
+    // Force an open failure without depending on the current account’s permissions.
+    const auto blocked = root / "missing";
+    prefs.buttonPositions["mod:button"] = {18.5f, 87.25f};
+    store.Start((blocked / "prefs.json").string(), "", "");
+    store.Store(prefs);
+    assert(!store.FlushNow());
+    assert(!store.FlushNow());
+    fs::create_directories(blocked);
+    store.Store(prefs);
+    assert(store.FlushNow());
+    store.Stop();
+    store.Start((blocked / "prefs.json").string(), "", "");
+    assert((store.Load().buttonPositions.at("mod:button") == Vec2{18.5f, 87.25f}));
+    store.Stop();
 }

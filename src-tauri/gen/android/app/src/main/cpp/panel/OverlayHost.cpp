@@ -5,9 +5,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <dlfcn.h>
 
 #include "pl/Input.hpp"
-#include "pl/legacy/Gloss.h"
+#include "pl/memory/Hook.hpp"
 #include "pl/runtime/GameHooks.h"
 #include "pl/runtime/InputBridge.h"
 #include "pl/runtime/JavaRuntime.h"
@@ -23,9 +24,11 @@ namespace {
 using SwapBuffersFn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 using SwapBuffersWithDamageFn = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint *, EGLint);
 
-SwapBuffersFn g_swapBuffers = nullptr;
-SwapBuffersWithDamageFn g_swapBuffersWithDamage = nullptr;
-SwapBuffersWithDamageFn g_swapBuffersWithDamageExt = nullptr;
+// Preloader updates these slots when another detour joins or leaves the chain.
+// Keep them alive for the whole game process, including Activity recreation.
+pl::memory::FuncPtr g_swapBuffers = nullptr;
+pl::memory::FuncPtr g_swapBuffersWithDamage = nullptr;
+pl::memory::FuncPtr g_swapBuffersWithDamageExt = nullptr;
 thread_local bool g_insideSwap = false;
 
 struct SwapScope {
@@ -38,21 +41,26 @@ std::int64_t NowNanos() {
         .count();
 }
 
-template <typename Fn> void *FunctionPointerAddress(Fn function) {
-    union {
-        Fn function;
-        void *address;
-    } cast;
-    cast.function = function;
-    return cast.address;
+void *ResolveEglSymbol(void *egl, const char *name) {
+    if (auto *symbol = dlsym(RTLD_DEFAULT, name)) return symbol;
+    return egl == nullptr ? nullptr : dlsym(egl, name);
+}
+
+template <typename Fn> bool InstallPresentHook(void *target, Fn detour, pl::memory::FuncPtr &next) {
+    if (next != nullptr) return true;
+    return target != nullptr &&
+           pl::memory::hook(target, reinterpret_cast<pl::memory::FuncPtr>(detour), &next,
+                            pl::memory::HookPriority::Low) == 0 &&
+           next != nullptr;
 }
 
 EGLBoolean HookSwapBuffers(EGLDisplay display, EGLSurface surface) {
-    if (g_swapBuffers == nullptr) return EGL_FALSE;
-    if (g_insideSwap) return g_swapBuffers(display, surface);
+    const auto next = reinterpret_cast<SwapBuffersFn>(g_swapBuffers);
+    if (next == nullptr) return EGL_FALSE;
+    if (g_insideSwap) return next(display, surface);
     SwapScope scope;
     OverlayHost::Instance().OnPresent(display, surface);
-    return g_swapBuffers(display, surface);
+    return next(display, surface);
 }
 
 EGLBoolean SwapWithDamage(SwapBuffersWithDamageFn original, EGLDisplay display, EGLSurface surface, EGLint *rects,
@@ -68,11 +76,11 @@ EGLBoolean SwapWithDamage(SwapBuffersWithDamageFn original, EGLDisplay display, 
 }
 
 EGLBoolean HookSwapBuffersWithDamage(EGLDisplay display, EGLSurface surface, EGLint *rects, EGLint count) {
-    return SwapWithDamage(g_swapBuffersWithDamage, display, surface, rects, count);
+    return SwapWithDamage(reinterpret_cast<SwapBuffersWithDamageFn>(g_swapBuffersWithDamage), display, surface, rects, count);
 }
 
 EGLBoolean HookSwapBuffersWithDamageExt(EGLDisplay display, EGLSurface surface, EGLint *rects, EGLint count) {
-    return SwapWithDamage(g_swapBuffersWithDamageExt, display, surface, rects, count);
+    return SwapWithDamage(reinterpret_cast<SwapBuffersWithDamageFn>(g_swapBuffersWithDamageExt), display, surface, rects, count);
 }
 
 } // namespace
@@ -316,35 +324,24 @@ bool OverlayHost::DispatchTextToMods(const std::string &text) { return pl::runti
 bool OverlayHost::DispatchMouseToMods(int button, bool down) { return pl::runtime::DispatchMouse(button, down); }
 
 bool OverlayHost::InstallHooks() {
-    GlossInit(true);
+    // Resolve the same public EGL targets as native mods and register with the
+    // same Preloader chain. A direct Gloss hook would patch a prologue that a
+    // mod like Playback may already own, instead of chaining our detour.
+    void *egl = dlopen("libEGL.so", RTLD_NOW | RTLD_NOLOAD);
+    auto *swap = ResolveEglSymbol(egl, "eglSwapBuffers");
+    auto *khr = ResolveEglSymbol(egl, "eglSwapBuffersWithDamageKHR");
+    auto *ext = ResolveEglSymbol(egl, "eglSwapBuffersWithDamageEXT");
+    if (egl != nullptr) dlclose(egl);
 
-    void *original = nullptr;
-    void *hook =
-        GlossHookByName("libEGL.so", "eglSwapBuffers", FunctionPointerAddress(&HookSwapBuffers), &original, nullptr);
-    if (hook == nullptr || original == nullptr) {
-        return false;
-    }
-    g_swapBuffers = reinterpret_cast<SwapBuffersFn>(original);
-
-    void *originalDamage = nullptr;
-    void *hookDamage = GlossHookByName("libEGL.so", "eglSwapBuffersWithDamageKHR",
-                                       FunctionPointerAddress(&HookSwapBuffersWithDamage), &originalDamage, nullptr);
-    if (hookDamage != nullptr && originalDamage != nullptr) {
-        g_swapBuffersWithDamage = reinterpret_cast<SwapBuffersWithDamageFn>(originalDamage);
+    const bool hooked = InstallPresentHook(swap, &HookSwapBuffers, g_swapBuffers);
+    if (hooked && khr != swap && InstallPresentHook(khr, &HookSwapBuffersWithDamage, g_swapBuffersWithDamage)) {
         log::Info("eglSwapBuffersWithDamageKHR hook installed");
     }
-    const auto ext = eglGetProcAddress("eglSwapBuffersWithDamageEXT");
-    const auto khr = eglGetProcAddress("eglSwapBuffersWithDamageKHR");
-    if (ext != nullptr && ext != khr) {
-        void *originalExt = nullptr;
-        void *hookExt = GlossHookByName("libEGL.so", "eglSwapBuffersWithDamageEXT",
-                                        FunctionPointerAddress(&HookSwapBuffersWithDamageExt), &originalExt, nullptr);
-        if (hookExt != nullptr && originalExt != nullptr) {
-            g_swapBuffersWithDamageExt = reinterpret_cast<SwapBuffersWithDamageFn>(originalExt);
-            log::Info("eglSwapBuffersWithDamageEXT hook installed");
-        }
+    if (hooked && ext != swap && ext != khr &&
+        InstallPresentHook(ext, &HookSwapBuffersWithDamageExt, g_swapBuffersWithDamageExt)) {
+        log::Info("eglSwapBuffersWithDamageEXT hook installed");
     }
-    return true;
+    return hooked;
 }
 
 void OverlayHost::ForgetGl() {

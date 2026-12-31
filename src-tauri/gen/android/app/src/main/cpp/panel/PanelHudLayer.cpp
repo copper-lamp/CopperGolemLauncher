@@ -9,6 +9,7 @@
 #include <fstream>
 
 #include "PanelJni.h"
+#include "PanelLayout.h"
 #include "PanelLog.h"
 #include "pl/runtime/GameHooks.h"
 #include "pl/runtime/InputBridge.h"
@@ -313,20 +314,6 @@ bool HudLayer::FloatingVisible(bool editorMode) const {
     return true;
 }
 
-Rect HudLayer::FloatingRect(const Metrics &metrics) const {
-    const float size = metrics.Dp(static_cast<float>(mPrefs.buttonSize));
-    Vec2 position = mFloating.position;
-    if (position.x < 0.0f || position.y < 0.0f) {
-        position = mPrefs.floatingPosition;
-    }
-    if (position.x < 0.0f || position.y < 0.0f) {
-        position = Vec2{50.0f, 150.0f};
-    }
-    position.x = Clamp(position.x, 0.0f, std::max(0.0f, static_cast<float>(metrics.width) - size));
-    position.y = Clamp(position.y, 0.0f, std::max(0.0f, static_cast<float>(metrics.height) - size));
-    return Rect{position.x, position.y, size, size};
-}
-
 ExternalButtonState &HudLayer::StateFor(const ButtonEntry &entry) {
     ExternalButtonState &state = mButtons[entry.id];
     state.label = entry.label.empty() ? UpperFirst(entry.displayName) : entry.label;
@@ -465,37 +452,10 @@ void HudLayer::ClickButton(const ButtonEntry &entry, ExternalButtonState &state)
     SendKey(entry, false);
 }
 
-bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, bool hudVisible) {
+bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, bool hudVisible, bool &positionChanged) {
+    positionChanged = false;
     bool openMenu = false;
     const Pointer &pointer = mUi.PointerState();
-
-    // ---- floating menu button
-    if (!panelOpen && FloatingVisible(editorMode)) {
-        const Rect rect = FloatingRect(metrics);
-        (void)mUi.Claim(rect, kFloatingId);
-        if (mUi.Owns(kFloatingId)) {
-            if (!pointer.cancelled && pointer.dragging && !mFloating.dragging) {
-                mFloating.dragging = true;
-                mFloating.dragOffset = Vec2{rect.x - pointer.downPosition.x, rect.y - pointer.downPosition.y};
-            }
-            if (mFloating.dragging && !pointer.cancelled) {
-                mFloating.position = Vec2{
-                    Clamp(pointer.position.x + mFloating.dragOffset.x, 0.0f,
-                          std::max(0.0f, static_cast<float>(metrics.width) - rect.w)),
-                    Clamp(pointer.position.y + mFloating.dragOffset.y, 0.0f,
-                          std::max(0.0f, static_cast<float>(metrics.height) - rect.h))};
-            }
-            if (pointer.released) {
-                if (mFloating.dragging) mPrefs.floatingPosition = mFloating.position;
-                else if (!pointer.longPressed && rect.Contains(pointer.position)) openMenu = true;
-            } else if (pointer.cancelled) {
-                mFloating.position = mPrefs.floatingPosition;
-            }
-            if (!pointer.down) mFloating.dragging = false;
-        }
-        mFloating.press.Configure(springs::kPress);
-        mFloating.press.Step(mUi.Owns(kFloatingId) && pointer.down ? 1.0f : 0.0f, 1.0f / 60.0f);
-    }
 
     // ---- external mod buttons
     const auto &buttons = mRegistry.Buttons();
@@ -553,7 +513,7 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
             if (!pointer.down) {
                 state.dragging = false;
                 if (pointer.cancelled || !pointer.released || !owns) state.positionResolved = false;
-                else mPrefs.buttonPositions[entry.id] = state.position;
+                else positionChanged |= SetCompatPosition(entry.id, state.position);
             }
         } else {
             switch (entry.behavior) {
@@ -585,6 +545,66 @@ bool HudLayer::Update(const Metrics &metrics, bool panelOpen, bool editorMode, b
 
         state.press.Configure(springs::kPress);
         state.press.Step(owns && pointer.down ? 1.0f : 0.0f, 1.0f / 60.0f);
+    }
+
+    // Both painting and hit-testing consume the same resolved launcher rectangle.
+    const bool showEntry = !panelOpen && FloatingVisible(editorMode);
+    if (!showEntry) {
+        mFloating.resolved = {};
+        mFloating.dragging = false;
+        return false;
+    }
+    mModOverlayRects.clear();
+    AppendRegions(metrics, mModOverlayRects);
+    if (hudVisible) {
+        // Registered HUD images can provide their own icons without a registered button.
+        const float w = static_cast<float>(metrics.width), h = static_cast<float>(metrics.height);
+        for (const auto &command : mRegistry.Commands()) {
+            if (command.type == pl::modmenu::DrawCommandType::Image && !command.imageId.empty()) {
+                mModOverlayRects.push_back({ResolveHudCoordinate(command.x, w, w * 0.5f),
+                                            ResolveHudCoordinate(command.y, h, h * 0.5f), command.w, command.h});
+            }
+        }
+    }
+    const float size = metrics.Dp(static_cast<float>(mPrefs.buttonSize));
+    const auto resolve = [&](Vec2 anchor) {
+        if (anchor.x < 0.0f || anchor.y < 0.0f) anchor = {50.0f, 150.0f};
+        const Rect preferred{Clamp(anchor.x, 0.0f, std::max(0.0f, metrics.width - size)),
+                             Clamp(anchor.y, 0.0f, std::max(0.0f, metrics.height - size)), size, size};
+        return VisibleFloatingEntry(preferred, mModOverlayRects);
+    };
+    mFloating.resolved = resolve(mFloating.dragging ? mFloating.position : mPrefs.floatingPosition);
+
+    // ---- floating menu button
+    if (mFloating.dragging || !mFloating.resolved.Empty()) {
+        const Rect rect = FloatingRect();
+        if (!rect.Empty()) (void)mUi.Claim(rect, kFloatingId);
+        if (mUi.Owns(kFloatingId)) {
+            if (!pointer.cancelled && pointer.dragging && !mFloating.dragging) {
+                mFloating.dragging = true;
+                mFloating.dragOffset = Vec2{rect.x - pointer.downPosition.x, rect.y - pointer.downPosition.y};
+            }
+            if (mFloating.dragging && !pointer.cancelled) {
+                mFloating.position = Vec2{
+                    Clamp(pointer.position.x + mFloating.dragOffset.x, 0.0f, std::max(0.0f, metrics.width - size)),
+                    Clamp(pointer.position.y + mFloating.dragOffset.y, 0.0f, std::max(0.0f, metrics.height - size))};
+                mFloating.resolved = resolve(mFloating.position);
+            }
+            if (pointer.released && !pointer.cancelled) {
+                if (mFloating.dragging) {
+                    if (!mFloating.resolved.Empty()) mPrefs.floatingPosition = mFloating.position;
+                }
+                else if (!pointer.longPressed && rect.Contains(pointer.position)) openMenu = true;
+            } else if (pointer.cancelled) {
+                mFloating.position = mPrefs.floatingPosition;
+            }
+            if (!pointer.down) {
+                mFloating.dragging = false;
+                mFloating.resolved = resolve(mPrefs.floatingPosition);
+            }
+        }
+        mFloating.press.Configure(springs::kPress);
+        mFloating.press.Step(mUi.Owns(kFloatingId) && pointer.down ? 1.0f : 0.0f, 1.0f / 60.0f);
     }
 
     return openMenu;
@@ -757,17 +777,21 @@ void HudLayer::DrawExternalButtons(const Metrics &metrics) {
         const Color ink = Color::FromArgb(state.active ? activeText : text).ScaledAlpha(state.opacity);
 
         Shadow shadow;
-        shadow.color = Color{0.0f, 0.0f, 0.0f, 0.30f * state.opacity};
+        // A mod may supply its own Bedrock keycap artwork on a transparent surface.
+        // Do not paint a dark silhouette behind the transparent parts of the image.
+        shadow.color = Color{0.0f, 0.0f, 0.0f, 0.16f * background.a};
         shadow.blur = metrics.Dp(8.0f);
         shadow.offsetY = metrics.Dp(2.0f);
         mUi.FillShadowed(draw, corner, background, shadow);
-        mUi.StrokeRounded(draw, corner, borderColor, metrics.Dp(2.0f));
+        const float edge = std::min(metrics.Dp(1.0f), std::min(draw.w, draw.h) * 0.05f);
+        if (background.Visible() || entry.borderColor != 0) mUi.StrokeRounded(draw, corner, borderColor, edge);
 
         GLuint texture = state.active && state.activeIconTexture != 0 ? state.activeIconTexture : state.iconTexture;
         const bool drawIcon = texture != 0;
         if (drawIcon) {
-            const float iconSize = std::min(draw.w, draw.h) * 0.62f;
-            const Rect iconRect{draw.CenterX() - iconSize * 0.5f, draw.CenterY() - iconSize * 0.5f, iconSize, iconSize};
+            const float iconArea = draw.h * (entry.hideLabelWhenIconPresent ? 1.0f : 0.62f);
+            const float iconSize = std::min(draw.w * 0.62f, std::min(draw.h * 0.62f, iconArea * 0.90f));
+            const Rect iconRect{draw.CenterX() - iconSize * 0.5f, draw.y + (iconArea - iconSize) * 0.5f, iconSize, iconSize};
             mUi.GetRenderer().DrawImage(texture, iconRect, Color{1.0f, 1.0f, 1.0f, state.opacity});
         }
         if (!drawIcon || !entry.hideLabelWhenIconPresent) {
@@ -783,7 +807,8 @@ void HudLayer::DrawExternalButtons(const Metrics &metrics) {
 }
 
 void HudLayer::DrawFloatingButton(const Metrics &metrics) {
-    const Rect rect = FloatingRect(metrics);
+    const Rect rect = FloatingRect();
+    if (rect.Empty()) return;
     const float press = std::clamp(mFloating.press.Value(), 0.0f, 1.0f);
     const Rect draw = ScaledAroundCenter(rect, 1.0f - 0.08f * press);
     const float opacity = static_cast<float>(mPrefs.floatingOpacity) / 100.0f;

@@ -4,6 +4,15 @@
 using namespace copper::panel;
 
 int main() {
+    const Rect screen{0, 0, 320, 180};
+    const Rect entry{50, 100, 40, 40};
+    assert(VisibleFloatingEntry(entry, {entry}).Empty());
+    assert(VisibleFloatingEntry(entry, {{80, 95, 48, 48}}).Empty());
+    assert(VisibleFloatingEntry(entry, {screen}).Empty());
+    assert(!VisibleFloatingEntry(entry, {{90, 100, 40, 40}, {70, 110, 0, 0}}).Empty());
+    const Rect restored = VisibleFloatingEntry(entry, {});
+    assert(restored.x == entry.x && restored.y == entry.y && restored.w == entry.w && restored.h == entry.h);
+
     ConfigGrid wide{{10, 20, 608, 200}, 8, 4, true};
     const auto left = wide.Place(40, 0, false);
     const auto right = wide.Place(60, 0, false);

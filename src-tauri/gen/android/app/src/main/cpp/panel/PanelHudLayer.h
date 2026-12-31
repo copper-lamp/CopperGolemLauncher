@@ -87,14 +87,14 @@ public:
     HudLayer(Ui &ui, Registry &registry, ImageStore &images, PanelPrefs &prefs);
 
     /** Handles floating button / external button input. Returns true when a menu open was requested. */
-    bool Update(const Metrics &metrics, bool panelOpen, bool editorMode, bool hudVisible);
+    bool Update(const Metrics &metrics, bool panelOpen, bool editorMode, bool hudVisible, bool &positionChanged);
 
     void DrawCommands(const Metrics &metrics, std::vector<CommandBounds> *bounds);
     void DrawExternalButtons(const Metrics &metrics);
     void DrawFloatingButton(const Metrics &metrics);
 
     [[nodiscard]] bool FloatingVisible(bool editorMode) const;
-    [[nodiscard]] Rect FloatingRect(const Metrics &metrics) const;
+    [[nodiscard]] Rect FloatingRect() const { return mFloating.resolved; }
     [[nodiscard]] Notifications &GetNotifications() { return mNotifications; }
     [[nodiscard]] const Notifications &GetNotifications() const { return mNotifications; }
     [[nodiscard]] FontProvider &GetFonts() { return mFonts; }
@@ -116,6 +116,7 @@ public:
 
 private:
     struct FloatingState {
+        Rect resolved;
         Vec2 position{-1.0f, -1.0f};
         bool dragging = false;
         Vec2 dragOffset;
@@ -139,6 +140,7 @@ private:
     std::unordered_map<std::string, ExternalButtonState> mButtons;
     std::unordered_map<std::string, bool> mModuleVisibility;
     FloatingState mFloating;
+    std::vector<Rect> mModOverlayRects;
     Notifications mNotifications;
     FontProvider mFonts;
     std::vector<CommandBounds> mScratchBounds;

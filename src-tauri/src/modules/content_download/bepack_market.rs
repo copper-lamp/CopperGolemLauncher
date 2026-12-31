@@ -384,6 +384,7 @@ pub async fn detail(kernel: &KernelContext, id: &str) -> Result<ContentDetail, K
             filename: version.package.name.clone(),
             download_url: version.package.url.clone(),
             size: version.package.size,
+            download_count: None,
             sha256: Some(version.package.sha256.clone()).filter(|value| !value.is_empty()),
             game_versions: std::iter::once(version.game_version.clone()).filter(|value| !value.is_empty()).collect(),
             dependencies: Vec::new(),

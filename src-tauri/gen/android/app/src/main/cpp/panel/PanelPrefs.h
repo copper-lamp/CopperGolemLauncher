@@ -83,8 +83,8 @@ public:
     [[nodiscard]] PanelPrefs Load() const;
     void Store(const PanelPrefs &prefs);
 
-    /** Blocks until a pending write has been flushed; used before process exit. */
-    void FlushNow();
+    /** Explicit save waits for the pending replacement, bypassing the debounce. */
+    bool FlushNow();
 
 private:
     void WorkerLoop();
@@ -98,6 +98,7 @@ private:
     bool mDirty = false;
     bool mFlushing = false;
     bool mWriting = false;
+    bool mLastWriteOk = true;
     unsigned long long mGeneration = 0;
     std::thread mThread;
 };

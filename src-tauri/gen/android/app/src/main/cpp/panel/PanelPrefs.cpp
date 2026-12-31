@@ -239,6 +239,7 @@ void PrefsStore::Start(const std::string &path, const std::string &legacyPath, c
         return;
     }
     mPath = path;
+    mLastWriteOk = true;
     mResetId = resetId;
     mPrefs = PanelPrefs{};
     const auto read = [](std::ifstream &stream, PanelPrefs &prefs) {
@@ -293,15 +294,14 @@ void PrefsStore::Store(const PanelPrefs &prefs) {
     mWake.notify_all();
 }
 
-void PrefsStore::FlushNow() {
+bool PrefsStore::FlushNow() {
     std::unique_lock<std::mutex> lock(mMutex);
-    if (!mRunning || (!mDirty && !mWriting)) {
-        return;
-    }
+    if (!mRunning) return false;
+    if (!mDirty && !mWriting) return mLastWriteOk;
     mFlushing = true;
-    ++mGeneration;
     mWake.notify_all();
     mWake.wait(lock, [this] { return !mFlushing || !mRunning; });
+    return mRunning && mLastWriteOk;
 }
 
 void PrefsStore::WorkerLoop() {
@@ -318,7 +318,7 @@ void PrefsStore::WorkerLoop() {
             // Debounce: keep postponing while the panel keeps mutating the document.
             auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
             unsigned long long seen = mGeneration;
-            for (;;) {
+            while (!mFlushing) {
                 if (mWake.wait_until(lock, deadline) == std::cv_status::timeout) {
                     break;
                 }
@@ -340,6 +340,7 @@ void PrefsStore::WorkerLoop() {
             mWriting = true;
         }
 
+        bool replaced = false;
         if (!path.empty()) {
             const std::string temporary = path + ".tmp";
             std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
@@ -348,7 +349,8 @@ void PrefsStore::WorkerLoop() {
                 stream.close();
                 std::error_code error;
                 if (stream) std::filesystem::rename(temporary, path, error);
-                if (!stream || error) {
+                replaced = stream && !error;
+                if (!replaced) {
                     log::Warn("preferences replace failed: %s", path.c_str());
                     std::remove(temporary.c_str());
                 }
@@ -360,6 +362,7 @@ void PrefsStore::WorkerLoop() {
         {
             std::lock_guard<std::mutex> lock(mMutex);
             mWriting = false;
+            mLastWriteOk = replaced;
             if (mGeneration != generation) {
                 mDirty = true;
             }

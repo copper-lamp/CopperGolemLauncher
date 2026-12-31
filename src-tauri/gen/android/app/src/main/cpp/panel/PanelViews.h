@@ -43,6 +43,7 @@ inline constexpr const char *kResetAll = "全部居中";
 inline constexpr const char *kConfirm = "确定";
 inline constexpr const char *kToggleFailed = "模块拒绝了这次切换，已恢复原状态";
 inline constexpr const char *kHudSaved = "HUD 布局已保存";
+inline constexpr const char *kHudSaveFailed = "部分位置未保存，请重试";
 inline constexpr const char *kHudReset = "HUD 元素已全部居中";
 inline constexpr const char *kHudCanceled = "已放弃本次 HUD 调整";
 inline constexpr const char *kKeybindCapture = "按下任意键";
@@ -154,6 +155,8 @@ struct HudEditorViewState {
     bool initialized = false;
     bool dirty = false;
     std::string draggingKey;
+    // Visual selection survives pointer release; draggingKey remains gesture ownership.
+    std::string selectedKey;
     Vec2 dragStartPointer;
     Vec2 dragStartItem;
     bool guideVertical = false;

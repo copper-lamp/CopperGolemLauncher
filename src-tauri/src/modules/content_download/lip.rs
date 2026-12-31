@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::services::{lip_engine::Environment, metadata_cache};
+use crate::services::{
+    lip_engine::{range::VersionRange, Environment}, loader_catalog::LoaderCatalog, metadata_cache,
+};
 use crate::state::KernelContext;
 
 use super::model::{
@@ -17,6 +19,8 @@ use super::model::{
 const INDEX_URL: &str = "https://levimc.org/api/v5/mods/index.json";
 /// 索引缓存 TTL（秒）。
 const INDEX_TTL_SECS: u64 = 3600;
+const MINECRAFT: &str = "github.com/LiteLDev/minecraft";
+const LEVILAMINA: &str = "github.com/LiteLDev/LeviLamina";
 
 #[path = "lip_logo.rs"]
 mod logo;
@@ -301,8 +305,7 @@ pub async fn list(
     })
 }
 
-/// 详情：identifier → 版本文件 + 依赖。
-pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<ContentDetail, KernelError> {
+async fn detail_catalog(kernel: &KernelContext, identifier: &str) -> Result<(String, Value), KernelError> {
     let base = identifier.split('#').next().unwrap_or(identifier);
     let key = if base.split('/').count() == 2 { format!("github.com/{base}") } else { base.to_owned() };
     if crate::services::loader_catalog::is_levilamina_identifier(&key) {
@@ -312,13 +315,58 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
     let cache_key = detail_cache_key(&key);
     let expected = key.clone();
     let raw = crate::services::metadata_cache::load_background(
-        &_kernel.paths().cache_dir(), &cache_key, INDEX_TTL_SECS,
+        kernel.paths().cache_dir(), &cache_key, INDEX_TTL_SECS,
         move || fetch_json(url, move |raw| validate_detail(raw, &expected)),
     ).await?;
     validate_detail(&raw, &key)?;
+    Ok((key, raw))
+}
+
+/// 详情：identifier → 版本文件 + 依赖。
+pub(super) async fn detail(kernel: &KernelContext, identifier: &str) -> Result<ContentDetail, KernelError> {
+    let (key, raw) = detail_catalog(kernel, identifier).await?;
     let pkg = package_row(&raw).ok_or_else(|| KernelError::InvalidArgument(format!("无效的 LIP 包：{key}")))?;
     let mut item = package_to_item(&pkg);
-    let platform = crate::services::lip_engine::Environment::current().platform;
+    let environment = Environment::current();
+    let loader_catalog = if environment.platform.starts_with("win-")
+        && raw["versions"].as_array().into_iter().flatten().any(|release| {
+            release_entries(release).any(|entry| {
+                matches_environment(entry, &environment) && dependency(entry, LEVILAMINA).is_some()
+            })
+        })
+    {
+        LoaderCatalog::load_for_market(kernel.paths().cache_dir(), kernel.github_proxy().clone()).await
+    } else {
+        None
+    };
+    let files = desktop_files(&raw, &key, &environment, loader_catalog.as_ref());
+    if let Some(file) = files.first() { item.latest_version = file.version.clone(); }
+    let game_versions = game_branches(files.iter().flat_map(|file| {
+        file.game_versions.iter().filter_map(|game| game_components(game))
+    }));
+
+    Ok(ContentDetail {
+        item,
+        project_url: infer_project_url(&pkg.identifier),
+        repo_url: infer_project_url(&pkg.identifier),
+        authors: (!pkg.author.is_empty()).then_some(pkg.author).into_iter().collect(),
+        files,
+        game_versions,
+        pack: None,
+    })
+}
+
+pub(super) async fn file_stats(kernel: &KernelContext, identifier: &str) -> Result<Vec<super::model::ContentFileStats>, KernelError> {
+    let (key, raw) = detail_catalog(kernel, identifier).await?;
+    let environment = Environment::current();
+    let mut files = desktop_files(&raw, &key, &environment, None);
+    enrich_github_files(kernel, &raw, &key, &environment, &mut files).await;
+    Ok(files.into_iter().filter_map(super::model::ContentFileStats::from_file).collect())
+}
+
+fn desktop_files(
+    raw: &Value, key: &str, environment: &Environment, catalog: Option<&LoaderCatalog>,
+) -> Vec<ContentFile> {
     let mut files: Vec<ContentFile> = Vec::new();
     for release in raw["versions"].as_array().into_iter().flatten() {
         let vers = text(release, "version");
@@ -326,7 +374,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
         let Some(variants) = release.get("variants").and_then(Value::as_object) else { continue; };
         for (variant, entries) in variants {
             let Some(entry) = entries.as_array().into_iter().flatten()
-                .find(|entry| text(entry, "side") == "client" && text(entry, "platform") == platform) else { continue; };
+                .find(|entry| matches_environment(entry, environment)) else { continue; };
             let deps = entry.get("deps").and_then(Value::as_object).into_iter().flatten()
                 .filter_map(|(id, range)| Some((id.as_str(), range.as_str()?)));
             let dependencies: Vec<ContentDependency> = deps
@@ -337,7 +385,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
                     kind: "required".into(),
                 })
                 .collect();
-            let game_versions = strings(release.pointer("/games/client")).map(str::to_owned).collect();
+            let game_versions = variant_game_versions(release, entry, environment, catalog);
             files.push(ContentFile {
                 id: format!("lip-f:{key}:{}:{vers}", variant),
                 version: vers.into(),
@@ -345,6 +393,7 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
                 // lip 无直链，交由安装流程处理。
                 download_url: String::new(),
                 size: 0,
+                download_count: None,
                 sha256: None,
                 game_versions,
                 dependencies,
@@ -357,29 +406,167 @@ pub async fn detail(_kernel: &KernelContext, identifier: &str) -> Result<Content
     }
     // Keep variants distinct: the file id and install reference carry their variant.
     files.sort_by(|a, b| semver::Version::parse(&b.version).ok().cmp(&semver::Version::parse(&a.version).ok()).then_with(|| a.variant.cmp(&b.variant)));
-    if let Some(file) = files.first() { item.latest_version = file.version.clone(); }
-    let mut game_versions: Vec<String> = files.iter().flat_map(|file| file.game_versions.iter().cloned()).collect();
-    game_versions.sort_by(|a, b| {
-        let parts = |value: &str| value.split('.').map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-        parts(b).cmp(&parts(a)).then_with(|| b.cmp(a))
-    });
-    game_versions.dedup();
+    files
+}
 
-    Ok(ContentDetail {
-        item,
-        project_url: infer_project_url(&pkg.identifier),
-        repo_url: infer_project_url(&pkg.identifier),
-        authors: {
-            let mut a = Vec::new();
-            if !pkg.author.is_empty() {
-                a.push(pkg.author.clone());
+fn release_entries(release: &Value) -> impl Iterator<Item = &Value> {
+    release.get("variants").and_then(Value::as_object).into_iter()
+        .flat_map(|variants| variants.values()).filter_map(Value::as_array).flatten()
+}
+
+fn github_manifest_url(release: &Value, repo: &str) -> Option<String> {
+    use super::github_file_metadata::{github_url, repository};
+    let release_page = github_url(text(release, "releaseUrl"))?;
+    let page: Vec<_> = release_page.path_segments()?.collect();
+    let [owner, name, "releases", "tag", tag] = page.as_slice() else { return None };
+    if repository(owner, name)?.as_str() != repo || tag.is_empty() { return None; }
+    let manifest = github_url(text(release, "manifestUrl"))?;
+    let parts: Vec<_> = manifest.path_segments()?.collect();
+    let [owner, name, "blob", reference, file] = parts.as_slice() else { return None };
+    if repository(owner, name)?.as_str() != repo || reference != tag || !matches!(*file, "lip.toml" | "tooth.json") {
+        return None;
+    }
+    Some(format!("https://raw.githubusercontent.com/{repo}/{tag}/{file}"))
+}
+
+fn single_variant_asset(
+    manifest: &crate::services::lip_engine::manifest::PackageFile,
+    variant: &str,
+    environment: &Environment,
+    directory_entry: &Value,
+    legacy: bool,
+) -> Option<String> {
+    use crate::services::lip_engine::manifest::Asset;
+    let deps = directory_entry.get("deps").and_then(Value::as_object);
+    let mut entries = manifest.variants.iter().filter(|(name, _)| {
+        name.as_str() == variant || (legacy && (name.strip_prefix("client_") == Some(variant)
+            || (variant.is_empty() && name.as_str() == "client")))
+    }).flat_map(|(_, entries)| entries).filter(|entry| {
+        entry.side == environment.side && entry.platform == environment.platform
+            && (!legacy || deps.map_or(entry.deps.is_empty(), |deps| deps.len() == entry.deps.len()
+                && deps.iter().all(|(id, range)| range.as_str().is_some_and(|range|
+                    entry.deps.get(id).is_some_and(|expected| expected == range)))))
+    });
+    let entry = entries.next()?;
+    if entries.next().is_some() { return None; }
+    let [Asset::Zip { urls, .. } | Asset::Mcmod { urls }] = entry.assets.as_slice() else { return None };
+    // One archive may have mirrors. Only a unique GitHub source is attributable.
+    let mut github = urls.iter().filter(|url| super::github_file_metadata::github_url(url).is_some());
+    let source = github.next()?;
+    github.all(|other| other == source).then(|| source.clone())
+}
+
+async fn enrich_github_files(
+    kernel: &KernelContext, raw: &Value, key: &str, environment: &Environment, files: &mut [ContentFile],
+) {
+    use futures_util::{stream, StreamExt};
+    use super::{github_file_metadata as github, ll_android};
+    let Some((owner, name)) = key.strip_prefix("github.com/").and_then(|path| path.split_once('/')) else { return };
+    let Some(repo) = github::repository(owner, name) else { return };
+    let urls: HashMap<_, _> = raw["versions"].as_array().into_iter().flatten()
+        .filter_map(|release| Some((text(release, "version"), (release, github_manifest_url(release, &repo)?)))).collect();
+    if urls.is_empty() { return; }
+    // The UI fetches stats separately; resolve each displayed release once.
+    let mut versions = Vec::new();
+    for file in files.iter() {
+        if let Some((_, url)) = urls.get(file.version.as_str()) {
+            if !versions.iter().any(|(version, _)| version == &file.version) {
+                versions.push((file.version.clone(), url.clone()));
             }
-            a
-        },
-        files,
-        game_versions,
-        pack: None,
-    })
+        }
+    }
+    if versions.is_empty() { return; }
+    let cache_root = kernel.paths().cache_dir().to_owned();
+    let mut manifests = HashMap::new();
+    let manifest_fetch = async {
+        let mut requests = stream::iter(versions.into_iter().map(|(version, url)| {
+            let cache_root = &cache_root;
+            async move {
+                let cache_key = format!("content/github/lip-display-manifest/v2/{}/{}/{url}", environment.side, environment.platform);
+                let manifest = metadata_cache::load(cache_root, &cache_key, metadata_cache::GAME_REFRESH, || async {
+                    let text = ll_android::fetch_manifest_text(kernel, &url).await?;
+                    let manifest = ll_android::parse_manifest_text(&text, environment)?;
+                    if !manifest.id.eq_ignore_ascii_case(key) || manifest.version != version {
+                        return Err(KernelError::Module("lip_display_manifest_identity_mismatch".into()));
+                    }
+                    Ok(manifest)
+                }).await.ok();
+                (version, manifest)
+            }
+        })).buffer_unordered(4);
+        while let Some((version, manifest)) = requests.next().await {
+            if let Some(manifest) = manifest { manifests.insert(version, manifest); }
+        }
+    };
+    manifest_fetch.await;
+    let sources: Vec<_> = files.iter().map(|file| {
+        let variant = file.variant.as_deref()?;
+        let (release, url) = urls.get(file.version.as_str())?;
+        let mut entries = release["variants"][variant].as_array()?.iter()
+            .filter(|entry| matches_environment(entry, environment));
+        let entry = entries.next()?;
+        if entries.next().is_some() { return None; }
+        single_variant_asset(manifests.get(&file.version)?, variant, environment, entry, url.ends_with("/tooth.json"))
+    }).collect();
+    github::enrich_from_urls(kernel, files, &sources).await;
+}
+
+fn game_branches(games: impl Iterator<Item = Vec<u64>>) -> Vec<String> {
+    let mut branches: Vec<_> = games.map(|game| [game[0], game[1], game[2]]).collect();
+    branches.sort_unstable_by(|a, b| b.cmp(a));
+    branches.dedup();
+    branches.into_iter().map(|[major, minor, patch]| format!("{major}.{minor}.{patch}")).collect()
+}
+
+fn variant_game_versions(
+    release: &Value, entry: &Value, environment: &Environment, catalog: Option<&LoaderCatalog>,
+) -> Vec<String> {
+    let by_side = |field: &str| release.get(field).and_then(|value| value.get(&environment.side));
+    let games: Vec<_> = strings(by_side("games")).filter_map(game_components).collect();
+    let builds: Vec<_> = strings(by_side("builds")).filter_map(game_components)
+        .filter(|game| game.len() == 4).collect();
+    let minecraft = dependency(entry, MINECRAFT);
+    let loader = dependency(entry, LEVILAMINA);
+
+    let candidates = if let Some(loader) = loader {
+        let Some((catalog, range)) = catalog.zip(loader.as_str()) else { return Vec::new() };
+        let published = games.iter().chain(&builds);
+        catalog.games_for_loader_range(range).iter().filter_map(|game| game_components(game))
+            // A build in the release union can narrow the product version, but must never
+            // be used on its own to attribute a version to this variant.
+            .filter(|game| {
+                if builds.iter().any(|build| build[..3] == game[..3]) {
+                    builds.contains(game)
+                } else {
+                    published.clone().any(|value| value == game || (value.len() == 3 && value[..] == game[..3]))
+                        || (games.is_empty() && builds.is_empty())
+                }
+            }).collect()
+    } else if let Some(minecraft) = minecraft {
+        // An exact, variant-level Minecraft dependency is evidence even if absent from the union.
+        match minecraft.as_str().and_then(game_components) {
+            Some(exact) => vec![exact],
+            None => games.into_iter().chain(builds).collect(),
+        }
+    } else {
+        // The release union is attributable only if no other target for this side contributes to it.
+        if release_entries(release).any(|other| !std::ptr::eq(other, entry) && text(other, "side") == environment.side) {
+            return Vec::new();
+        }
+        games.into_iter().chain(builds).collect()
+    };
+
+    if let Some(minecraft) = minecraft {
+        let Some(range) = minecraft.as_str() else { return Vec::new() };
+        if let Some(exact) = game_components(range).filter(|game| game.len() == 4) {
+            return game_branches(candidates.into_iter().filter(|game| game == &exact));
+        }
+        let Ok(range) = VersionRange::parse(range) else { return Vec::new() };
+        return game_branches(candidates.into_iter().filter(|game| {
+            range.matches(&semver::Version::new(game[0], game[1], game[2]))
+        }));
+    }
+    game_branches(candidates.into_iter())
 }
 
 // ---------------------------------------------------------------- 已安装桌面包查更
@@ -601,10 +788,7 @@ fn game_components(value: &str) -> Option<Vec<u64>> {
 fn release_compatibility(
     release: &Value, entry: &Value, game: &str, environment: &Environment, loader: Option<&semver::Version>,
 ) -> Compatibility {
-    use crate::services::lip_engine::range::VersionRange;
     use Compatibility::*;
-    const MINECRAFT: &str = "github.com/LiteLDev/minecraft";
-    const LEVILAMINA: &str = "github.com/LiteLDev/LeviLamina";
     let Some(game) = game_components(game) else { return Unknown };
     let windows = environment.platform.starts_with("win-");
     let loader_dep = dependency(entry, LEVILAMINA);
@@ -880,6 +1064,41 @@ async fn probe_github_readme(
     None
 }
 
+/// Fetch a Markdown file from the selected project repository.
+pub(super) async fn fetch_github_document(
+    repo_url: &str, reference: &str, path: &str,
+    proxy: &crate::services::github_proxy::GithubProxyService,
+) -> Result<String, KernelError> {
+    let url = github_document_url(repo_url, reference, path)
+        .ok_or_else(|| KernelError::InvalidArgument("invalid_repository_document".into()))?;
+    tokio::time::timeout(README_TOTAL_BUDGET, async {
+        for candidate in proxy.candidates_for(url.as_str()) {
+            match fetch_text(&candidate).await {
+                Fetched::Hit(text) => return Ok(text),
+                Fetched::Missing => break,
+                Fetched::Unreachable => continue,
+            }
+        }
+        Err(KernelError::Module("readme_unavailable".into()))
+    }).await.map_err(|_| KernelError::Module("readme_unavailable".into()))?
+}
+
+fn github_document_url(repo_url: &str, reference: &str, path: &str) -> Option<reqwest::Url> {
+    let (owner, repo) = parse_github_repo(repo_url)?;
+    super::github_file_metadata::repository(&owner, &repo)?;
+    let safe_segment = |part: &str| !matches!(part, "" | "." | "..")
+        && !part.contains(['\\', '/']) && !part.chars().any(char::is_control);
+    let markdown = path.rsplit_once('.').is_some_and(|(_, ext)|
+        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+    if !safe_segment(reference) || reference.len() > 255 || path.len() > 2048
+        || !markdown || !path.split('/').all(safe_segment) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(README_DIRECT_HOST).ok()?;
+    url.path_segments_mut().ok()?.extend([owner.as_str(), repo.as_str(), reference]).extend(path.split('/'));
+    Some(url)
+}
+
 /// 单次文本请求的结论。
 #[derive(Debug, PartialEq)]
 enum Fetched {
@@ -893,10 +1112,21 @@ enum Fetched {
 
 /// 取远程文本并区分「文件不存在」与「线路不可用」。
 async fn fetch_text(url: &str) -> Fetched {
-    let Ok(resp) = super::http::client().get(url).timeout(README_REQUEST_TIMEOUT).send().await else {
+    const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
+    let Ok(mut resp) = super::http::client().get(url).timeout(README_REQUEST_TIMEOUT).send().await else {
         return Fetched::Unreachable;
     };
-    classify_text_response(resp.status(), resp.text().await.ok())
+    let status = resp.status();
+    if !status.is_success() { return classify_text_response(status, None); }
+    let mut body = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= MAX_DOCUMENT_BYTES - body.len() => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            _ => return Fetched::Unreachable,
+        }
+    }
+    classify_text_response(status, String::from_utf8(body).ok())
 }
 
 fn classify_text_response(status: reqwest::StatusCode, body: Option<String>) -> Fetched {
@@ -942,7 +1172,7 @@ fn package_to_item(p: &Package) -> ContentItem {
     }
 }
 
-fn infer_project_url(identifier: &str) -> Option<String> {
+pub(super) fn infer_project_url(identifier: &str) -> Option<String> {
     let id = identifier.trim();
     if id.is_empty() {
         return None;
@@ -963,6 +1193,109 @@ fn infer_project_url(identifier: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_document_urls_stay_in_the_selected_github_repo() {
+        let repo = "https://github.com/wo55555/Playback";
+        let url = github_document_url(repo, "HEAD", "docs/getting-started.zh-CN.md").unwrap();
+        assert_eq!(url.as_str(), "https://raw.githubusercontent.com/wo55555/Playback/HEAD/docs/getting-started.zh-CN.md");
+        let encoded = github_document_url(repo, "v1.0", "docs/Release #1.md").unwrap();
+        assert_eq!(encoded.path(), "/wo55555/Playback/v1.0/docs/Release%20%231.md");
+        for path in ["../README.md", "/README.md", "docs//README.md", "docs/guide.html", "docs\\guide.md"] {
+            assert!(github_document_url(repo, "HEAD", path).is_none(), "{path}");
+        }
+        assert!(github_document_url(repo, "../main", "README.md").is_none());
+        assert!(github_document_url("https://example.org/wo55555/Playback", "HEAD", "README.md").is_none());
+    }
+
+    #[test]
+    fn legacy_playback_display_labels_resolve_only_the_matching_asset() {
+        let env = Environment::new("client", "win-x64");
+        let make_entry = |label: &str, range: &str, asset: &str| serde_json::json!({
+            "label": label, "platform": "win-x64",
+            "dependencies": {"github.com/LiteLDev/LeviLamina#client": range},
+            "assets": [{"type": "zip", "urls": [asset]}]
+        });
+        let old_url = "https://github.com/wo55555/Playback/releases/download/v0.5.0/Playback-mc26.50-windows-x64.zip";
+        let directory_entry = serde_json::json!({"deps": {"github.com/LiteLDev/LeviLamina#client": "26.51.*"}});
+        let parse = |variants| {
+            let raw = serde_json::json!({
+                "format_version": 3, "tooth": "github.com/wo55555/Playback",
+                "version": "0.5.0", "variants": variants
+            });
+            super::super::ll_android::parse_manifest_text(&raw.to_string(), &env).unwrap()
+        };
+        let manifest = parse(vec![make_entry("client_mc26_50", "26.51.*", old_url),
+            make_entry("client_mc26_60", "26.60.*", "https://github.com/wo55555/Playback/releases/download/v0.5.0/other.zip")]);
+        assert_eq!(single_variant_asset(&manifest, "mc26_50", &env, &directory_entry, true).as_deref(), Some(old_url));
+        assert!(single_variant_asset(&manifest, "mc26_60", &env, &directory_entry, true).is_none());
+        assert!(single_variant_asset(&manifest, "mc26_50", &env, &directory_entry, false).is_none());
+        let single = parse(vec![make_entry("client", "26.51.*", old_url)]);
+        assert_eq!(single_variant_asset(&single, "", &env, &directory_entry, true).as_deref(), Some(old_url));
+        let ambiguous = parse(vec![make_entry("mc26_50", "26.51.*", old_url), make_entry("client_mc26_50", "26.51.*", old_url)]);
+        assert!(single_variant_asset(&ambiguous, "mc26_50", &env, &directory_entry, true).is_none());
+    }
+
+    #[test]
+    fn desktop_playback_variants_do_not_inherit_the_release_union() {
+        let detail = serde_json::json!({"versions":[{
+            "version":"0.5.1",
+            "games":{"client":["1.26.60","1.26.51","1.26.40","1.26.20","1.26.10"]},
+            "builds":{"client":["1.26.60.05","1.26.51.01","1.26.40.05","1.26.20.04","1.26.10.04"]},
+            "variants":{
+                "client_mc26_10":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina#client":"26.10.*"}}],
+                "client_mc26_20":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina#client":"26.20.*"}}],
+                "client_mc26_40":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina#client":">=26.40.5 <26.41.0"}}],
+                "client_mc26_50":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina#client":"26.51.*"}}],
+                "client_mc26_60":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina":">=26.60.12 <26.61.0"}}],
+                "":[{"side":"client","platform":"android-arm64","deps":{"github.com/LiteLDev/minecraft":"1.26.60"}}]
+            }
+        }]});
+        let catalog = LoaderCatalog::from_map_for_test(&[
+            ("1.26.10.04", &["26.10.14"]), ("1.26.20.04", &["26.20.7"]),
+            ("1.26.40.05", &["26.40.5"]), ("1.26.51.01", &["26.51.9"]),
+            ("1.26.60.05", &["26.60.11", "26.60.12"]),
+        ]);
+        let env = Environment::new("client", "win-x64");
+        let files = desktop_files(&detail, "github.com/wo55555/Playback", &env, Some(&catalog));
+        assert_eq!(files.len(), 5);
+        for (file, (variant, game)) in files.iter().zip([
+            ("client_mc26_10", "1.26.10"), ("client_mc26_20", "1.26.20"),
+            ("client_mc26_40", "1.26.40"), ("client_mc26_50", "1.26.51"),
+            ("client_mc26_60", "1.26.60"),
+        ]) {
+            assert_eq!(file.variant.as_deref(), Some(variant));
+            assert_eq!(file.game_versions, [game]);
+        }
+        assert!(desktop_files(&detail, "github.com/wo55555/Playback", &env, None)
+            .iter().all(|file| file.game_versions.is_empty()));
+    }
+
+    #[test]
+    fn desktop_grouping_requires_variant_evidence_and_respects_builds() {
+        let env = Environment::new("client", "win-x64");
+        let catalog = LoaderCatalog::from_map_for_test(&[
+            ("1.26.60.05", &["26.60.11"]), ("1.26.60.06", &["26.60.12"]),
+        ]);
+        let mut release = serde_json::json!({
+            "games": {"client":["1.26.60"]}, "builds":{"client":["1.26.60.05"]},
+            "variants":{
+                "loader":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/LeviLamina":">=26.60.12"}}],
+                "exact":[{"side":"client","platform":"win-x64","deps":{"github.com/LiteLDev/minecraft":"1.26.51.01"}}],
+                "":[{"side":"client","platform":"win-x64"}]
+            }
+        });
+        let groups = |release: &Value, variant: &str| {
+            variant_game_versions(release, &release["variants"][variant][0], &env, Some(&catalog))
+        };
+        assert!(groups(&release, "loader").is_empty());
+        assert_eq!(groups(&release, "exact"), ["1.26.51"]);
+        assert!(groups(&release, "").is_empty());
+        release["builds"]["client"][0] = serde_json::json!("1.26.60.06");
+        assert_eq!(groups(&release, "loader"), ["1.26.60"]);
+        release["variants"] = serde_json::json!({"":[{"side":"client","platform":"win-x64"}]});
+        assert_eq!(groups(&release, ""), ["1.26.60"]);
+    }
 
    #[test]
     fn installed_candidates_check_exact_variant_environment_channel_and_version() {

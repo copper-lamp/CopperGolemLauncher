@@ -37,6 +37,7 @@ pub const LEVILAMINA_CLIENT_PACKAGE_REF: &str = "github.com/LiteLDev/LeviLamina#
 /// 这里不再维护第二套固定镜像表，避免设置里的代理开关被绕过。
 const VERSION_DB_URL: &str =
     "https://raw.githubusercontent.com/LiteLDev/levilamina-client-version-db/refs/heads/main/v2/version-db.json";
+const VERSION_DB_CACHE_KEY: &str = "levilamina-client-version-db/v2/windows/und/all";
 
 /// 一个可选加载器版本（前端下拉项）。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -62,11 +63,28 @@ impl LoaderCatalog {
     ) -> Result<Self, KernelError> {
         crate::services::metadata_cache::load(
             cache_root,
-            "levilamina-client-version-db/v2/windows/und/all",
+            VERSION_DB_CACHE_KEY,
             crate::services::metadata_cache::GAME_REFRESH,
             || fetch(github_proxy),
         )
         .await
+    }
+
+    /// The marketplace can render unknown compatibility if a cold lookup is slow.
+    /// Warm lookups return the cached catalog while the shared cache refreshes it.
+    pub(crate) async fn load_for_market(
+        cache_root: &std::path::Path,
+        github_proxy: std::sync::Arc<GithubProxyService>,
+    ) -> Option<Self> {
+        let cache_root = cache_root.to_owned();
+        let lookup = tokio::spawn(async move {
+            crate::services::metadata_cache::load_background(
+                &cache_root, VERSION_DB_CACHE_KEY, crate::services::metadata_cache::GAME_REFRESH,
+                move || async move { fetch(&github_proxy).await },
+            ).await
+        });
+        // Dropping the handle after a timeout leaves the shared fetch running to warm the cache.
+        tokio::time::timeout(Duration::from_secs(4), lookup).await.ok()?.ok()?.ok()
     }
 
     /// 该游戏版本是否至少有一个可用加载器（列表页徽标据此显示）。
@@ -88,10 +106,14 @@ impl LoaderCatalog {
 
     /// Reverse the authoritative game → loader map using LIP dependency ranges.
     /// Unknown syntax never produces a compatibility claim.
-    pub(crate) fn games_for_loader_ranges(&self, ranges: &[&str]) -> Vec<String> {
+    pub(crate) fn games_for_loader_range(&self, range: &str) -> Vec<String> {
+        let Ok(range) = crate::services::lip_engine::range::VersionRange::parse(range) else {
+            return Vec::new();
+        };
         let mut games: Vec<String> = self.versions.iter()
             .filter(|(_, loaders)| loaders.iter().any(|loader| {
-                ranges.iter().any(|range| loader_range_matches(loader, range))
+                semver::Version::parse(loader.trim().trim_start_matches('v'))
+                    .is_ok_and(|version| range.matches(&version))
             }))
             .map(|(game, _)| game.clone()).collect();
         games.sort_by(|a, b| parse_segments(b).cmp(&parse_segments(a)).then_with(|| b.cmp(a)));
@@ -157,39 +179,6 @@ impl LoaderCatalog {
                 .collect(),
         }
     }
-}
-
-/// LIP uses whitespace-separated comparators (AND), plus exact/wildcard versions.
-/// Parse each comparator independently so a bare version remains exact, not Cargo's caret.
-fn loader_range_matches(loader: &str, expression: &str) -> bool {
-    let Ok(version) = semver::Version::parse(loader.trim().trim_start_matches('v')) else { return false; };
-    let tokens: Vec<&str> = expression.split_whitespace().collect();
-    if tokens.is_empty() { return false; }
-    let mut index = 0;
-    while index < tokens.len() {
-        let token = tokens[index];
-        let joined;
-        let comparator = if matches!(token, ">=" | "<=" | ">" | "<" | "=" | "^" | "~") {
-            index += 1;
-            let Some(value) = tokens.get(index) else { return false; };
-            joined = format!("{token}{value}");
-            joined.as_str()
-        } else { token };
-        let comparator = comparator.trim_end_matches(',');
-        if matches!(comparator, "*" | "x" | "X") {
-            if !version.pre.is_empty() { return false; }
-            index += 1;
-            continue;
-        }
-        // semver defaults a bare comparator to caret; LIP bare versions are exact.
-        let normalized = if comparator.starts_with(|c: char| c.is_ascii_digit() || c == 'v') {
-            format!("={}", comparator.trim_start_matches('v'))
-        } else { comparator.to_owned() };
-        let Ok(requirement) = semver::Comparator::parse(&normalized) else { return false; };
-        if !requirement.matches(&version) { return false; }
-        index += 1;
-    }
-    true
 }
 
 // ---------------------------------------------------------------- 拉取与解析

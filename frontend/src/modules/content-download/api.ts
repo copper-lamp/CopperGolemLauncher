@@ -108,13 +108,15 @@ export interface ContentFile {
   filename: string;
   downloadUrl: string;
   size: number;
+  /** 单文件下载量；缺省表示来源未提供。 */
+  downloadCount?: number;
   sha256?: string | null;
   gameVersions: string[];
   dependencies: ContentDependency[];
   releaseType: string;
   /** LIP 包的 variant（如 `client` / `server`）。仅 LIP 来源存在。 */
   variant?: string | null;
-  /** 该版本发布时间（ISO8601）。仅 `lla` 来源有，供详情按时间排序。 */
+  /** 该文件或发布的时间（ISO 8601）。 */
   publishedAtHint?: string;
 }
 
@@ -190,6 +192,50 @@ export function contentDownloadDetail(id: string): Promise<ContentDetail> {
   return call<ContentDetail>("content_download_detail", { id });
 }
 
+export interface ContentFileStats {
+  id: string;
+  size: number;
+  downloadCount: number | null;
+  publishedAtHint: string;
+}
+
+const fileStatsCache = new Map<string, { expiresAt: number; fileIds: Set<string>; stats: Map<string, ContentFileStats> }>();
+const pendingFileStats = new Map<string, Promise<Map<string, ContentFileStats>>>();
+const FILE_STATS_CACHE_LIMIT = 32;
+
+export function cachedContentFileStats(id: string, files: ContentFile[]): Map<string, ContentFileStats> | undefined {
+  const entry = fileStatsCache.get(id);
+  if (!entry || entry.expiresAt <= Date.now() || files.some((file) => !entry.fileIds.has(file.id))) return undefined;
+  fileStatsCache.delete(id);
+  fileStatsCache.set(id, entry);
+  return entry.stats;
+}
+
+export function contentDownloadFileStats(id: string, files: ContentFile[]): Promise<Map<string, ContentFileStats>> {
+  const pending = pendingFileStats.get(id);
+  if (pending) return pending;
+  const request = call<ContentFileStats[]>("content_download_file_stats", { id }).then((rows) => {
+    const stats = new Map(rows.map((row) => [row.id, row]));
+    const complete = files.every((file) => {
+      const row = stats.get(file.id);
+      return (row?.downloadCount ?? file.downloadCount) != null && (row?.size || file.size) > 0;
+    });
+    fileStatsCache.delete(id);
+    fileStatsCache.set(id, {
+      expiresAt: Date.now() + (complete ? 300_000 : 30_000),
+      fileIds: new Set(files.map((file) => file.id)),
+      stats,
+    });
+    while (fileStatsCache.size > FILE_STATS_CACHE_LIMIT) {
+      const oldest = fileStatsCache.keys().next().value;
+      if (oldest !== undefined) fileStatsCache.delete(oldest);
+    }
+    return stats;
+  }).finally(() => pendingFileStats.delete(id));
+  pendingFileStats.set(id, request);
+  return request;
+}
+
 /** 拉取项目 readme 原文（CF 为 HTML、lip 为 Markdown），无则返回 null。
  *
  * `locale` 传入当前界面语言，lip 据此优先匹配 `README.<locale>.md`。
@@ -199,6 +245,10 @@ export function contentDownloadReadme(
   locale?: string,
 ): Promise<string | null> {
   return call<string | null>("content_download_readme", { id, locale });
+}
+
+export function contentDownloadRepositoryDocument(id: string, reference: string, path: string): Promise<string> {
+  return call<string>("content_download_repository_document", { id, reference, path });
 }
 
 /** 可选游戏版本列表（供「版本过滤」下拉；来源为 CurseForge）。
@@ -456,4 +506,3 @@ export function bepackInstance(instance: string): Promise<InstancePackSummary | 
 export function bepackCheckUpdate(instance: string): Promise<PackUpdateInfo> {
   return call<PackUpdateInfo>("bepack_check_update", { instance });
 }
-

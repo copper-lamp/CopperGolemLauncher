@@ -85,6 +85,7 @@ pub struct ContentDownloadRecord {
 mod bepack_market;
 pub(crate) mod pack_source;
 pub mod curseforge;
+mod github_file_metadata;
 pub mod http;
 pub mod install_target;
 pub mod lip;
@@ -348,9 +349,9 @@ impl ContentDownloadModule {
         }
         let mut detail: ContentDetail = if id.starts_with("lip:") {
             // v5 包详情有自己的缓存，不能被旧版市场详情掩盖。
-            Self::detail_uncached(kernel, id).await?
+            lip::detail(kernel, id.trim_start_matches("lip:")).await?
         } else {
-            let kind = if id.starts_with("cf:") { "detail-project-class-v1" }
+            let kind = if id.starts_with("cf:") { "detail-project-class-v2" }
                 else if ll_android::parse_mod_id(id).is_some() { "detail-android-variants-v1" } else { "detail" };
             let key = metadata_key(kernel, kind, id);
             crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::detail_uncached(kernel,id)).await?
@@ -361,6 +362,19 @@ impl ContentDownloadModule {
         proxy_icons(kernel, std::slice::from_mut(&mut detail.item));
         Ok(detail)
     }
+    /// Display-only statistics. Never called by install/download flows.
+    pub(crate) async fn file_stats(kernel: &KernelContext, id: &str) -> Result<Vec<model::ContentFileStats>, KernelError> {
+        if let Some(ident) = id.strip_prefix("lip:").filter(|_| !android_ll_source()) {
+            return lip::file_stats(kernel, ident).await;
+        }
+        if !id.starts_with("bedrockmod:") && ll_android::parse_mod_id(id).is_none() {
+            return Ok(Vec::new());
+        }
+        let mut files = Self::detail(kernel, id).await?.files;
+        github_file_metadata::enrich_direct_files(kernel, &mut files).await;
+        Ok(files.into_iter().filter_map(model::ContentFileStats::from_file).collect())
+    }
+
     async fn detail_uncached(kernel:&KernelContext,id:&str)->Result<ContentDetail,KernelError>{
         if let Some(cf_id) = id.strip_prefix("cf:") {
             let mod_id: i64 = cf_id
@@ -396,6 +410,31 @@ impl ContentDownloadModule {
         let key=metadata_key(kernel,"readme",&serde_json::json!([id,locale]).to_string());
         crate::services::metadata_cache::load(kernel.paths().cache_dir(),&key,crate::services::metadata_cache::CONTENT_REFRESH,||Self::readme_uncached(kernel,id,locale)).await
     }
+    pub(crate) async fn repository_document(
+        kernel: &KernelContext, id: &str, reference: &str, path: &str,
+    ) -> Result<String, KernelError> {
+        if android_ll_source() && !android_id_allowed(id) {
+            return Err(KernelError::InvalidArgument("invalid_repository_document".into()));
+        }
+        let repo_url = if let Some(ident) = id.strip_prefix("lip:") {
+            let key = ident.split('#').next().unwrap_or(ident);
+            if is_levilamina_identifier(key) {
+                return Err(KernelError::InvalidArgument(LEVILAMINA_MANAGED_ERROR.into()));
+            }
+            lip::infer_project_url(key)
+        } else if id.starts_with("bedrockmod:") || ll_android::parse_mod_id(id).is_some() {
+            let detail = Self::detail(kernel, id).await?;
+            detail.repo_url.or(detail.project_url)
+        } else {
+            None
+        }.ok_or_else(|| KernelError::InvalidArgument("invalid_repository_document".into()))?;
+        let key = metadata_key(kernel, "repository-document", &serde_json::json!([repo_url, reference, path]).to_string());
+        crate::services::metadata_cache::load(
+            kernel.paths().cache_dir(), &key, crate::services::metadata_cache::CONTENT_REFRESH,
+            || lip::fetch_github_document(&repo_url, reference, path, kernel.github_proxy()),
+        ).await
+    }
+
     async fn readme_uncached(kernel:&KernelContext,id:&str,locale:&str)->Result<Option<String>,KernelError>{
         if let Some(cf_id) = id.strip_prefix("cf:") {
             let mod_id: i64 = cf_id

@@ -9,8 +9,9 @@
 // 文件卡片整卡可点击：CF 直接投递下载、lip 走安装确认弹窗；点击后由点击坐标发出圆点，
 // 沿抛物线飞向左侧「下载中心」图标，到达时触发水波纹提示。
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
+import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import CoContentIcon from "../../components/ui/CoContentIcon.vue";
 import CoVersionCube from "../../components/ui/CoVersionCube.vue";
 import { contentAuthorAvatar } from "./contentIcon";
@@ -20,7 +21,9 @@ import {
   Layers,
   Sun,
   Puzzle,
-  PackageCheck,
+  CalendarClock,
+  Download,
+  HardDrive,
   LoaderCircle,
   AlertTriangle,
   Link2,
@@ -56,14 +59,18 @@ import type { PackDialogContext } from "../game-download/pack-dialog";
 import MarketplaceDrawer from "./MarketplaceDrawer.vue";
 import FavoriteButton from "./FavoriteButton.vue";
 import { currentPlatform, usePlatform } from "../../composables/usePlatform";
-import { renderReadme, type ReadmeFormat } from "./readme";
+import { renderReadme, repositoryDocumentLink, type ReadmeFormat } from "./readme";
 import TranslationAction from "../../components/TranslationAction.vue";
 import CoSkeleton from "../../components/ui/CoSkeleton.vue";
 import { useTranslation } from "../../composables/useTranslation";
 import { translationDocument } from "../../services/translation";
 import {
+  cachedContentFileStats,
+  contentDownloadFileStats,
   contentDownloadDetail,
+  type ContentFileStats,
   contentDownloadReadme,
+  contentDownloadRepositoryDocument,
   contentDownloadDownload,
   contentDownloadPlan,
   contentDownloadArkeStatus,
@@ -90,6 +97,13 @@ const settings = useSettings();
 
 const detail = ref<ContentDetail | null>(null);
 const readmeHtml = ref<string | null>(null);
+const linkedHtml = ref<string | null>(null);
+const linkedLoading = ref(false);
+const linkedError = ref(false);
+const documentPath = computed(() => typeof route.query.doc === "string" ? route.query.doc : "");
+const documentReference = computed(() => typeof route.query.ref === "string" ? route.query.ref : "HEAD");
+const documentTitle = computed(() => documentPath.value.split("/").pop() ?? "");
+const activeReadmeHtml = computed(() => documentPath.value ? linkedHtml.value : readmeHtml.value);
 /** 只表示文档（readme 等）是否还在加载，不参与详情与版本列表的显示。 */
 const readmeLoading = ref(false);
 interface DetailDocument { key: string; label: string; html: string }
@@ -160,7 +174,7 @@ onBeforeRouteLeave(() => { tocOpen.value = false; });
 const translation = useTranslation();
 const { busy: translationBusy, translated: showTranslation, error: translationError } = translation;
 const translatedReadme = ref<string | null>(null);
-const displayedReadme = computed(() => showTranslation.value ? translatedReadme.value ?? readmeHtml.value : readmeHtml.value);
+const displayedReadme = computed(() => showTranslation.value ? translatedReadme.value ?? activeReadmeHtml.value : activeReadmeHtml.value);
 // Commit the header and document from the same operation snapshot, never global slots.
 const translatedHeader = ref<{ name: string; description: string } | null>(null);
 const displayedName = computed(() => showTranslation.value ? translatedHeader.value?.name ?? detail.value?.item.name ?? "" : detail.value?.item.name ?? "");
@@ -178,11 +192,11 @@ async function toggleTranslation() {
   const currentDetail = detail.value;
   if (!currentDetail) return;
   const seq = ++translationSeq;
-  const sourceHtml = readmeHtml.value;
+  const sourceHtml = activeReadmeHtml.value;
   const document = translationDocument(sourceHtml ?? "");
   const fields = { name: 0, description: 1, document: 2 } as const;
   const source = [currentDetail.item.name, currentDetail.item.description ?? "", ...document.texts];
-  const isCurrent = () => seq === translationSeq && detail.value === currentDetail && readmeHtml.value === sourceHtml;
+  const isCurrent = () => seq === translationSeq && detail.value === currentDetail && activeReadmeHtml.value === sourceHtml;
   const publish = (values: string[]) => {
     if (!isCurrent()) return;
     if (values.length !== source.length) throw new Error("translation.invalid_response");
@@ -196,20 +210,12 @@ async function toggleTranslation() {
   };
   await translation.run(source, publish);
 }
-watch(displayedReadme, () => void buildToc());
-watch(activeDetailTab, async () => {
-  await nextTick();
-  docRef.value = documentPanelRef.value?.querySelector<HTMLElement>(".cd-doc") ?? null;
-  await buildToc();
-});
 const loading = ref(true);
 const error = ref<string | null>(null);
 const lipEnv = ref<LipEnv | null>(null);
 
 /** 页面骨架实例：正文的滚动容器在 CoPage 上（目录高亮以它为参照）。 */
 const pageRef = ref<InstanceType<typeof CoPage> | null>(null);
-/** 正文 HTML 的宿主：目录 id 写在渲染后的标题元素上。 */
-const docRef = ref<HTMLElement | null>(null);
 /** 扁平化后的目录（带层级用于缩进）。 */
 const tocFlat = ref<Array<{ id: string; text: string; level: number }>>([]);
 
@@ -226,7 +232,7 @@ const railItems = computed(() => [
   ...(activeDetailTab.value === "versions" ? [
     { id: "cd-sec-versions", label: t(KB + ".sectionVersions"), depth: 0 },
     ...versionTree.value.map((group, index) => ({ id: "cd-version-" + index, label: group.branch, depth: 1 })),
-  ] : !readmeLoading.value && activeDocument.value ? [
+  ] : !documentLoading.value && activeDocument.value ? [
     { id: "cd-sec-doc-" + activeDocument.value.key, label: activeTabLabel.value, depth: 0 },
     ...tocItems.value.map((item) => ({ ...item, depth: item.depth + 1 })),
   ] : []),
@@ -242,9 +248,19 @@ const railItems = computed(() => [
 async function buildToc() {
   await nextTick();
   tocFlat.value = [];
-  const root = docRef.value;
+  const root = documentPanelRef.value?.querySelector<HTMLElement>(".cd-doc");
   if (activeDetailTab.value === "versions") return;
   if (!root) return;
+  // GitHub-style fragment slugs stay separate from the IDs used by RailToc.
+  const used = new Set<string>();
+  root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6").forEach((heading) => {
+    const base = (heading.textContent ?? "").trim().toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M} _-]/gu, "").replace(/ /g, "-");
+    let slug = base;
+    for (let suffix = 1; used.has(slug); suffix++) slug = `${base}-${suffix}`;
+    used.add(slug);
+    heading.dataset.docAnchor = slug;
+  });
   // CurseForge 的描述里大量用标题标签排版整段文字，原样收进目录就是一堆段落。
   // 这里只认「像标题的标题」：长度受控、不以句末标点结尾；层级收敛到 h1~h3。
   const headings = Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((el) => {
@@ -328,10 +344,35 @@ function typeIcon(ct: string) {
   }
 }
 
-/** 文件行尾提示与title：lip / 安卓模组为「安装」，其余为「下载」。 */
+/** 保留整行点击动作的提示，不占用元数据列。 */
 const pickHint = computed(() =>
   needsTargetConfirm.value ? t(`${KB}.install`) : t(`${KB}.download`),
 );
+const fileDateFormat = computed(() => new Intl.DateTimeFormat(locale.value, {
+  year: "numeric", month: "2-digit", day: "2-digit",
+}));
+const fileCountFormat = computed(() => new Intl.NumberFormat(locale.value));
+const fileStatsLoading = ref(false);
+const fileStats = shallowRef(new Map<string, ContentFileStats>());
+const missingFileStat = computed(() => t(`${KB}.fileStatUnavailable`));
+
+function fileDate(value?: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : fileDateFormat.value.format(date);
+}
+const versionStats = computed(() => new Map(detail.value?.files.map((file) => {
+  const stats = fileStats.value.get(file.id);
+  const timestamp = stats?.publishedAtHint || file.publishedAtHint;
+  const count = stats?.downloadCount ?? file.downloadCount;
+  const bytes = stats?.size || file.size;
+  return [file.id, {
+    timestamp,
+    date: fileDate(timestamp),
+    downloads: count == null ? null : fileCountFormat.value.format(count),
+    size: bytes > 0 ? formatBytes(bytes) : null,
+  }] as const;
+})));
 
 /** 版本号 → 分层键：取前两段（1.21.0.3 → 1.21）；没有数字段时归入「其他」。 */
 function versionBranch(version: string): string {
@@ -394,7 +435,7 @@ const versionTree = computed<{ branch: string; files: ContentFile[] }[]>(() => {
     // LIP package versions describe the mod, not Minecraft. One file may support
     // several game versions; expose it under each authoritative target.
     const keys = isLip.value
-      ? [...new Set(file.gameVersions.length ? file.gameVersions : [t(KB + ".otherVersions")])]
+      ? [...new Set(file.gameVersions.length ? file.gameVersions : [t(KB + ".unknownGameCompatibility")])]
       : [versionBranch(file.version)];
     for (const key of keys) {
       const list = map.get(key);
@@ -449,7 +490,14 @@ function normalizeDocuments(value: unknown): DetailDocument[] {
   });
 }
 
-const documentItems = computed<DetailDocument[]>(() => documents.value.map((item) => item.key === "readme" ? { ...item, html: displayedReadme.value ?? item.html } : item));
+const documentItems = computed<DetailDocument[]>(() => {
+  const items = documents.value.filter((item) => item.key !== "readme");
+  if (displayedReadme.value) items.unshift({ key: "readme", label: t(`${KB}.readme`), html: displayedReadme.value });
+  return items;
+});
+const showingLinkedDocument = computed(() => activeDetailTab.value === "readme" && Boolean(documentPath.value));
+const documentLoading = computed(() => showingLinkedDocument.value ? linkedLoading.value : readmeLoading.value);
+const documentError = computed(() => showingLinkedDocument.value ? linkedError.value : docsError.value);
 const activeDocument = computed(() => documentItems.value.find((item) => item.key === activeDetailTab.value) ?? null);
 /**
  * 分段选项：版本永远排第一，其后才是文档。
@@ -488,7 +536,7 @@ function onDocumentSwitchKeydown(event: KeyboardEvent) {
 }
 
 function readmeFormat(src: string): ReadmeFormat {
-  return src === "lip" || src === "lla" ? "markdown" : "html";
+  return src === "lip" || src === "lla" || src === "bedrockmod" ? "markdown" : "html";
 }
 
 /** readme 相对资源基准地址（GitHub 仓库优先）。 */
@@ -517,17 +565,20 @@ function openInitialVersions() {
 async function load() {
   tocOpen.value = false;
   const seq = ++loadSeq;
+  positionedDocument = null;
   resetTranslation();
   readmeHtml.value = null;
   documents.value = [];
   docsError.value = false;
-  activeDetailTab.value = "versions";
+  activeDetailTab.value = route.query.tab === "versions" ? "versions" : route.query.tab === "readme" || documentPath.value ? "readme" : "versions";
   readmeLoading.value = true;
   loading.value = true;
   error.value = null;
   expanded.value = new Set();
   detailGameVersion.value = "";
   detail.value = null;
+  fileStats.value = new Map();
+  fileStatsLoading.value = false;
   tocFlat.value = [];
   // 先清空面包屑末级：上一个内容的名字绝不能留在新页面上。
   detailCrumbTitle.value = "";
@@ -548,12 +599,14 @@ async function load() {
   }
   // 文档与详情同时发起：文档再慢也只影响文档页，版本列表在详情到达后立刻渲染。
   const documentsPromise = contentDownloadReadme(id, locale.value);
+  const needsLocalVersions = isAndroid.value ? id.startsWith("lla:") : id.startsWith("lip:");
+  const localVersions = needsLocalVersions ? homeVersionsList().catch(() => []) : undefined;
   try {
     const data = await contentDownloadDetail(id);
     if (seq !== loadSeq) return;
     if ((data.item.source === "lip" && !isAndroid.value) || (data.item.source === "lla" && isAndroid.value)) {
       const selected = settings.get<string>("launch.default_version", "").trim();
-      const versions = await homeVersionsList().catch(() => []);
+      const versions = await (localVersions ?? homeVersionsList().catch(() => []));
       if (seq !== loadSeq) return;
       const candidates = isAndroid.value ? versions.filter((version) => version.is_android) : versions;
       detailGameVersion.value = (candidates.find((version) => version.name === selected) ?? candidates[0])?.game_version.trim() ?? "";
@@ -565,6 +618,19 @@ async function load() {
       contentDownloadLipEnv().then((env) => (lipEnv.value = env)).catch(() => null);
     }
     openInitialVersions();
+    if (["lip", "lla", "bedrockmod"].includes(data.item.source) && data.files.length) {
+      const cached = cachedContentFileStats(id, data.files);
+      if (cached) {
+        fileStats.value = cached;
+      } else {
+        fileStatsLoading.value = true;
+        void contentDownloadFileStats(id, data.files).then((stats) => {
+          if (seq === loadSeq) fileStats.value = stats;
+        }).catch(() => { /* Stats are optional and may be unavailable. */ }).finally(() => {
+          if (seq === loadSeq) fileStatsLoading.value = false;
+        });
+      }
+    }
   } catch (e) {
     if (seq === loadSeq) error.value = String(e);
   } finally {
@@ -588,12 +654,13 @@ async function load() {
   } finally {
     if (seq === loadSeq) readmeLoading.value = false;
   }
-  // 必须等加载态关掉之后再解析：加载态占着正文位置，此时 docRef 还是 null。
+  // 加载态退出后才能从实际正文读取标题。
   await buildToc();
 }
 
 /** 文档单独重试：失败面板上的按钮用，不动已经渲染好的详情与版本列表。 */
 async function reloadDocuments() {
+  if (showingLinkedDocument.value) { await loadLinkedDocument(); return; }
   if (!detail.value) return;
   const seq = loadSeq;
   readmeLoading.value = true;
@@ -614,6 +681,112 @@ async function reloadDocuments() {
   await buildToc();
 }
 
+
+let linkedLoadSeq = 0;
+async function loadLinkedDocument() {
+  const seq = ++linkedLoadSeq;
+  const project = detail.value;
+  const path = documentPath.value;
+  const reference = documentReference.value;
+  linkedHtml.value = null;
+  linkedError.value = false;
+  linkedLoading.value = Boolean(path && project);
+  if (!path || !project) return;
+  const id = String(route.params.id ?? "");
+  const isCurrent = () => seq === linkedLoadSeq && detail.value === project
+    && documentPath.value === path && documentReference.value === reference;
+  try {
+    const raw = await contentDownloadRepositoryDocument(id, reference, path);
+    if (!isCurrent()) return;
+    const html = renderReadme(raw, "markdown", readmeBaseUrl(project), { path, reference });
+    if (!html.trim()) { linkedError.value = true; return; }
+    linkedHtml.value = html;
+  } catch {
+    if (isCurrent()) linkedError.value = true;
+  } finally {
+    if (isCurrent()) linkedLoading.value = false;
+  }
+}
+
+function selectDetailTab(tab: string) {
+  activeDetailTab.value = tab;
+  if (tab === "readme" || route.query.tab || documentPath.value) {
+    void router.replace({ query: { ...route.query, tab: tab === "versions" ? "versions" : tab }, hash: tab === "readme" ? route.hash : "" });
+  }
+}
+
+function showMainReadme() {
+  void router.push({ query: { ...route.query, tab: "readme", doc: undefined, ref: undefined }, hash: "" });
+}
+
+async function onDocumentLink(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+  if (!link || event.defaultPrevented) return;
+  event.preventDefault();
+  const href = link.getAttribute("href") ?? "";
+  if (href.startsWith("#")) {
+    let anchor: string;
+    try { anchor = decodeURIComponent(href.slice(1)); } catch { return; }
+    if (activeDetailTab.value !== "readme") { scrollToDocument(anchor); return; }
+    const hash = anchor ? `#${anchor}` : "";
+    if (route.hash === hash) scrollToDocument(anchor);
+    else await router.push({ query: { ...route.query, tab: "readme" }, hash });
+    return;
+  }
+  const base = detail.value ? readmeBaseUrl(detail.value) : null;
+  const target = base && detail.value?.item.source !== "curseforge" ? repositoryDocumentLink(href, base) : null;
+  if (target) {
+    if (route.query.tab !== "readme" && activeDetailTab.value === "readme") {
+      await router.replace({ query: { ...route.query, tab: "readme" }, hash: route.hash });
+    }
+    const hash = target.anchor ? `#${target.anchor}` : "";
+    if (documentPath.value === target.path && documentReference.value === target.reference && route.hash === hash) {
+      scrollToDocument(target.anchor);
+    } else {
+      await router.push({ query: { ...route.query, tab: "readme", doc: target.path, ref: target.reference === "HEAD" ? undefined : target.reference }, hash });
+    }
+    return;
+  }
+  try {
+    const url = new URL(href, base ?? undefined);
+    if (!["https:", "http:", "mailto:", "tel:"].includes(url.protocol)) return;
+    await openExternal(url.href);
+  } catch {
+    showToast(t(`${KB}.documentLinkFailed`), "error");
+  }
+}
+
+function scrollToDocument(anchor: string) {
+  const panel = documentPanelRef.value;
+  if (!panel) return;
+  const target = anchor ? Array.from(panel.querySelectorAll<HTMLElement>("[data-doc-anchor]"))
+    .find((el) => el.dataset.docAnchor === anchor) : panel;
+  target?.scrollIntoView({ block: "start" });
+}
+
+watch([detail, documentPath, documentReference], () => {
+  resetTranslation();
+  void loadLinkedDocument();
+});
+watch([() => route.query.tab, documentPath], ([tab, path]) => {
+  if (typeof tab === "string" && documentOptions.value.some((item) => item.value === tab)) {
+    activeDetailTab.value = tab;
+  } else if (path) {
+    activeDetailTab.value = "readme";
+  } else if (tab == null) {
+    activeDetailTab.value = "versions";
+  }
+});
+let positionedDocument: string | null = null;
+watch([activeDocument, documentLoading, () => route.hash, activeDetailTab, documentPath, documentReference], async ([doc, pending, hash, tab, path, reference]) => {
+  await buildToc();
+  if (pending || !doc || tab !== "readme" || activeDocument.value !== doc || route.hash !== hash
+    || documentPath.value !== path || documentReference.value !== reference) return;
+  const key = JSON.stringify([route.params.id, path, reference, hash]);
+  if (key === positionedDocument) return;
+  if (hash || path || positionedDocument !== null) scrollToDocument(hash.slice(1));
+  positionedDocument = key;
+});
 
 function rectCenter(el: Element): { x: number; y: number } {
   const r = el.getBoundingClientRect();
@@ -839,6 +1012,7 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   ++loadSeq;
+  ++linkedLoadSeq;
   resetCrumbTitle();
 });
 
@@ -971,8 +1145,9 @@ onUnmounted(() => {
           <!-- 切换器随正文滚动；文档加载状态只影响文档面板。 -->
           <div class="cd-doc-switch" @keydown="onDocumentSwitchKeydown">
             <CoSegmented
-              v-model="activeDetailTab"
+              :model-value="activeDetailTab"
               :options="documentOptions"
+              @update:model-value="selectDetailTab"
               class="cd-doc-switch__control"
               role="group"
               :aria-label="[t(`${KB}.versions`), t(`${KB}.readme`)].join(' / ')"
@@ -1014,14 +1189,26 @@ onUnmounted(() => {
                     <div class="cd-file__main">
                       <div class="cd-file__row">
                         <span class="cd-file__version">{{ file.version }}</span>
-                        <span v-if="file.size > 0" class="cd-file__meta">{{ formatBytes(file.size) }}</span>
                       </div>
                       <div v-if="file.dependencies.length" class="cd-file__deps">
                         <Link2 :size="12" class="cd-file__deps-icon" />
                         <span v-for="dep in file.dependencies" :key="dep.refId" class="cd-file__dep" :class="`is-${dep.kind}`">{{ dep.name || dep.refId }}</span>
                       </div>
                     </div>
-                    <span class="cd-file__hint"><PackageCheck v-if="needsTargetConfirm" :size="15" />{{ pickHint }}</span>
+                    <div class="cd-file__stats" :aria-busy="fileStatsLoading">
+                      <span v-if="fileStatsLoading && !versionStats.get(file.id)?.downloads" class="cd-file__stat-skeleton cd-file__stat-skeleton--downloads" aria-hidden="true" />
+                      <span v-else :title="t(`${KB}.fileDownloads`)" :aria-label="`${t(`${KB}.fileDownloads`)}: ${versionStats.get(file.id)?.downloads ?? missingFileStat}`">
+                        <Download :size="14" aria-hidden="true" />{{ versionStats.get(file.id)?.downloads ?? missingFileStat }}
+                      </span>
+                      <span v-if="fileStatsLoading && !versionStats.get(file.id)?.size" class="cd-file__stat-skeleton cd-file__stat-skeleton--size" aria-hidden="true" />
+                      <span v-else :title="t(`${KB}.fileSize`)" :aria-label="`${t(`${KB}.fileSize`)}: ${versionStats.get(file.id)?.size ?? missingFileStat}`">
+                        <HardDrive :size="14" aria-hidden="true" />{{ versionStats.get(file.id)?.size ?? missingFileStat }}
+                      </span>
+                      <span v-if="fileStatsLoading && !versionStats.get(file.id)?.date" class="cd-file__stat-skeleton cd-file__stat-skeleton--date" aria-hidden="true" />
+                      <time v-else-if="versionStats.get(file.id)?.date" :datetime="versionStats.get(file.id)?.timestamp" :title="t(`${KB}.fileUpdatedAt`)" :aria-label="`${t(`${KB}.fileUpdatedAt`)}: ${versionStats.get(file.id)?.date}`">
+                        <CalendarClock :size="14" aria-hidden="true" />{{ versionStats.get(file.id)?.date }}
+                      </time>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1032,14 +1219,18 @@ onUnmounted(() => {
             class="cd-doc-panel-wrap cd-detail-tab-panel"
             :aria-label="activeTabLabel"
           >
-            <CoSkeleton v-if="readmeLoading" variant="document" :viewport="scrollEl" :label="t(`${KB}.docLoading`)" />
+            <div v-if="showingLinkedDocument" class="cd-doc-switch">
+              <button class="cd-btn" type="button" @click="showMainReadme">{{ t(`${KB}.backToReadme`) }}</button>
+              <span class="cd-doc__state">{{ documentTitle }}</span>
+            </div>
+            <CoSkeleton v-if="documentLoading" variant="document" :viewport="scrollEl" :label="t(`${KB}.docLoading`)" />
             <template v-else-if="activeDocument">
               <h2 :id="'cd-sec-doc-' + activeDocument.key" class="cd-block__title">{{ activeTabLabel }}</h2>
               <div ref="documentPanelRef" class="cd-doc-panel">
-                <div class="cd-doc" :class="{ 'cd-doc--selectable': activeDocument.key === 'readme' }" v-html="activeDocument.html" />
+                <div class="cd-doc" :class="{ 'cd-doc--selectable': activeDocument.key === 'readme' }" @click="onDocumentLink" @auxclick="onDocumentLink" v-html="activeDocument.html" />
               </div>
             </template>
-            <template v-else-if="docsError">
+            <template v-else-if="documentError">
               <p class="cd-doc__state">{{ t(`${KB}.docsFailed`) }}</p>
               <button class="cd-btn" @click="reloadDocuments">{{ t(`${MB_KEY}.retry`) }}</button>
             </template>
@@ -1422,229 +1613,153 @@ onUnmounted(() => {
   font-size: var(--copper-font-size-sm);
 }
 
-.cd-doc-frame {
-  position: relative;
-  width: min(100%, 74ch);
-  max-width: 74ch;
+.cd-doc-panel {
+  inline-size: 100%;
+  max-inline-size: 58rem;
+  min-inline-size: 0;
   margin-inline: auto;
-  max-height: 8.75em;
-  overflow: hidden;
-}
-
-.cd-doc-frame:not(.is-expanded)::after {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 3.5em;
-  background: linear-gradient(to bottom, transparent, var(--copper-surface));
-  content: "";
-  pointer-events: none;
-}
-
-.cd-doc-frame.is-expanded {
-  max-height: none;
-  overflow: visible;
+  padding: clamp(var(--copper-space-4), 4vw, var(--copper-space-6));
+  border-radius: var(--copper-radius-card);
+  background: var(--copper-material-card);
+  box-shadow: var(--copper-shadow-card);
 }
 
 .cd-doc {
-  width: 100%;
-  max-width: 74ch;
-  margin-inline: auto;
   color: var(--copper-text);
-  font-size: var(--copper-font-size-md);
-  line-height: 1.75;
-  overflow-wrap: break-word;
-  word-break: break-word;
+  font-family: var(--copper-font-reading);
+  font-size: var(--copper-type-body);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
-.cd-doc-toggle {
-  display: flex;
-  margin: var(--copper-space-2) auto 0;
-  padding: 4px 10px;
-  border: 1px solid var(--copper-border);
-  border-radius: var(--copper-radius-sm);
-  background: var(--copper-surface-2);
-  color: var(--copper-text-secondary);
-  cursor: pointer;
-  font-size: var(--copper-font-size-sm);
+.cd-doc :deep(:is(.cd-readme-align-center, .cd-readme-align-left, .cd-readme-align-right, .cd-readme-align-justify)) {
+  text-align: var(--cd-readme-align);
 }
 
-.cd-doc-toggle:hover {
-  background: var(--copper-surface-3);
-  color: var(--copper-text);
-}
+.cd-doc :deep(.cd-readme-align-center) { --cd-readme-align: center; }
+.cd-doc :deep(.cd-readme-align-left) { --cd-readme-align: left; }
+.cd-doc :deep(.cd-readme-align-right) { --cd-readme-align: right; }
+.cd-doc :deep(.cd-readme-align-justify) { --cd-readme-align: justify; }
 
-.cd-doc :deep(.cd-readme-align-center) {
-  text-align: center;
-}
-
-.cd-doc :deep(.cd-readme-align-center > img),
-.cd-doc :deep(.cd-readme-align-center img) {
-  display: inline-block;
-  margin-right: auto;
-  margin-left: auto;
-}
-
-.cd-doc :deep(.cd-readme-align-center > table),
 .cd-doc :deep(.cd-readme-align-center table) {
-  margin-right: auto;
-  margin-left: auto;
-  text-align: left;
+  margin-inline: auto;
+  text-align: start;
 }
 
-.cd-doc :deep(h1),
-.cd-doc :deep(h2),
-.cd-doc :deep(h3),
-.cd-doc :deep(h4) {
-  margin: 1.3em 0 0.5em;
-  line-height: 1.35;
+.cd-doc :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  margin: 1.5rem 0 1rem;
+  line-height: 1.25;
   font-weight: 600;
+  scroll-margin-top: 96px;
 }
 
-.cd-doc :deep(h1) {
-  font-size: var(--copper-font-size-xl);
+.cd-doc :deep(:is(h1, h2)) {
+  padding-block-end: 0.3em;
+  box-shadow: inset 0 -1px var(--copper-border);
 }
 
-.cd-doc :deep(h2) {
-  font-size: var(--copper-font-size-lg);
+.cd-doc :deep(h1) { font-size: 2em; }
+.cd-doc :deep(h2) { font-size: 1.5em; }
+.cd-doc :deep(h3) { font-size: 1.25em; }
+.cd-doc :deep(h4) { font-size: 1em; }
+.cd-doc :deep(h5) { font-size: 0.875em; }
+.cd-doc :deep(h6) { font-size: 0.85em; color: var(--copper-text-secondary); }
+
+.cd-doc :deep(:is(p, ul, ol, dl, blockquote, table, pre, details)) {
+  margin: 0 0 1rem;
 }
 
-.cd-doc :deep(h3),
-.cd-doc :deep(h4) {
-  font-size: var(--copper-font-size-md);
-}
-
-.cd-doc :deep(> :first-child) {
-  margin-top: 0;
-}
-
-.cd-doc :deep(p) {
-  margin: 0.65em 0;
-}
+.cd-doc :deep(> :first-child) { margin-block-start: 0; }
+.cd-doc :deep(> :last-child) { margin-block-end: 0; }
 
 .cd-doc :deep(a) {
-  color: var(--copper-accent-text);
-  text-decoration: none;
-}
-
-.cd-doc :deep(a:hover) {
+  color: var(--copper-info);
   text-decoration: underline;
+  text-underline-offset: 0.12em;
 }
 
-.cd-doc :deep(ul),
-.cd-doc :deep(ol) {
-  margin: 0.65em 0;
-  padding-left: 1.5em;
-}
-
-.cd-doc :deep(li) {
-  margin: 0.25em 0;
-}
+.cd-doc :deep(:is(ul, ol)) { padding-inline-start: 2em; }
+.cd-doc :deep(li + li) { margin-block-start: 0.25em; }
+.cd-doc :deep(li > :is(ul, ol)) { margin-block-end: 0; }
 
 .cd-doc :deep(img) {
-  max-width: 100%;
-  height: auto;
-  border-radius: var(--copper-radius-md);
-  margin: 0.5em 0;
+  max-inline-size: 100%;
+  block-size: auto;
+  vertical-align: middle;
 }
 
 .cd-doc :deep(code) {
-  background: var(--copper-surface-2);
-  padding: 1px 5px;
+  padding: 0.15em 0.35em;
   border-radius: var(--copper-radius-sm);
-  font-size: 0.92em;
+  background: var(--copper-surface-2);
+  font-size: 0.875em;
 }
 
 .cd-doc :deep(pre) {
-  background: var(--copper-surface-2);
-  border: 1px solid var(--copper-border);
-  border-radius: var(--copper-radius-md);
-  padding: var(--copper-space-3);
   overflow-x: auto;
+  padding: var(--copper-space-4);
+  border-radius: var(--copper-radius-sm);
+  background: var(--copper-surface-2);
+  font-size: 0.875em;
 }
 
 .cd-doc :deep(pre code) {
-  background: none;
   padding: 0;
+  background: transparent;
+  font-size: inherit;
 }
 
 .cd-doc :deep(blockquote) {
-  margin: 0.8em 0;
-  padding: 0.2em 1em;
-  border-left: 3px solid var(--copper-border);
+  padding-inline: 1rem;
+  border-inline-start: 0.25rem solid var(--copper-border);
   color: var(--copper-text-secondary);
 }
 
-/* GitHub 告警块（> [!NOTE] 等）：按类型着色，标题独立成行。 */
 .cd-doc :deep(.cd-alert) {
-  padding: 0.6em 1em;
-  border-left-width: 4px;
-  border-radius: var(--copper-radius-sm);
-  background: color-mix(in srgb, var(--alert-color) 10%, transparent);
-  border-left-color: var(--alert-color);
-  color: var(--copper-text-secondary);
+  padding-block: 0.5rem;
+  border-inline-start-color: var(--alert-color);
+  color: var(--copper-text);
 }
 
 .cd-doc :deep(.cd-alert__title) {
-  margin: 0 0 0.3em;
+  margin-block-end: 0.5rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
   color: var(--alert-color);
 }
 
-.cd-doc :deep(.cd-alert--note) {
-  --alert-color: var(--copper-accent);
-}
+.cd-doc :deep(.cd-alert--note) { --alert-color: var(--copper-info); }
+.cd-doc :deep(.cd-alert--tip) { --alert-color: var(--copper-success); }
+.cd-doc :deep(.cd-alert--important) { --alert-color: var(--copper-accent-text); }
+.cd-doc :deep(.cd-alert--warning) { --alert-color: var(--copper-warning); }
+.cd-doc :deep(.cd-alert--caution) { --alert-color: var(--copper-danger); }
+.cd-doc :deep(blockquote > :last-child) { margin-block-end: 0; }
 
-.cd-doc :deep(.cd-alert--tip) {
-  --alert-color: var(--copper-success, #3fb950);
-}
-
-.cd-doc :deep(.cd-alert--important) {
-  --alert-color: var(--copper-accent);
-}
-
-.cd-doc :deep(.cd-alert--warning) {
-  --alert-color: var(--copper-warning);
-}
-
-.cd-doc :deep(.cd-alert--caution) {
-  --alert-color: var(--copper-danger);
-}
-
-.cd-doc :deep(.cd-alert > p:last-child) {
-  margin-bottom: 0;
-}
-
-/* 宽表格 / 宽内容横向滚动，不撑破卡片。 */
 .cd-doc :deep(table) {
   display: block;
-  width: max-content;
-  max-width: 100%;
+  inline-size: max-content;
+  max-inline-size: 100%;
   overflow-x: auto;
   border-collapse: collapse;
-  margin: 0.8em 0;
 }
 
-.cd-doc :deep(th),
-.cd-doc :deep(td) {
-  border: 1px solid var(--copper-border);
-  padding: 4px 10px;
-  font-size: var(--copper-font-size-sm);
+.cd-doc :deep(:is(th, td)) {
+  padding: 0.375em 0.8125em;
+  border-bottom: 1px solid var(--copper-border);
 }
+
+.cd-doc :deep(tr:nth-child(even)) { background: var(--copper-surface-2); }
 
 .cd-doc :deep(hr) {
-  border: none;
-  border-top: 1px solid var(--copper-border);
-  margin: 1.2em 0;
+  block-size: 1px;
+  margin-block: 1.5rem;
+  border: 0;
+  background: var(--copper-border);
 }
 
 .cd-doc :deep(details) {
-  border: 1px solid var(--copper-border);
-  border-radius: var(--copper-radius-md);
   padding: var(--copper-space-2) var(--copper-space-3);
-  margin: 0.6em 0;
+  border-radius: var(--copper-radius-sm);
+  background: var(--copper-surface-2);
 }
 
 .cd-doc :deep(summary) {
@@ -1755,17 +1870,24 @@ onUnmounted(() => {
   color: var(--copper-text);
 }
 
-.cd-file__meta {
-  color: var(--copper-text-secondary);
-  font-size: var(--copper-font-size-xs);
-}
-
 .cd-file__deps {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--copper-space-1);
   margin-top: 4px;
+}
+
+.cd-file__dep.is-required,
+.cd-file__deps:not(:has(.is-optional)) > .cd-file__deps-icon {
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .cd-file:hover .cd-file__dep.is-required,
+  .cd-file:hover .cd-file__deps-icon {
+    visibility: visible;
+  }
 }
 
 .cd-file__deps-icon {
@@ -1788,20 +1910,42 @@ onUnmounted(() => {
   color: var(--copper-text-secondary);
 }
 
-.cd-file__hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  color: var(--copper-accent-text);
+.cd-file__stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--copper-space-1) var(--copper-space-3);
+  max-inline-size: 55%;
+  color: var(--copper-text-secondary);
   font-size: var(--copper-font-size-xs);
-  opacity: 0;
-  transition: opacity var(--copper-duration-fast) var(--copper-easing);
+  font-variant-numeric: tabular-nums;
 }
 
-.cd-file:hover .cd-file__hint,
-.cd-file:focus-visible .cd-file__hint {
-  opacity: 1;
+.cd-file__stats > * {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--copper-space-1);
+  white-space: nowrap;
+}
+
+.cd-file__stat-skeleton {
+  block-size: 0.875rem;
+  border-radius: var(--copper-radius-sm);
+  background: var(--copper-surface-3);
+  animation: cd-file-stat-pulse 1.5s ease-in-out infinite;
+}
+
+.cd-file__stat-skeleton--downloads { inline-size: 2.5rem; }
+.cd-file__stat-skeleton--size { inline-size: 3.75rem; }
+.cd-file__stat-skeleton--date { inline-size: 5rem; }
+
+@keyframes cd-file-stat-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.8; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cd-file__stat-skeleton { animation: none; }
 }
 
 /* ---- 状态 ---- */
@@ -2204,6 +2348,8 @@ onUnmounted(() => {
 
 @media (max-width: 620px) {
   .cd-detail-page { --cd-page-pad-top: var(--copper-space-4); }
+  .cd-file { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .cd-file__stats { grid-column: 2; max-inline-size: none; justify-content: flex-start; }
 }
 
 html[data-form-factor="mobile"] .cd-detail-page {
@@ -2250,103 +2396,6 @@ html[data-form-factor="mobile"] .cd-detail-page {
 
 .cd-detail-tab-panel {
   margin-top: var(--copper-space-4);
-}
-
-.cd-doc {
-  max-width: min(70ch, 38em);
-  color: var(--copper-text);
-  font-family: var(--copper-font-reading);
-  font-size: var(--copper-type-reading);
-  line-height: var(--copper-leading-reading);
-  overflow-wrap: anywhere;
-}
-
-.cd-doc :where(p, ul, ol, blockquote, table, pre, figure) {
-  margin: 0 0 1em;
-}
-
-.cd-doc :where(h1, h2, h3, h4) {
-  margin: 1.8em 0 0.6em;
-  line-height: 1.3;
-  font-weight: 600;
-  /* 目录跳转按 96px 到达线对齐，标题自身也要留出这段距离。 */
-  scroll-margin-top: 96px;
-}
-
-.cd-doc h1 { font-size: var(--copper-type-display); }
-.cd-doc h2 { font-size: var(--copper-type-page-title); }
-.cd-doc h3 { font-size: var(--copper-type-section-title); }
-.cd-doc h4 { font-size: var(--copper-type-card-title); }
-
-.cd-doc a {
-  color: var(--copper-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.cd-doc img {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 1em auto;
-  border-radius: var(--copper-radius-md);
-}
-
-.cd-doc iframe,
-.cd-doc video {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  aspect-ratio: 16 / 9;
-  border: none;
-  border-radius: var(--copper-radius-md);
-}
-
-.cd-doc table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-  font-size: var(--copper-font-size-sm);
-}
-
-.cd-doc :where(th, td) {
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--copper-border);
-  text-align: left;
-}
-
-.cd-doc blockquote {
-  padding-left: var(--copper-space-3);
-  border-left: 2px solid var(--copper-accent);
-  color: var(--copper-text-secondary);
-}
-
-.cd-doc pre {
-  padding: var(--copper-space-3);
-  border-radius: var(--copper-radius-md);
-  background: var(--copper-surface-2);
-  overflow-x: auto;
-}
-
-.cd-doc code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--copper-surface-2);
-  font-size: 0.92em;
-}
-
-.cd-doc pre code {
-  padding: 0;
-  background: transparent;
-}
-
-/* CurseForge 的富文本带内联字号 / 颜色，会把主题撑坏：只保留布局，表现交给令牌。 */
-.cd-doc [style] {
-  color: inherit !important;
-  font-family: inherit !important;
-  font-size: inherit !important;
-  background-color: transparent !important;
 }
 
 /* ---------------------------------------------------------------- 信息区（平摊 + 大黑体） */

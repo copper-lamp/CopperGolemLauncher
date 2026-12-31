@@ -92,6 +92,9 @@ pub struct ContentFile {
     pub download_url: String,
     /// 文件大小（字节）。
     pub size: u64,
+    /// 单个文件或精确发布资产的下载次数，不使用项目总量。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_count: Option<u64>,
     /// 期望 sha256（可选，命中时投递给下载引擎做完整性校验）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
@@ -107,9 +110,27 @@ pub struct ContentFile {
     /// `github.com/owner/repo#<variant>@<version>`），不能只藏在 `id` 里。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// 该版本的发布时间（ISO8601）。仅安卓目录源有此项，供详情按时间排序。
+    /// 该文件或发布的时间（ISO 8601），用于展示该条目的更新时间。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub published_at_hint: String,
+}
+
+/// 只用于详情页叠加显示，不参与安装。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentFileStats {
+    pub id: String,
+    pub size: u64,
+    pub download_count: Option<u64>,
+    pub published_at_hint: String,
+}
+
+impl ContentFileStats {
+    pub(super) fn from_file(file: ContentFile) -> Option<Self> {
+        if file.size == 0 && file.download_count.is_none() { return None; }
+        Some(Self { id: file.id, size: file.size, download_count: file.download_count,
+            published_at_hint: file.published_at_hint })
+    }
 }
 
 /// 依赖项（前置模组跳转 / 可选依赖）。

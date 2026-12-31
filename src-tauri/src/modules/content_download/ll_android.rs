@@ -667,7 +667,7 @@ async fn fetch_resolved_asset(
 }
 
 /// 依次尝试候选地址（镜像优先、直连兜底）拉取清单文本，限制大小。
-async fn fetch_manifest_text(kernel: &KernelContext, url: &str) -> Result<String, KernelError> {
+pub(super) async fn fetch_manifest_text(kernel: &KernelContext, url: &str) -> Result<String, KernelError> {
     let mut last: Option<KernelError> = None;
     for candidate in kernel.github_proxy().candidates_for(url) {
         match fetch_text(&candidate).await {
@@ -705,7 +705,7 @@ async fn fetch_text(url: &str) -> Result<String, KernelError> {
 }
 
 /// 解析 lip.toml（format 4）或 tooth.json（format 3）。
-fn parse_manifest_text(
+pub(super) fn parse_manifest_text(
     text: &str,
     environment: &Environment,
 ) -> Result<manifest::PackageFile, KernelError> {
@@ -740,8 +740,14 @@ fn render_tooth_templates(json: &mut Value) {
         match value {
             Value::String(text) => {
                 if text.contains("{{") {
+                    // Some legacy URL templates already supply the GitHub host.
+                    let value = if text.starts_with("https://github.com/{{tooth}}/") {
+                        tooth.strip_prefix("github.com/").unwrap_or(tooth)
+                    } else {
+                        tooth
+                    };
                     *text = text
-                        .replace("{{tooth}}", tooth)
+                        .replace("{{tooth}}", value)
                         .replace("{{version}}", version)
                         .replace("{{path}}", tooth);
                 }
@@ -1580,6 +1586,7 @@ fn content_file(
         download_url: asset.map(|asset| asset.url).unwrap_or_default(),
         // v5 不提供资产大小与摘要；下载引擎会在完成后记录真实大小。
         size: 0,
+        download_count: None,
         sha256: None,
         // UI treats this field as finite exact versions. Android ranges and unknown
         // archive restrictions must not masquerade as the shared desktop list.
